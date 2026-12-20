@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { PRESETS, presetById } from './presets.js';
 import {
   PROVIDERS, RESOLUTIONS, QUALITIES, DEFAULT_EXCLUDED, LANGUAGES,
   configFromLocation, storedIdFromLocation, api,
@@ -150,6 +151,33 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
     const saved = Array.isArray(initial.preferredLang) ? initial.preferredLang : [];
     return Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, saved.includes(l)]));
   });
+  // Saved/preset order wins; newly ticked languages go after it in list order.
+  const [langPriority, setLangPriority] = useState(() => (Array.isArray(initial.preferredLang) ? initial.preferredLang : []));
+
+  const [preset, setPreset] = useState(initial.preset && presetById(initial.preset) ? initial.preset : '');
+  const [advanced, setAdvanced] = useState(Boolean(storedId) && !initial.preset);
+
+  const applyPreset = (id) => {
+    const p = presetById(id);
+    if (!p) return;
+    const s = p.settings;
+    setPreset(id);
+    setDisableUncached(s.disableUncached);
+    setLangFirst(s.langFirst);
+    setHideLineAudio(s.hideLineAudio);
+    setMaxSize(s.maxSize ? String(s.maxSize) : '');
+    setMaxReturn(s.maxReturnPerQuality ? String(s.maxReturnPerQuality) : '');
+    setResOrder([...s.resolutions, ...RESOLUTIONS.filter((r) => !s.resolutions.includes(r))]);
+    setResOn(Object.fromEntries(RESOLUTIONS.map((r) => [r, s.resolutions.includes(r)])));
+    setExcluded(Object.fromEntries(QUALITIES.map((q) => [q, s.excludedQualities.includes(q)])));
+    setLangs(Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, s.preferredLang.includes(l)])));
+    setLangPriority(s.preferredLang);
+  };
+  // Any manual change after a preset makes it "custom".
+  const custom = (setter) => (v) => {
+    setPreset('');
+    setter(v);
+  };
 
   const [dragFrom, setDragFrom] = useState(null);
   const [dragOver, setDragOver] = useState(null);
@@ -160,9 +188,10 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
     const [item] = next.splice(from, 1);
     next.splice(to, 0, item);
     setResOrder(next);
+    setPreset('');
   };
 
-  const selectedLangs = Object.keys(langs).filter((l) => langs[l]);
+  const selectedLangs = [...langPriority.filter((l) => langs[l]), ...Object.keys(langs).filter((l) => langs[l] && !langPriority.includes(l))];
   const providerInfo = PROVIDERS.find((p) => p.value === provider);
 
   const config = useMemo(
@@ -177,9 +206,10 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       preferredLang: selectedLangs,
       langFirst,
       hideLineAudio,
+      ...(preset ? { preset } : {}),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langFirst, hideLineAudio],
+    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset],
   );
 
   const noResolutions = config.resolutions.length === 0;
@@ -319,19 +349,43 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
           </div>
         )}
 
+        <div className="field-tight mt-4">
+          <span className="label label-lg">Quick setup</span>
+          <span className="hint">Pick one and you are done. You can still fine-tune below.</span>
+          <div className="presets" role="radiogroup" aria-label="Presets">
+            {PRESETS.map((p) => (
+              <button
+                key={p.id}
+                id={`preset_${p.id}`}
+                type="button"
+                role="radio"
+                aria-checked={preset === p.id}
+                className={`preset${preset === p.id ? ' preset-on' : ''}`}
+                onClick={() => applyPreset(p.id)}
+              >
+                <span className="preset-label">{p.label}</span>
+                <span className="hint">{p.hint}</span>
+              </button>
+            ))}
+          </div>
+          {!preset && <span className="hint">Custom settings</span>}
+        </div>
+
+        <details className="advanced" open={advanced} onToggle={(e) => setAdvanced(e.currentTarget.open)}>
+        <summary id="advanced-toggle" className="label">Advanced settings</summary>
         <div className="settings">
           <span className="label label-lg">Settings</span>
           <div className="row">
-            <Switch id="disableUncached" checked={disableUncached} onChange={setDisableUncached} />
+            <Switch id="disableUncached" checked={disableUncached} onChange={custom(setDisableUncached)} />
             <label className="label" htmlFor="disableUncached" style={{ cursor: 'pointer' }}>Disable Uncached Content</label>
           </div>
           <div className="field">
             <label className="label" htmlFor="maxSize">Maximum Size (GB)</label>
-            <input id="maxSize" name="maxSize" className="input" type="number" placeholder="e.g., 5" min="0" step="0.1" value={maxSize} onChange={(e) => setMaxSize(e.target.value)} />
+            <input id="maxSize" name="maxSize" className="input" type="number" placeholder="e.g., 5" min="0" step="0.1" value={maxSize} onChange={(e) => custom(setMaxSize)(e.target.value)} />
           </div>
           <div className="field">
             <label className="label" htmlFor="maxReturnPerQuality">Max Return Per Quality</label>
-            <input id="maxReturnPerQuality" name="maxReturnPerQuality" className="input" type="number" placeholder="e.g., 3" min="1" value={maxReturn} onChange={(e) => setMaxReturn(e.target.value)} />
+            <input id="maxReturnPerQuality" name="maxReturnPerQuality" className="input" type="number" placeholder="e.g., 3" min="1" value={maxReturn} onChange={(e) => custom(setMaxReturn)(e.target.value)} />
           </div>
         </div>
 
@@ -340,7 +394,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
             <span className="label">Exclude Quality</span>
             <div className="grid-2 scroll-82">
               {QUALITIES.map((q) => (
-                <Check key={q} id={`exclude_sort_${q}`} checked={excluded[q]} onChange={(v) => setExcluded((s) => ({ ...s, [q]: v }))}>
+                <Check key={q} id={`exclude_sort_${q}`} checked={excluded[q]} onChange={(v) => custom(setExcluded)((s) => ({ ...s, [q]: v }))}>
                   {q}
                 </Check>
               ))}
@@ -377,7 +431,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
                   }}
                 >
                   <span className="grip" aria-hidden="true">⋮⋮</span>
-                  <Check id={`include_${r}`} checked={resOn[r]} onChange={(v) => setResOn((s) => ({ ...s, [r]: v }))}>
+                  <Check id={`include_${r}`} checked={resOn[r]} onChange={(v) => custom(setResOn)((s) => ({ ...s, [r]: v }))}>
                     {r}
                   </Check>
                   <span className="rank">{resOn[r] ? `#${resOrder.filter((x) => resOn[x]).indexOf(r) + 1}` : ''}</span>
@@ -396,21 +450,23 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
             )}
             <div className="grid-2 scroll-64">
               {Object.keys(LANGUAGES).map((l) => (
-                <Check key={l} id={`lang_${l}`} className="capitalize" checked={langs[l]} onChange={(v) => setLangs((s) => ({ ...s, [l]: v }))}>
+                <Check key={l} id={`lang_${l}`} className="capitalize" checked={langs[l]} onChange={(v) => custom(setLangs)((s) => ({ ...s, [l]: v }))}>
                   {LANGUAGES[l]} {l}
                 </Check>
               ))}
             </div>
             <div className="row">
-              <Switch id="langFirst" checked={langFirst} onChange={setLangFirst} />
+              <Switch id="langFirst" checked={langFirst} onChange={custom(setLangFirst)} />
               <label className="label" htmlFor="langFirst" style={{ cursor: 'pointer' }}>Language first (e.g. Hindi 1080p above English 4K)</label>
             </div>
             <div className="row">
-              <Switch id="hideLineAudio" checked={hideLineAudio} onChange={setHideLineAudio} />
+              <Switch id="hideLineAudio" checked={hideLineAudio} onChange={custom(setHideLineAudio)} />
               <label className="label" htmlFor="hideLineAudio" style={{ cursor: 'pointer' }}>Hide Hindi line/cam audio</label>
             </div>
           </div>
         </div>
+
+        </details>
 
         {apiError && <p className="err">{apiError}</p>}
         {editing ? (

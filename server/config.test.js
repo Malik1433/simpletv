@@ -15,6 +15,7 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     preferredLang: [],
     langFirst: false,
     hideLineAudio: false,
+    preset: '',
   });
 });
 
