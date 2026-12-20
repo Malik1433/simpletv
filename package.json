@@ -13,7 +13,7 @@
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
     "dev:web": "npm --prefix web run dev",
-    "test": "node --test server/*.test.js"
+    "test": "node --test \"server/**/*.test.js\""
   },
   "dependencies": {
     "cors": "^2.8.5",
