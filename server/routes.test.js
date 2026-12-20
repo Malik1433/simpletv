@@ -86,6 +86,12 @@ test('resolve: rejects bad hashes, redirects to the debrid link, 503 while not r
   assert.equal((await get(`/resolve/${cfg()}/${ready}`, { 'x-real-ip': '198.51.100.7' })).status, 302);
   assert.equal(mock.calls.length, before);
 
+  const metrics = await (await get('/metrics')).json();
+  assert.equal(metrics.counters['resolve.requests'], 2);
+  assert.equal(metrics.counters['resolve.ok'], 2);
+  assert.equal(metrics.counters['resolve.cache_hit'], 1);
+  assert.equal(metrics.latencyMs.resolve.count, 2);
+
   const pending = await get(`/resolve/${cfg()}/${hash('c')}/1/2`);
   assert.equal(pending.status, 503);
   assert.match(await pending.text(), /not cached yet/);

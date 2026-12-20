@@ -22,7 +22,6 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
 const PORT = Number(process.env.PORT) || 7000;
-
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
 
 function manifest(configured) {
@@ -72,12 +71,12 @@ app.get('/health', (_req, res) => {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
     s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
   }
-  res.json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
+  res.set('cache-control', 'no-store').json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
 });
 
 app.get('/metrics', (req, res) => {
   if (accessPolicy().required && !checkAccessCode(req.query.code)) return res.status(403).json({ error: 'access code required' });
-  res.json(snapshot());
+  res.set('cache-control', 'no-store').json(snapshot());
 });
 
 app.get('/manifest.json', (req, res) => {
@@ -169,15 +168,18 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
     return res.json({ streams: [] });
   }
   const started = Date.now();
+  inc('stream.requests');
   try {
     const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token });
-    inc('stream.requests');
+    inc('stream.results', streams.length);
+    inc('stream.cached_results', streams.filter(s => s.behaviorHints?.cached === true).length);
     if (!streams.length) inc('stream.empty');
     res.set('cache-control', streams.length ? 'private, max-age=300' : 'private, no-store');
     res.json({ streams });
   } catch (err) {
     inc('stream.errors');
     log.error('[stream]', err);
+    res.set('cache-control', 'private, no-store');
     res.json({ streams: [] });
   } finally {
     observe('stream', Date.now() - started);
@@ -198,13 +200,16 @@ async function resolveHandler(req, res) {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', url).end();
   };
+  const started = Date.now();
+  inc('resolve.requests');
   const hit = resolveCache.get(cacheKey);
   if (hit && hit.exp > Date.now()) {
     inc('resolve.cache_hit');
+    inc('resolve.ok');
+    observe('resolve', Date.now() - started);
     return sendRedirect(hit.url);
   }
 
-  const started = Date.now();
   try {
     let p = resolveInFlight.get(cacheKey);
     if (!p) {
