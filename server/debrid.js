@@ -107,16 +107,19 @@ const premiumize = (key) => {
   return {
     async checkCached(hashes) {
       const out = new Map();
-      for (let i = 0; i < hashes.length; i += 100) {
-        const chunk = hashes.slice(i, i + 100);
-        const q = chunk.map((h) => `items[]=${h}`).join('&');
-        try {
-          const data = await fetchJson(`${base}/cache/check?apikey=${encodeURIComponent(key)}&${q}`);
-          chunk.forEach((h, j) => out.set(h, Boolean(data?.response?.[j])));
-        } catch {
-          chunk.forEach((h) => out.set(h, null));
-        }
-      }
+      const chunks = [];
+      for (let i = 0; i < hashes.length; i += 100) chunks.push(hashes.slice(i, i + 100));
+      await Promise.all(
+        chunks.map(async (chunk) => {
+          const q = chunk.map((h) => `items[]=${h}`).join('&');
+          try {
+            const data = await fetchJson(`${base}/cache/check?apikey=${encodeURIComponent(key)}&${q}`);
+            chunk.forEach((h, j) => out.set(h, Boolean(data?.response?.[j])));
+          } catch {
+            chunk.forEach((h) => out.set(h, null));
+          }
+        }),
+      );
       return out;
     },
     async resolve(hash, ep) {
@@ -146,17 +149,38 @@ const torbox = (key) => {
   const base = 'https://api.torbox.app/v1/api';
   const headers = { authorization: `Bearer ${key}` };
   return {
-    async checkCached(hashes) {
+    async checkCached(hashes, filesMap = null) {
       const out = new Map(hashes.map((h) => [h, false]));
-      for (let i = 0; i < hashes.length; i += 100) {
-        const chunk = hashes.slice(i, i + 100);
-        try {
-          const data = await fetchJson(`${base}/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=false`, { headers });
-          for (const item of data?.data || []) out.set(String(item.hash).toLowerCase(), true);
-        } catch {
-          chunk.forEach((h) => out.set(h, null));
-        }
-      }
+      const chunks = [];
+      for (let i = 0; i < hashes.length; i += 100) chunks.push(hashes.slice(i, i + 100));
+      const wantFiles = filesMap instanceof Map;
+      await Promise.all(
+        chunks.map(async (chunk) => {
+          try {
+            const data = await fetchJson(
+              `${base}/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=${wantFiles ? 'true' : 'false'}`,
+              { headers, timeout: 6000 },
+            );
+            for (const item of data?.data || []) {
+              const h = String(item.hash).toLowerCase();
+              out.set(h, true);
+              if (wantFiles && Array.isArray(item.files) && item.files.length) {
+                filesMap.set(
+                  h,
+                  item.files.map((f) => ({
+                    id: f.id,
+                    name: f.short_name || String(f.name || '').split('/').pop(),
+                    path: f.name,
+                    size: Number(f.size) || 0,
+                  })),
+                );
+              }
+            }
+          } catch {
+            chunk.forEach((h) => out.set(h, null));
+          }
+        }),
+      );
       return out;
     },
     async resolve(hash, ep) {

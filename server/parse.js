@@ -23,7 +23,7 @@ const QUALITY_RULES = [
   ['BDRip', /\bbd-?rip\b/i],
   ['BRRip', /\bbr-?rip\b/i],
   ['BluRay', /\b(blu-?ray|bdremux|bd)\b/i],
-  ['WEB-DL', /\bweb-?dl\b|\b(amzn|nf|dsnp|hmax|atvp|pcok)\b.*\bweb\b|\bweb\b(?!-?rip)/i],
+  ['WEB-DL', /\bweb-?dl\b|\b(amzn|nf|dsnp|hmax|atvp|pcok)\b.*\bweb\b|\bweb\b(?!\s*-?\s*rip)/i],
   ['WEBRip', /\bweb-?rip\b/i],
   ['HDRip', /\bhd-?rip\b/i],
   ['DVDRip', /\bdvd-?rip\b/i],
@@ -109,6 +109,13 @@ export function parseLanguages(name) {
   return langs;
 }
 
+export function parseAudioLabel(name) {
+  const n = clean(name);
+  if (/\bmulti(?:[ -]?audio)?\b/i.test(n)) return 'Multi Audio';
+  if (/\bdual[ -]?audio\b/i.test(n)) return 'Dual Audio';
+  return null;
+}
+
 export function parseTags(name) {
   const n = clean(name);
   const tags = [];
@@ -126,7 +133,10 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
   const n = clean(name);
   const s = Number(season);
   const e = Number(episode);
-  const se = n.match(/\bS(\d{1,2})[ -]?E(\d{1,3})(?:[ -]?E?(\d{1,3}))?\b/i) || n.match(/\b(\d{1,2})x(\d{1,3})\b/i);
+  const se =
+    n.match(/\bS(\d{1,2})\s*[-–]?\s*E(\d{1,3})(?:\s*[-–]?\s*E?(\d{1,3}))?\b/i) ||
+    n.match(/\bS(\d{1,2})\s*[-–]?\s*EP?\s*(\d{1,3})(?:\s*[-–]\s*(?:EP?\s*)?(\d{1,3}))?\b/i) ||
+    n.match(/\b(\d{1,2})x(\d{1,3})\b/i);
   if (se) {
     const ss = Number(se[1]);
     const e1 = Number(se[2]);

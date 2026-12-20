@@ -68,7 +68,7 @@ async function eztv(imdbId, season, episode) {
 }
 
 async function apibay(query) {
-  const data = await fetchJson(`https://apibay.org/q.php?q=${encodeURIComponent(query)}&cat=200`, { ttl: HOUR });
+  const data = await fetchJson(`https://apibay.org/q.php?q=${encodeURIComponent(query)}&cat=200`, { ttl: HOUR, timeout: 4500 });
   if (!Array.isArray(data)) return [];
   return data
     .filter((t) => t.info_hash && t.info_hash !== '0000000000000000000000000000000000000000')
@@ -85,6 +85,7 @@ async function knaben(query) {
   const data = await fetchJson('https://api.knaben.org/v1', {
     method: 'POST',
     ttl: 0,
+    timeout: 4500,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ search_type: '100%', search_field: 'title', query, order_by: 'seeders', order_direction: 'desc', size: 100, hide_unsafe: true, hide_xxx: true }),
   });
@@ -111,7 +112,7 @@ function parseSizeText(str) {
 async function torrentio(type, id) {
   const data = await fetchJson(`https://torrentio.strem.fun/stream/${type}/${encodeURIComponent(id)}.json`, {
     ttl: HOUR,
-    timeout: 6000,
+    timeout: 4500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   return (data?.streams || [])
@@ -132,9 +133,9 @@ async function torrentio(type, id) {
 }
 
 async function solidtorrents(query) {
-  const data = await fetchJson(`https://solidtorrents.to/api/v1/search?q=${encodeURIComponent(query)}&category=Video`, {
+  const data = await fetchJson(`https://solidtorrents.to/api/v1/search?q=${encodeURIComponent(query)}&category=Video&limit=50`, {
     ttl: HOUR,
-    timeout: 6000,
+    timeout: 4500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   return (data?.results || [])
@@ -154,7 +155,7 @@ async function zilean(imdbId, season, episode) {
   if (episode != null) qs.set('Episode', String(episode));
   const data = await fetchJson(`https://zileanfortheweebs.midnightignite.me/dmm/filtered?${qs}`, {
     ttl: HOUR,
-    timeout: 6000,
+    timeout: 4500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   if (!Array.isArray(data)) return [];
@@ -172,7 +173,7 @@ async function zilean(imdbId, season, episode) {
 async function torrentscsv(query) {
   const data = await fetchJson(`https://torrents-csv.com/service/search?q=${encodeURIComponent(query)}&size=50`, {
     ttl: HOUR,
-    timeout: 6000,
+    timeout: 4500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   return (data?.torrents || [])
@@ -184,6 +185,19 @@ async function torrentscsv(query) {
       seeders: Number(t.seeders) || 0,
       source: 'TorrentsCSV',
     }));
+}
+
+function titleVariants(name) {
+  const out = new Set();
+  const base = String(name || '').replace(/[:–—-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (base) out.add(base);
+  // e.g. "Pushpa: The Rule - Part 2" -> "Pushpa 2"
+  const partMatch = String(name || '').match(/^([^:–—-]+).*?\bpart\s*(\d+)\b/i);
+  if (partMatch) {
+    const short = `${partMatch[1].trim()} ${partMatch[2]}`;
+    out.add(short);
+  }
+  return [...out];
 }
 
 const settle = async (label, p) => {
@@ -213,11 +227,18 @@ export async function findTorrents(type, id) {
     tasks.push(settle('yts', yts(imdbId)));
     tasks.push(settle('tpb', apibay(imdbId)));
     if (name) {
-      const q = meta.year ? `${name} ${String(meta.year).slice(0, 4)}` : name;
-      tasks.push(settle('tpb-title', apibay(q)));
-      tasks.push(settle('knaben', knaben(q)));
-      tasks.push(settle('solid', solidtorrents(q)));
-      tasks.push(settle('tcsv', torrentscsv(q)));
+      const year = meta.year ? String(meta.year).slice(0, 4) : '';
+      const variants = titleVariants(name);
+      for (const v of variants) {
+        const q = year ? `${v} ${year}` : v;
+        tasks.push(settle('tpb-title', apibay(q)));
+        tasks.push(settle('knaben', knaben(q)));
+        tasks.push(settle('solid', solidtorrents(q)));
+        tasks.push(settle('tcsv', torrentscsv(q)));
+      }
+      if (variants.length > 1) {
+        tasks.push(settle('solid-alt', solidtorrents(variants[1])));
+      }
     }
   } else {
     const s = String(season).padStart(2, '0');
@@ -254,8 +275,11 @@ const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]
 function looksLikeTitle(release, name, source) {
   if (source === 'YTS' || source === 'Torrentio' || source === 'Zilean') return true; // matched by IMDb ID
   const r = norm(release);
-  const words = norm(name).split(' ').filter((w) => w.length > 1);
-  if (!words.length) return true;
-  const hit = words.filter((w) => r.includes(w)).length;
-  return hit / words.length >= 0.75;
+  const variants = titleVariants(name);
+  return variants.some((v) => {
+    const words = norm(v).split(' ').filter((w) => w.length > 1 || /^\d+$/.test(w));
+    if (!words.length) return true;
+    const hit = words.filter((w) => r.includes(w)).length;
+    return hit / words.length >= 0.75;
+  });
 }

@@ -30,6 +30,9 @@ test('matchesEpisode', () => {
   assert.ok(matchesEpisode('Show S01 1080p Complete', 1, 2));
   assert.ok(!matchesEpisode('Show S01 1080p', 1, 2, { allowPack: false }));
   assert.ok(matchesEpisode('Show.S02E01E02.720p', 2, 2));
+  assert.ok(matchesEpisode('Constable Kanakam S01 - Ep1.mkv', 1, 1, { allowPack: false }));
+  assert.ok(!matchesEpisode('Constable Kanakam S01 - Ep2.mkv', 1, 1, { allowPack: false }));
+  assert.ok(matchesEpisode('Show S01 EP (01-06) 1080p', 1, 3));
 });
 
 test('pickFile prefers matching episode, then largest video', () => {
@@ -71,4 +74,33 @@ test('filterAndSort applies resolution order, caps and exclusions', () => {
   const cached = new Map([['b'.repeat(40), false]]);
   const out = filterAndSort(list, cfg, cached);
   assert.deepEqual(out.map((x) => x.infoHash[0]), ['c', 'a']);
+});
+
+test('filterAndSort drops non-video cached torrents and picks exact pack episode', () => {
+  const cfg = decodeConfig(encodeConfig({ provider: 'torbox', providerKey: 'k', disableUncached: true }));
+  const badHash = '1'.repeat(40);
+  const packHash = '2'.repeat(40);
+  const list = [
+    { infoHash: badHash, title: 'Fake Movie 2026 1080p WEB', size: 1000, seeders: 10, source: 'TPB' },
+    { infoHash: packHash, title: 'Show (2025) 4k Telugu S01 EP (01-06) WEB-DL', size: 10000, seeders: 5, source: 'SolidTorrents' },
+  ];
+  const cached = new Map([
+    [badHash, true],
+    [packHash, true],
+  ]);
+  const filesMap = new Map([
+    [badHash, [{ id: 0, name: 'Fake.Movie.2026.exe', path: 'Fake.Movie.2026.exe', size: 1000 }]],
+    [
+      packHash,
+      [
+        { id: 0, name: 'Show S01 - Ep1.mkv', path: 'Show S01 - Ep1.mkv', size: 1500 },
+        { id: 1, name: 'Show S01 - Ep2.mkv', path: 'Show S01 - Ep2.mkv', size: 3000 },
+      ],
+    ],
+  ]);
+  const out = filterAndSort(list, cfg, cached, { season: 1, episode: 1, filesMap });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].displayTitle, 'Show S01 - Ep1.mkv');
+  assert.equal(out[0].size, 1500);
+  assert.equal(out[0].isPack, true);
 });
