@@ -1,0 +1,419 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  PROVIDERS, RESOLUTIONS, QUALITIES, DEFAULT_EXCLUDED, LANGUAGES,
+  encodeConfig, configFromLocation,
+} from './options.js';
+
+/* ------------------------------ small UI bits ------------------------------ */
+
+function Switch({ id, checked, onChange }) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      className="switch"
+      onClick={() => onChange(!checked)}
+    />
+  );
+}
+
+function Check({ id, checked, onChange, children, className = '' }) {
+  return (
+    <label className="check-label" htmlFor={id}>
+      <input id={id} type="checkbox" className="check" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <span className={className}>{children}</span>
+    </label>
+  );
+}
+
+function useTheme() {
+  const [mode, setMode] = useState(() => localStorage.getItem('mode-watcher-mode') || 'system');
+  useEffect(() => {
+    const apply = () => {
+      const dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.classList.toggle('dark', dark);
+    };
+    apply();
+    localStorage.setItem('mode-watcher-mode', mode);
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    mq.addEventListener('change', apply);
+    return () => mq.removeEventListener('change', apply);
+  }, [mode]);
+  const isDark = document.documentElement.classList.contains('dark');
+  return { mode, toggle: () => setMode(isDark ? 'light' : 'dark') };
+}
+
+const Icon = {
+  sun: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2m-7.07-2.93 1.41-1.41M17.66 6.34l1.41-1.41M2 12h2m16 0h2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41" /></svg>,
+  moon: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /></svg>,
+  puzzle: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19.44 12.06a2 2 0 1 1-2.88-2.77l.37-.37L14.5 6.5l-.37.37a2 2 0 1 1-2.77-2.88L13 2.35 11.65 1 9.5 3.15 7.06 5.6l2.44 2.44a2 2 0 1 1-2.88 2.77L4.18 8.38 1 11.56l2.44 2.44a2 2 0 1 1 2.88 2.77L8.76 19.2l3.18-3.18 2.44 2.44a2 2 0 1 1 2.77 2.88L19.6 23l3.4-3.4-2.44-2.44a2 2 0 1 1 2.88-2.77" /></svg>,
+  book: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" /></svg>,
+  help: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01" /></svg>,
+  github: <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.2.5-2.3 1.2-3.1-.1-.4-.5-1.6.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.7 1.6.2 2.8.1 3.2.8.8 1.2 1.9 1.2 3.1 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z" /></svg>,
+  eye: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>,
+};
+
+/* ------------------------------ configure form ----------------------------- */
+
+function Configure({ toast }) {
+  const initial = useMemo(() => configFromLocation() || {}, []);
+
+  const [provider, setProvider] = useState(initial.provider || '');
+  const [providerKey, setProviderKey] = useState(initial.providerKey || '');
+  const [showKey, setShowKey] = useState(false);
+  const [disableUncached, setDisableUncached] = useState(Boolean(initial.disableUncached));
+  const [maxSize, setMaxSize] = useState(initial.maxSize ? String(initial.maxSize) : '');
+  const [maxReturn, setMaxReturn] = useState(initial.maxReturnPerQuality ? String(initial.maxReturnPerQuality) : '');
+
+  // Resolution order doubles as sort priority; unchecked entries are excluded.
+  const [resOrder, setResOrder] = useState(() => {
+    const saved = Array.isArray(initial.resolutions) ? initial.resolutions.filter((r) => RESOLUTIONS.includes(r)) : [];
+    return [...saved, ...RESOLUTIONS.filter((r) => !saved.includes(r))];
+  });
+  const [resOn, setResOn] = useState(() => {
+    const saved = Array.isArray(initial.resolutions) ? initial.resolutions : RESOLUTIONS;
+    return Object.fromEntries(RESOLUTIONS.map((r) => [r, saved.includes(r)]));
+  });
+  const [excluded, setExcluded] = useState(() => {
+    const saved = Array.isArray(initial.excludedQualities) ? initial.excludedQualities : DEFAULT_EXCLUDED;
+    return Object.fromEntries(QUALITIES.map((q) => [q, saved.includes(q)]));
+  });
+  const [langs, setLangs] = useState(() => {
+    const saved = Array.isArray(initial.preferredLang) ? initial.preferredLang : [];
+    return Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, saved.includes(l)]));
+  });
+
+  const [dragFrom, setDragFrom] = useState(null);
+  const [dragOver, setDragOver] = useState(null);
+
+  const move = (from, to) => {
+    if (from === null || to < 0 || to >= resOrder.length || from === to) return;
+    const next = [...resOrder];
+    const [item] = next.splice(from, 1);
+    next.splice(to, 0, item);
+    setResOrder(next);
+  };
+
+  const selectedLangs = Object.keys(langs).filter((l) => langs[l]);
+  const providerInfo = PROVIDERS.find((p) => p.value === provider);
+
+  const config = useMemo(
+    () => ({
+      provider,
+      providerKey: providerKey.trim(),
+      disableUncached,
+      maxSize,
+      maxReturnPerQuality: maxReturn,
+      resolutions: resOrder.filter((r) => resOn[r]),
+      excludedQualities: QUALITIES.filter((q) => excluded[q]),
+      preferredLang: selectedLangs,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs],
+  );
+
+  const noResolutions = config.resolutions.length === 0;
+  const ready = Boolean(provider && config.providerKey && !noResolutions);
+  const host = window.location.host;
+  const installUrl = ready ? `stremio://${host}/${encodeConfig(config)}/manifest.json` : '';
+  const httpsUrl = installUrl ? `${window.location.protocol}//${installUrl.slice('stremio://'.length)}` : '';
+
+  const copy = async (text, msg) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(msg);
+    } catch {
+      toast('Copy failed — select the URL below manually');
+    }
+  };
+
+  return (
+    <div className="card">
+      <h1 className="card-title">SimpleTV Addon Configuration</h1>
+      <p className="card-sub">Pick your debrid service, tune the filters, then install in Stremio.</p>
+
+      <form
+        className="form"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (installUrl) window.location.href = installUrl;
+        }}
+      >
+        <div className="field">
+          <label className="label" htmlFor="provider">Provider</label>
+          <select
+            id="provider"
+            name="provider"
+            className={`select ${provider ? '' : 'placeholder'}`}
+            value={provider}
+            onChange={(e) => setProvider(e.target.value)}
+          >
+            <option value="" disabled>Select a debrid provider</option>
+            {PROVIDERS.map((p) => (
+              <option key={p.value} value={p.value}>{p.label}</option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label className="label" htmlFor="prov_api">Provider API Key</label>
+          <div className="input-wrap">
+            <input
+              id="prov_api"
+              name="prov_api"
+              className="input"
+              type={showKey ? 'text' : 'password'}
+              autoComplete="off"
+              spellCheck="false"
+              placeholder={providerInfo ? `Your ${providerInfo.label} API key` : 'Select a provider first'}
+              value={providerKey}
+              onChange={(e) => setProviderKey(e.target.value)}
+            />
+            <button
+              type="button"
+              className="icon-btn peek"
+              aria-label={showKey ? 'Hide API key' : 'Show API key'}
+              onClick={() => setShowKey((s) => !s)}
+              style={{ height: '2rem' }}
+            >
+              {Icon.eye}
+            </button>
+          </div>
+          {providerInfo && (
+            <span className="hint">
+              Get it from <a href={providerInfo.keyUrl} target="_blank" rel="noreferrer">{providerInfo.keyUrl.replace(/^https:\/\/(www\.)?/, '')}</a>
+            </span>
+          )}
+        </div>
+
+        <div className="settings">
+          <span className="label label-lg">Settings</span>
+          <div className="row">
+            <Switch id="disableUncached" checked={disableUncached} onChange={setDisableUncached} />
+            <label className="label" htmlFor="disableUncached" style={{ cursor: 'pointer' }}>Disable Uncached Content</label>
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="maxSize">Maximum Size (GB)</label>
+            <input id="maxSize" name="maxSize" className="input" type="number" placeholder="e.g., 5" min="0" step="0.1" value={maxSize} onChange={(e) => setMaxSize(e.target.value)} />
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="maxReturnPerQuality">Max Return Per Quality</label>
+            <input id="maxReturnPerQuality" name="maxReturnPerQuality" className="input" type="number" placeholder="e.g., 3" min="1" value={maxReturn} onChange={(e) => setMaxReturn(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="form">
+          <div className="field-tight">
+            <span className="label">Exclude Quality</span>
+            <div className="grid-2 scroll-82">
+              {QUALITIES.map((q) => (
+                <Check key={q} id={`exclude_sort_${q}`} checked={excluded[q]} onChange={(v) => setExcluded((s) => ({ ...s, [q]: v }))}>
+                  {q}
+                </Check>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-tight">
+            <span className="label">Resolutions</span>
+            <span className="hint">Drag or use the arrows to set priority. Unchecked resolutions are hidden.</span>
+            <ul className="res-list">
+              {resOrder.map((r, i) => (
+                <li
+                  key={r}
+                  draggable
+                  className={`res-item ${dragFrom === i ? 'dragging' : ''} ${dragOver === i && dragFrom !== i ? 'over' : ''}`}
+                  onDragStart={(e) => {
+                    setDragFrom(i);
+                    e.dataTransfer.effectAllowed = 'move';
+                    e.dataTransfer.setData('text/plain', r);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragOver(i);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    move(dragFrom, i);
+                    setDragFrom(null);
+                    setDragOver(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragFrom(null);
+                    setDragOver(null);
+                  }}
+                >
+                  <span className="grip" aria-hidden="true">⋮⋮</span>
+                  <Check id={`include_${r}`} checked={resOn[r]} onChange={(v) => setResOn((s) => ({ ...s, [r]: v }))}>
+                    {r}
+                  </Check>
+                  <span className="rank">{resOn[r] ? `#${resOrder.filter((x) => resOn[x]).indexOf(r) + 1}` : ''}</span>
+                  <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${r} up`} onClick={() => move(i, i - 1)}>↑</button>
+                  <button type="button" className="icon-btn" disabled={i === resOrder.length - 1} aria-label={`Move ${r} down`} onClick={() => move(i, i + 1)}>↓</button>
+                </li>
+              ))}
+            </ul>
+            {noResolutions && <p className="err">Select at least one resolution.</p>}
+          </div>
+
+          <div className="field-tight">
+            <span className="label">Preferred Languages</span>
+            {selectedLangs.length > 0 && (
+              <p className="hint" style={{ margin: 0 }}>Selected: {selectedLangs.map((l) => `${LANGUAGES[l]} ${l}`).join(', ')}</p>
+            )}
+            <div className="grid-2 scroll-64">
+              {Object.keys(LANGUAGES).map((l) => (
+                <Check key={l} id={`lang_${l}`} className="capitalize" checked={langs[l]} onChange={(v) => setLangs((s) => ({ ...s, [l]: v }))}>
+                  {LANGUAGES[l]} {l}
+                </Check>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <button id="install-btn" type="submit" className="btn mt-4" disabled={!installUrl}>Install</button>
+      </form>
+
+      <div className="mt-1" style={{ marginTop: '0.25rem' }}>
+        <button id="copy-install-btn" type="button" className="btn btn-blue" disabled={!httpsUrl} onClick={() => copy(httpsUrl, 'Install URL copied to clipboard')}>
+          Copy Install URL
+        </button>
+      </div>
+      <div style={{ marginTop: '0.25rem' }}>
+        <button id="copy-chillio-btn" type="button" className="btn btn-green" disabled={!httpsUrl} onClick={() => copy(httpsUrl.replace('/manifest.json', '/manifest'), 'Chillio URL copied to clipboard')}>
+          Copy Chillio URL
+        </button>
+      </div>
+      {httpsUrl && (
+        <div className="url-box" title="Manifest URL">
+          <code>{httpsUrl}</code>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* --------------------------------- pages ---------------------------------- */
+
+function Guide() {
+  const origin = window.location.origin;
+  return (
+    <div className="prose">
+      <h1>Install guide</h1>
+      <ol>
+        <li>Open <b>Configure</b>, choose your debrid provider and paste its API key.</li>
+        <li>Adjust size, per-quality limit, excluded qualities, resolutions and languages.</li>
+        <li>Click <b>Install</b> to open Stremio directly — or <b>Copy Install URL</b>.</li>
+        <li>In Stremio go to <b>Addons → Add addon</b>, paste the URL and click <b>Install</b>.</li>
+        <li>On Nuvio / Omni / Vidi paste the same URL. For Chillio use <b>Copy Chillio URL</b>.</li>
+      </ol>
+      <h2>Self-hosting</h2>
+      <p>This addon is running at <code>{origin}</code>. Stremio requires HTTPS for remote addons, so deploy behind a TLS proxy (Render, Railway, Fly.io, a VPS with Caddy…).</p>
+    </div>
+  );
+}
+
+function Faq() {
+  return (
+    <div className="prose">
+      <h1>FAQ</h1>
+      <h2>What does ⚡ / ⏳ mean?</h2>
+      <p>⚡ = cached on your debrid (instant). ⏳ = not cached. No icon = the provider doesn't offer a cache-check API (Real-Debrid, AllDebrid, Debrid-Link), so playback is attempted and may need to download first.</p>
+      <h2>Disable Uncached Content</h2>
+      <p>Hides streams the provider reports as not cached. Only TorBox and Premiumize can report this reliably.</p>
+      <h2>Where do streams come from?</h2>
+      <p>Public torrent indexes (YTS, EZTV, The Pirate Bay API, Knaben). The addon stores nothing — your settings live inside the install URL.</p>
+      <h2>A stream says “not cached yet”</h2>
+      <p>The torrent was added to your debrid account. Wait for it to finish there, then play again.</p>
+    </div>
+  );
+}
+
+const PAGES = { configure: Configure, guide: Guide, faq: Faq };
+
+export default function App() {
+  const { toggle } = useTheme();
+  const [page, setPage] = useState(() => (window.location.hash.slice(1) in PAGES ? window.location.hash.slice(1) : 'configure'));
+  const [toastMsg, setToastMsg] = useState('');
+  const [toastOn, setToastOn] = useState(false);
+  const timer = useRef();
+  const [, force] = useState(0);
+
+  useEffect(() => {
+    const onHash = () => setPage(window.location.hash.slice(1) in PAGES ? window.location.hash.slice(1) : 'configure');
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  useEffect(() => {
+    document.title = { configure: 'Addon - SimpleTV', guide: 'Install guide - SimpleTV', faq: 'FAQ - SimpleTV' }[page];
+  }, [page]);
+
+  const toast = (msg) => {
+    setToastMsg(msg);
+    setToastOn(true);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setToastOn(false), 2200);
+  };
+
+  const Page = PAGES[page];
+  const isDark = document.documentElement.classList.contains('dark');
+  const nav = [
+    { id: 'configure', label: 'Configure', icon: Icon.puzzle },
+    { id: 'guide', label: 'Install guide', icon: Icon.book },
+    { id: 'faq', label: 'FAQ', icon: Icon.help },
+  ];
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="sidebar-inner">
+          <a href="#configure" className="brand">
+            <img src="/logo.svg" alt="SimpleTV logo" />
+            <span>SimpleTV</span>
+          </a>
+          <nav className="nav">
+            {nav.map((n) => (
+              <a key={n.id} id={`nav-${n.id}`} href={`#${n.id}`} className={page === n.id ? 'active' : ''}>
+                {n.icon}
+                {n.label}
+              </a>
+            ))}
+            <div className="nav-sep" />
+            <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
+          </nav>
+          <div className="sidebar-foot">Self-hosted · settings never leave your URL</div>
+        </div>
+      </aside>
+
+      <div className="main">
+        <header className="topbar">
+          <a href="#configure" className="mobile-brand">
+            <img src="/logo.svg" alt="" width="28" height="28" />
+            SimpleTV
+          </a>
+          <div className="spacer" />
+          <button
+            id="theme-toggle"
+            type="button"
+            className="btn btn-ghost"
+            aria-label="Toggle theme"
+            onClick={() => {
+              toggle();
+              setTimeout(() => force((x) => x + 1), 0);
+            }}
+          >
+            {isDark ? Icon.sun : Icon.moon}
+          </button>
+        </header>
+        <main className="content">
+          <Page toast={toast} />
+        </main>
+      </div>
+
+      <div className={`toast ${toastOn ? 'show' : ''}`} role="status" aria-live="polite">{toastMsg}</div>
+    </div>
+  );
+}

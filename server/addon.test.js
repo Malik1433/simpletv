@@ -1,0 +1,73 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseResolution, parseQuality, parseLanguages, matchesEpisode, pickFile } from './parse.js';
+import { encodeConfig, decodeConfig } from './config.js';
+import { filterAndSort } from './addon.js';
+
+test('parseResolution', () => {
+  assert.equal(parseResolution('Movie.2020.2160p.WEB-DL'), '4k');
+  assert.equal(parseResolution('Movie 1080p BluRay'), '1080p');
+  assert.equal(parseResolution('Movie.720p.HDTV'), '720p');
+  assert.equal(parseResolution('Movie DVDRip'), 'unknown');
+});
+
+test('parseQuality', () => {
+  assert.equal(parseQuality('Movie.2020.2160p.BluRay.REMUX.HEVC'), 'BluRay REMUX');
+  assert.equal(parseQuality('Movie.2020.1080p.WEB-DL.x264'), 'WEB-DL');
+  assert.equal(parseQuality('Movie.2020.1080p.WEBRip.x264'), 'WEBRip');
+  assert.equal(parseQuality('Movie.2023.HDCAM.x264'), 'CAM');
+  assert.equal(parseQuality('Movie.2023.1080p.HDTS'), 'TeleSync');
+});
+
+test('parseLanguages', () => {
+  assert.deepEqual(parseLanguages('Movie.2020.1080p.ITA.ENG'), ['italian']);
+  assert.ok(parseLanguages('Movie 2020 Hindi Dual Audio 1080p').includes('hindi'));
+});
+
+test('matchesEpisode', () => {
+  assert.ok(matchesEpisode('Show.S01E02.1080p', 1, 2));
+  assert.ok(!matchesEpisode('Show.S01E03.1080p', 1, 2));
+  assert.ok(matchesEpisode('Show S01 1080p Complete', 1, 2));
+  assert.ok(!matchesEpisode('Show S01 1080p', 1, 2, { allowPack: false }));
+  assert.ok(matchesEpisode('Show.S02E01E02.720p', 2, 2));
+});
+
+test('pickFile prefers matching episode, then largest video', () => {
+  const files = [
+    { name: 'Show.S01E01.mkv', path: 'Show.S01E01.mkv', size: 900 },
+    { name: 'Show.S01E02.mkv', path: 'Show.S01E02.mkv', size: 800 },
+    { name: 'sample.mkv', path: 'sample.mkv', size: 5000 },
+  ];
+  assert.equal(pickFile(files, { season: 1, episode: 2 }).name, 'Show.S01E02.mkv');
+  assert.equal(pickFile(files).name, 'Show.S01E01.mkv');
+});
+
+test('config round-trips and accepts btoa() output', () => {
+  const cfg = { provider: 'torbox', providerKey: 'k', resolutions: ['1080p', '4k'], preferredLang: ['hindi'] };
+  const back = decodeConfig(encodeConfig(cfg));
+  assert.equal(back.provider, 'torbox');
+  assert.deepEqual(back.resolutions, ['1080p', '4k']);
+  const b64 = Buffer.from(JSON.stringify(cfg)).toString('base64');
+  assert.equal(decodeConfig(b64).providerKey, 'k');
+});
+
+test('filterAndSort applies resolution order, caps and exclusions', () => {
+  const cfg = decodeConfig(
+    encodeConfig({
+      provider: 'torbox', providerKey: 'k', resolutions: ['1080p', '4k'], maxReturnPerQuality: 1,
+      excludedQualities: ['CAM'], maxSize: 10, disableUncached: true,
+    }),
+  );
+  const t = (h, title, size, seeders = 10) => ({ infoHash: h.repeat(40), title, size, seeders, source: 'x' });
+  const list = [
+    t('a', 'Movie 2160p WEB-DL', 5 * 1024 ** 3),
+    t('b', 'Movie 1080p WEB-DL', 2 * 1024 ** 3),
+    t('c', 'Movie 1080p BluRay', 3 * 1024 ** 3),
+    t('d', 'Movie 1080p HDCAM', 1 * 1024 ** 3),
+    t('e', 'Movie 720p WEB-DL', 1 * 1024 ** 3),
+    t('f', 'Movie 2160p REMUX', 60 * 1024 ** 3),
+  ];
+  const cached = new Map([['b'.repeat(40), false]]);
+  const out = filterAndSort(list, cfg, cached);
+  assert.deepEqual(out.map((x) => x.infoHash[0]), ['c', 'a']);
+});

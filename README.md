@@ -1,2 +1,86 @@
-# simpletv
-tv
+# SimpleTV
+
+A self-hosted **Stremio addon** that works like Debridio's video addon. It finds movie and
+series torrents on public indexes and streams them through **your own debrid account**.
+
+The configure page copies [Debridio's addon page](https://portal.debridio.com/addons/debridio):
+the same fields, in the same order, with the same defaults, and install URLs built the
+same way (a base64-encoded JSON config placed in the URL path).
+These details were taken from Debridio's **publicly served JavaScript** using the
+[REA (Reverse Engineer Anything)](https://github.com/morluto/rea) workflow.
+No login or private data was used.
+
+## Features
+
+| Setting | What it does |
+| --- | --- |
+| **Provider** | Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link |
+| **Provider API Key** | Your debrid API key. It is stored only in the install URL. |
+| **Disable Uncached Content** | Hides streams the provider reports as not cached (works only with TorBox and Premiumize) |
+| **Maximum Size (GB)** | Hides releases larger than this size |
+| **Max Return Per Quality** | Limits how many streams are shown for each resolution |
+| **Exclude Quality** | Hides release types (CAM, TeleSync, TeleCine and SCR are excluded by default) |
+| **Resolutions** | Drag to reorder. The order is the sort priority; unchecked resolutions are hidden. |
+| **Preferred Languages** | Releases in these languages are sorted first within each resolution |
+
+The page has three buttons:
+- **Install** opens `stremio://…` directly.
+- **Copy Install URL** copies the HTTPS manifest URL.
+- **Copy Chillio URL** copies the manifest URL without `.json`.
+
+Stream sources: YTS and EZTV (looked up by IMDb ID), The Pirate Bay API and Knaben
+(looked up by title). Cinemeta provides the titles.
+
+## Run locally
+
+```bash
+npm install
+npm run build      # builds the React configure UI (web/ → web/dist)
+npm start          # http://localhost:7000/configure
+```
+
+For development:
+- `npm run dev` runs the server with auto-reload.
+- `npm run dev:web` runs the Vite dev server for the UI.
+
+Run the tests with `npm test`.
+
+## Deploy
+
+Stremio needs **HTTPS** for addons that aren't on your own machine. Any Node host works
+(Render, Railway, Fly.io, or a VPS behind Caddy), or you can use Docker:
+
+```bash
+docker build -t simpletv .
+docker run -p 7000:7000 -e PUBLIC_URL=https://your-domain simpletv
+```
+
+| Env var | Purpose |
+| --- | --- |
+| `PORT` | Listen port (default `7000`) |
+| `PUBLIC_URL` | Public base URL used in stream and resolve links (needed behind some proxies) |
+| `YTS_HOSTS` | Comma-separated YTS API mirrors to try in order |
+
+## How it works
+
+```
+Stremio ──► /<cfg>/manifest.json
+        ──► /<cfg>/stream/<type>/<imdb[:s:e]>.json   scrape → filter → cache-check → sort
+        ──► /resolve/<cfg>/<infohash>[/s/e]          add to debrid → pick file → 302 to direct link
+```
+
+`<cfg>` is base64(JSON) with Debridio's field names: `provider`, `providerKey`,
+`disableUncached`, `maxSize`, `maxReturnPerQuality`, `resolutions`, `excludedQualities`
+and `preferredLang`.
+To change settings, open `https://host/<cfg>/configure`. The form loads with your current settings filled in.
+
+> [!NOTE]
+> Real-Debrid, AllDebrid and Debrid-Link have removed their public cache-check APIs.
+> Their streams show no ⚡ or ⏳ icon. If a torrent isn't cached yet, it is added to your
+> account, and playback works once the download finishes.
+
+## Disclaimer
+
+This addon hosts no content. It only searches public indexes and forwards links to the
+debrid service you choose. You are responsible for following the laws in your country
+and your debrid provider's terms.

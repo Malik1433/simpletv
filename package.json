@@ -1,0 +1,22 @@
+{
+  "name": "simpletv",
+  "version": "1.0.0",
+  "description": "Self-hosted Stremio addon that finds torrents and streams them through your debrid service (Debridio-style configure page).",
+  "private": true,
+  "type": "module",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "npm --prefix web install && npm --prefix web run build",
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "dev:web": "npm --prefix web run dev",
+    "test": "node --test server/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0"
+  }
+}
