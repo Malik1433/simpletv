@@ -57,7 +57,7 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
   if (!['movie', 'series'].includes(type) || !/^tt\d+/.test(id)) return res.json({ streams: [] });
   try {
     const streams = await getStreams({ type, id, cfg, baseUrl: baseUrl(req) });
-    res.set('cache-control', 'public, max-age=900');
+    res.set('cache-control', 'private, max-age=900');
     res.json({ streams });
   } catch (err) {
     console.error('[stream]', err);
@@ -77,7 +77,7 @@ async function resolveHandler(req, res) {
   } catch (err) {
     if (err.code === 'NOT_READY') return res.status(503).type('text').send(err.message);
     console.error('[resolve]', err.message, err.data || '');
-    res.status(502).type('text').send(`Debrid error: ${err.message}`);
+    res.status(err.status || 502).type('text').send(`Debrid error: ${err.message}`);
   }
 }
 app.get('/resolve/:config/:hash', resolveHandler);

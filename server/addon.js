@@ -69,11 +69,12 @@ export async function getStreams({ type, id, cfg, baseUrl }) {
   const short = PROVIDER_SHORT[cfg.provider];
 
   return list.map((t) => {
+    const plus = t.cached === true ? '+' : '';
     const flag = t.cached === true ? '⚡' : t.cached === false ? '⏳' : '';
     const flags = t.languages.map((l) => LANGUAGES[l]).filter(Boolean).join(' ');
     const epPath = season ? `/${season}/${episode}` : '';
     return {
-      name: `SimpleTV\n[${short}${flag ? ` ${flag}` : ''}] ${RES_LABEL[t.resolution]}`,
+      name: `SimpleTV\n[${short}${plus}${flag ? ` ${flag}` : ''}] ${RES_LABEL[t.resolution]}`,
       title: [
         t.title,
         [t.quality, ...t.tags].filter(Boolean).join(' · '),

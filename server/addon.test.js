@@ -40,6 +40,7 @@ test('pickFile prefers matching episode, then largest video', () => {
   ];
   assert.equal(pickFile(files, { season: 1, episode: 2 }).name, 'Show.S01E02.mkv');
   assert.equal(pickFile(files).name, 'Show.S01E01.mkv');
+  assert.equal(pickFile([{ name: 'Movie.2026.1080p.exe', path: 'Movie.2026.1080p.exe', size: 1000000 }]), null);
 });
 
 test('config round-trips and accepts btoa() output', () => {

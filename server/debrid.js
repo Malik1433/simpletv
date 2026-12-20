@@ -16,6 +16,14 @@ export class NotReadyError extends Error {
   }
 }
 
+export class NoVideoError extends Error {
+  constructor(msg = 'No playable video file found in torrent.') {
+    super(msg);
+    this.code = 'NO_VIDEO';
+    this.status = 422;
+  }
+}
+
 // ---------------- Real-Debrid ----------------
 const realdebrid = (key) => {
   const base = 'https://api.real-debrid.com/rest/1.0';
@@ -40,7 +48,8 @@ const realdebrid = (key) => {
       if (info.status === 'waiting_files_selection') {
         const files = info.files.map((f) => ({ id: f.id, name: f.path.split('/').pop(), path: f.path, size: f.bytes }));
         const file = pickFile(files, ep);
-        await post(`/torrents/selectFiles/${id}`, { files: String(file?.id ?? 'all') });
+        if (!file) throw new NoVideoError();
+        await post(`/torrents/selectFiles/${id}`, { files: String(file.id) });
         await sleep(1500);
         info = await get(`/torrents/info/${id}`);
       }
@@ -48,7 +57,8 @@ const realdebrid = (key) => {
       const selected = info.files.filter((f) => f.selected === 1);
       const files = selected.map((f, i) => ({ idx: i, name: f.path.split('/').pop(), path: f.path, size: f.bytes }));
       const file = pickFile(files, ep);
-      const link = info.links[file?.idx ?? 0] || info.links[0];
+      if (!file) throw new NoVideoError();
+      const link = info.links[file.idx] || info.links[0];
       const un = await post('/unrestrict/link', { link });
       return un.download;
     },
@@ -83,7 +93,8 @@ const alldebrid = (key) => {
       const filesData = await call('/v4/magnet/files', { 'id[]': m.id });
       const files = flatten(filesData.magnets?.[0]?.files);
       const file = pickFile(files, ep);
-      if (!file?.link) throw new NotReadyError();
+      if (!file) throw new NoVideoError();
+      if (!file.link) throw new NotReadyError();
       const un = await call('/v4/link/unlock', { link: file.link });
       return un.link;
     },
@@ -124,6 +135,7 @@ const premiumize = (key) => {
       }
       const files = data.content.map((f) => ({ name: f.path.split('/').pop(), path: f.path, size: f.size, link: f.stream_link || f.link }));
       const file = pickFile(files, ep);
+      if (!file) throw new NoVideoError();
       return file.link;
     },
   };
@@ -163,6 +175,7 @@ const torbox = (key) => {
       if (!t?.download_finished || !t.files?.length) throw new NotReadyError();
       const files = t.files.map((f) => ({ id: f.id, name: f.short_name || f.name, path: f.name, size: f.size }));
       const file = pickFile(files, ep);
+      if (!file) throw new NoVideoError();
       const dl = await fetchJson(
         `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}`,
         { headers },
@@ -189,7 +202,8 @@ const debridlink = (key) => {
       const v = data?.value;
       const files = (v?.files || []).map((f) => ({ name: f.name, path: f.name, size: f.size, link: f.downloadUrl, pct: f.downloadPercent }));
       const file = pickFile(files, ep);
-      if (!file?.link || (file.pct ?? 100) < 100) throw new NotReadyError();
+      if (!file) throw new NoVideoError();
+      if (!file.link || (file.pct ?? 100) < 100) throw new NotReadyError();
       return file.link;
     },
   };

@@ -147,10 +147,10 @@ export const isVideo = (name) => VIDEO_EXT.test(String(name || '')) && !/\bsampl
 /** Pick the best file from a torrent file list for the requested content. */
 export function pickFile(files, { season, episode } = {}) {
   const videos = files.filter((f) => isVideo(f.name || f.path));
-  const pool = videos.length ? videos : files;
-  let candidates = pool;
+  if (!videos.length) return null;
+  let candidates = videos;
   if (season != null && episode != null) {
-    const matched = pool.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
+    const matched = videos.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
     if (matched.length) candidates = matched;
   }
   return [...candidates].sort((a, b) => (b.size || 0) - (a.size || 0))[0] || null;

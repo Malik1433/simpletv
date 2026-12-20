@@ -144,6 +144,7 @@ export async function findTorrents(type, id) {
   const byHash = new Map();
   for (const t of all) {
     if (!/^[a-f0-9]{40}$/.test(t.infoHash)) continue;
+    if (/\.(exe|msi|bat|cmd|scr|vbs|ps1|apk|dmg|iso|zip|rar|7z)\b/i.test(t.title)) continue;
     if (type === 'series' && !matchesEpisode(t.title, season, episode)) continue;
     if (type === 'movie' && name && !looksLikeTitle(t.title, name, t.source)) continue;
     const prev = byHash.get(t.infoHash);
