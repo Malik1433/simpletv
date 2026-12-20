@@ -45,6 +45,12 @@ For development:
 
 Run the tests with `npm test`.
 
+### Settings and privacy
+
+The configure page saves your settings on the server, encrypted with AES-256-GCM, and gives you an install link that holds only a random id (`/c_…/manifest.json`). Your debrid key never appears in a link. Set an edit password to change settings later at `/c_…/configure` (the installed addon picks them up without reinstalling), or delete the install there.
+
+Requests are rate limited per viewer IP, TorBox calls stay under TorBox's limits (300 requests a minute and 60 new torrents an hour per key), and logs have keys removed. `GET /health` reports status; `GET /metrics` shows request counts and latency (it needs `?code=` when `ACCESS_CODE` is set).
+
 ## Deploy
 
 Stremio needs **HTTPS** for addons that aren't on your own machine. Any Node host works
@@ -60,6 +66,9 @@ docker run -p 7000:7000 -e PUBLIC_URL=https://your-domain simpletv
 | `PORT` | Listen port (default `7000`) |
 | `PUBLIC_URL` | Public base URL used in stream and resolve links (needed behind some proxies) |
 | `YTS_HOSTS` | Comma-separated YTS API mirrors to try in order |
+| `ACCESS_CODE` | Turns on invite-only mode. Comma-separated codes; people need one to create an install. |
+| `ALLOW_LEGACY_CONFIG` | Whether old base64 install links (with the key inside) still work. Default: yes, unless `ACCESS_CODE` is set. |
+| `CONFIG_SECRET` | Server key for encrypting stored settings. If unset, a random key is created next to the database (`secret.key`); keep that file with the database. |
 | `DB_PATH` | SQLite database file (default `data/simpletv.db`; `/app/data/simpletv.db` in Docker). It only holds a cache of search results, so losing it is safe. |
 
 ## How it works

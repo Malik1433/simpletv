@@ -50,6 +50,30 @@ export function decodeConfig(str) {
 /** Reads an existing config from /<config>/configure so users can edit their install. */
 export function configFromLocation() {
   const parts = window.location.pathname.split('/').filter(Boolean);
-  if (parts.length >= 2 && parts[parts.length - 1] === 'configure') return decodeConfig(parts[parts.length - 2]);
+  if (parts.length >= 2 && parts[parts.length - 1] === 'configure' && !/^c_/.test(parts[parts.length - 2])) {
+    return decodeConfig(parts[parts.length - 2]);
+  }
   return null;
+}
+
+/** The stored-config id when the page is opened as /c_xxx/configure. */
+export function storedIdFromLocation() {
+  const parts = window.location.pathname.split('/').filter(Boolean);
+  if (parts.length >= 2 && parts[parts.length - 1] === 'configure' && /^c_[A-Za-z0-9_-]{22}$/.test(parts[parts.length - 2])) {
+    return parts[parts.length - 2];
+  }
+  return null;
+}
+
+/** JSON call to the addon's own API. Throws an Error with the server's message. */
+export async function api(method, path, body) {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: body ? { 'content-type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
 }

@@ -51,6 +51,18 @@ export const MIGRATIONS = [
     hits       INTEGER NOT NULL DEFAULT 0
   );
   `,
+  // 2: encrypted stored configs (install URL carries only the id).
+  `
+  CREATE TABLE configs (
+    id           TEXT PRIMARY KEY,
+    blob         TEXT NOT NULL,
+    edit_hash    TEXT,
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    last_used_at INTEGER,
+    revoked      INTEGER NOT NULL DEFAULT 0
+  );
+  `,
 ];
 
 function migrate(db) {
@@ -122,6 +134,13 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
   const getScrape = db.prepare('SELECT scraped_at, found, hits FROM scrape_log WHERE strem_id = ?');
   const popular = db.prepare('SELECT strem_id, scraped_at, hits FROM scrape_log WHERE scraped_at < ? ORDER BY hits DESC LIMIT ?');
 
+  const insConfig = db.prepare('INSERT INTO configs (id, blob, edit_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
+  const getConfig = db.prepare('SELECT id, blob, edit_hash, revoked, created_at, updated_at, last_used_at FROM configs WHERE id = ?');
+  const updConfig = db.prepare('UPDATE configs SET blob = ?, updated_at = ? WHERE id = ? AND revoked = 0');
+  const revokeConfig = db.prepare('UPDATE configs SET revoked = 1, blob = \'\', updated_at = ? WHERE id = ?');
+  const touchConfig = db.prepare('UPDATE configs SET last_used_at = ? WHERE id = ?');
+  const countConfigs = db.prepare('SELECT COUNT(*) AS n FROM configs WHERE revoked = 0');
+
   return {
     raw: db,
     version,
@@ -182,6 +201,26 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
         }
         return out;
       },
+    },
+
+    configs: {
+      insert(id, blob, editHash, now = Date.now()) {
+        insConfig.run(id, blob, editHash || null, now, now);
+      },
+      get(id) {
+        const r = getConfig.get(id);
+        return r ? { id: r.id, blob: r.blob, editHash: r.edit_hash, revoked: Boolean(r.revoked), createdAt: r.created_at, updatedAt: r.updated_at, lastUsedAt: r.last_used_at } : null;
+      },
+      update(id, blob, now = Date.now()) {
+        return updConfig.run(blob, now, id).changes > 0;
+      },
+      revoke(id, now = Date.now()) {
+        revokeConfig.run(now, id);
+      },
+      touch(id, now = Date.now()) {
+        touchConfig.run(now, id);
+      },
+      count: () => countConfigs.get().n,
     },
 
     scrapes: {

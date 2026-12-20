@@ -1,3 +1,4 @@
+process.env.DB_PATH = ':memory:';
 // Characterization tests for the HTTP routes Stremio calls.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
