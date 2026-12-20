@@ -8,6 +8,8 @@ services:
       - PUBLIC_URL=https://${ADDON_DOMAIN:-addon.tvonnet.xyz}
     ports:
       - "127.0.0.1:7000:7000"
+    volumes:
+      - simpletv_data:/app/data
 
   caddy:
     image: caddy:2-alpine
@@ -26,5 +28,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  simpletv_data:
   caddy_data:
   caddy_config:

@@ -1,0 +1,208 @@
+// Persistent storage on SQLite (Node's built-in node:sqlite, no native build step).
+//
+// One database file (DB_PATH, default data/simpletv.db) in WAL mode. Schema changes
+// are numbered migrations below; each runs once, in order, inside a transaction.
+// Tests open ':memory:'.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+// Append only. Never edit a migration that has shipped: add a new one.
+export const MIGRATIONS = [
+  // 1: torrents found per Stremio id, their files, and per-user debrid cache status.
+  `
+  CREATE TABLE torrents (
+    info_hash  TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    size       INTEGER NOT NULL DEFAULT 0,
+    seeders    INTEGER NOT NULL DEFAULT 0,
+    source     TEXT NOT NULL,
+    first_seen INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE stremid_hashes (
+    strem_id   TEXT NOT NULL,
+    info_hash  TEXT NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (strem_id, info_hash)
+  );
+  CREATE INDEX stremid_hashes_hash ON stremid_hashes(info_hash);
+  CREATE TABLE torrent_files (
+    info_hash TEXT NOT NULL REFERENCES torrents(info_hash) ON DELETE CASCADE,
+    file_id   INTEGER NOT NULL,
+    name      TEXT NOT NULL,
+    path      TEXT NOT NULL,
+    size      INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (info_hash, file_id)
+  );
+  CREATE TABLE cache_status (
+    store      TEXT NOT NULL,
+    user_tag   TEXT NOT NULL,
+    info_hash  TEXT NOT NULL,
+    cached     INTEGER NOT NULL,
+    checked_at INTEGER NOT NULL,
+    PRIMARY KEY (store, user_tag, info_hash)
+  );
+  CREATE TABLE scrape_log (
+    strem_id   TEXT PRIMARY KEY,
+    scraped_at INTEGER NOT NULL,
+    found      INTEGER NOT NULL DEFAULT 0,
+    hits       INTEGER NOT NULL DEFAULT 0
+  );
+  `,
+];
+
+function migrate(db) {
+  db.exec('CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)');
+  const row = db.prepare('SELECT version FROM schema_version').get();
+  let version = row ? row.version : 0;
+  if (!row) db.prepare('INSERT INTO schema_version (version) VALUES (0)').run();
+  for (; version < MIGRATIONS.length; version++) {
+    db.exec('BEGIN');
+    try {
+      db.exec(MIGRATIONS[version]);
+      db.prepare('UPDATE schema_version SET version = ?').run(version + 1);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw new Error(`Migration ${version + 1} failed: ${err.message}`);
+    }
+  }
+  return version;
+}
+
+function transaction(db, fn) {
+  db.exec('BEGIN');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+/** Open (and migrate) a database. Returns the repositories the app uses. */
+export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
+  if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec('PRAGMA foreign_keys = ON');
+  if (file !== ':memory:') {
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA synchronous = NORMAL');
+    db.exec('PRAGMA busy_timeout = 5000');
+  }
+  const version = migrate(db);
+
+  const upsertTorrent = db.prepare(`
+    INSERT INTO torrents (info_hash, title, size, seeders, source, first_seen, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(info_hash) DO UPDATE SET
+      title = excluded.title, size = MAX(torrents.size, excluded.size),
+      seeders = excluded.seeders, source = excluded.source, updated_at = excluded.updated_at`);
+  const link = db.prepare(`
+    INSERT INTO stremid_hashes (strem_id, info_hash, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(strem_id, info_hash) DO UPDATE SET updated_at = excluded.updated_at`);
+  const listByStremId = db.prepare(`
+    SELECT t.info_hash, t.title, t.size, t.seeders, t.source, s.updated_at
+    FROM stremid_hashes s JOIN torrents t ON t.info_hash = s.info_hash
+    WHERE s.strem_id = ? AND s.updated_at >= ?`);
+  const delFiles = db.prepare('DELETE FROM torrent_files WHERE info_hash = ?');
+  const insFile = db.prepare('INSERT INTO torrent_files (info_hash, file_id, name, path, size) VALUES (?, ?, ?, ?, ?)');
+  const getFiles = db.prepare('SELECT file_id, name, path, size FROM torrent_files WHERE info_hash = ? ORDER BY file_id');
+  const setCache = db.prepare(`
+    INSERT INTO cache_status (store, user_tag, info_hash, cached, checked_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(store, user_tag, info_hash) DO UPDATE SET cached = excluded.cached, checked_at = excluded.checked_at`);
+  const getCache = db.prepare('SELECT cached, checked_at FROM cache_status WHERE store = ? AND user_tag = ? AND info_hash = ?');
+  const logScrape = db.prepare(`
+    INSERT INTO scrape_log (strem_id, scraped_at, found, hits) VALUES (?, ?, ?, 1)
+    ON CONFLICT(strem_id) DO UPDATE SET scraped_at = excluded.scraped_at, found = excluded.found, hits = scrape_log.hits + 1`);
+  const getScrape = db.prepare('SELECT scraped_at, found, hits FROM scrape_log WHERE strem_id = ?');
+  const popular = db.prepare('SELECT strem_id, scraped_at, hits FROM scrape_log WHERE scraped_at < ? ORDER BY hits DESC LIMIT ?');
+
+  return {
+    raw: db,
+    version,
+    close: () => db.close(),
+
+    torrents: {
+      /** Save the torrents found for a Stremio id (shared by every user: public sources only). */
+      saveForStremId(stremId, torrents, now = Date.now()) {
+        transaction(db, () => {
+          for (const t of torrents) {
+            upsertTorrent.run(t.infoHash, t.title || '', t.size || 0, t.seeders || 0, t.source || '', now, now);
+            link.run(stremId, t.infoHash, now);
+          }
+        });
+      },
+      /** Torrents linked to a Stremio id and refreshed within maxAgeMs. */
+      listForStremId(stremId, { maxAgeMs = Infinity, now = Date.now() } = {}) {
+        const since = Number.isFinite(maxAgeMs) ? now - maxAgeMs : 0;
+        return listByStremId.all(stremId, since).map((r) => ({
+          infoHash: r.info_hash,
+          title: r.title,
+          size: r.size,
+          seeders: r.seeders,
+          source: r.source,
+          updatedAt: r.updated_at,
+        }));
+      },
+    },
+
+    files: {
+      save(infoHash, files) {
+        transaction(db, () => {
+          delFiles.run(infoHash);
+          files.forEach((f, i) => insFile.run(infoHash, f.id ?? i, f.name || '', f.path || f.name || '', f.size || 0));
+        });
+      },
+      get(infoHash) {
+        const rows = getFiles.all(infoHash);
+        return rows.length ? rows.map((r) => ({ id: r.file_id, name: r.name, path: r.path, size: r.size })) : null;
+      },
+    },
+
+    /** Cache status is per store AND per user: a TorBox answer for one key is never shown to another. */
+    cache: {
+      set(store, userTag, entries, now = Date.now()) {
+        transaction(db, () => {
+          for (const [hash, cached] of entries) {
+            if (cached === null || cached === undefined) continue;
+            setCache.run(store, userTag, hash, cached ? 1 : 0, now);
+          }
+        });
+      },
+      get(store, userTag, hashes, { maxAgeMs = Infinity, now = Date.now() } = {}) {
+        const out = new Map();
+        for (const h of hashes) {
+          const r = getCache.get(store, userTag, h);
+          if (r && now - r.checked_at <= maxAgeMs) out.set(h, { cached: Boolean(r.cached), checkedAt: r.checked_at });
+        }
+        return out;
+      },
+    },
+
+    scrapes: {
+      record(stremId, found, now = Date.now()) {
+        logScrape.run(stremId, now, found);
+      },
+      get(stremId) {
+        const r = getScrape.get(stremId);
+        return r ? { scrapedAt: r.scraped_at, found: r.found, hits: r.hits } : null;
+      },
+      /** Most requested ids whose last scrape is older than staleMs (for background refresh). */
+      stalePopular({ staleMs, limit = 20, now = Date.now() }) {
+        return popular.all(now - staleMs, limit).map((r) => ({ stremId: r.strem_id, scrapedAt: r.scraped_at, hits: r.hits }));
+      },
+    },
+  };
+}
+
+let shared = null;
+/** The app-wide database, opened on first use. */
+export function getDb() {
+  if (!shared) shared = openDb();
+  return shared;
+}

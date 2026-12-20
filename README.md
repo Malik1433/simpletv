@@ -60,6 +60,7 @@ docker run -p 7000:7000 -e PUBLIC_URL=https://your-domain simpletv
 | `PORT` | Listen port (default `7000`) |
 | `PUBLIC_URL` | Public base URL used in stream and resolve links (needed behind some proxies) |
 | `YTS_HOSTS` | Comma-separated YTS API mirrors to try in order |
+| `DB_PATH` | SQLite database file (default `data/simpletv.db`; `/app/data/simpletv.db` in Docker). It only holds a cache of search results, so losing it is safe. |
 
 ## How it works
 
