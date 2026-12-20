@@ -68,7 +68,7 @@ test('resolve uses the account chosen by ?p and falls back to the primary for a 
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ config: { provider: 'realdebrid', providerKey: 'rd-key-555', extraProviders: [{ provider: 'premiumize', providerKey: 'pm-key-555' }] } }),
   }).then((r) => r.json());
-  const id = created.manifestUrl.match(/(c_[A-Za-z0-9_-]+)\/manifest/)[1];
+  const id = created.token;
   const mock = mockFetch([
     [/premiumize\.me\/api\/transfer\/directdl/, () => ({ status: 'success', content: [{ path: 'Film/Film.2024.mkv', size: 5, stream_link: 'https://pm.example/stream.mkv' }] })],
     [/real-debrid/, () => ({ error: 'should not be called' })],
@@ -86,7 +86,7 @@ test('editing keeps masked backup keys', async () => {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ config: { provider: 'torbox', providerKey: 'tb-key-777777', extraProviders: [{ provider: 'premiumize', providerKey: 'pm-key-777777' }] }, editPassword: 'secret1' }),
   }).then((r) => r.json());
-  const id = created.manifestUrl.match(/(c_[A-Za-z0-9_-]+)\/manifest/)[1];
+  const id = created.token;
   const read = await realFetch(`${base}/api/config/${id}/read`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ editPassword: 'secret1' }) }).then((r) => r.json());
   assert.ok(!JSON.stringify(read).includes('pm-key-777777'), 'backup key is masked');
   const put = await realFetch(`${base}/api/config/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ config: read.config, editPassword: 'secret1' }) });

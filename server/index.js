@@ -8,7 +8,7 @@ import { isKitsuId, kitsuToImdb } from './kitsu.js';
 import { renderPreview } from './pipeline/preview.js';
 import { getStreams } from './addon.js';
 import { getProvider, NotReadyError } from './debrid.js';
-import { getDb } from './db.js';
+import { getDbSafe } from './db.js';
 import { startRefresher } from './refresher.js';
 import { log } from './log.js';
 import { inc, observe, snapshot } from './metrics.js';
@@ -52,7 +52,9 @@ const usable = (token) => {
 app.get('/health', (_req, res) => {
   let db = 'ok';
   try {
-    getDb().raw.prepare('SELECT 1').get();
+    const d = getDbSafe();
+    if (!d) throw new Error('no db');
+    d.raw.prepare('SELECT 1').get();
   } catch {
     db = 'error';
   }
@@ -69,7 +71,7 @@ app.get('/health', (_req, res) => {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
     s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
   }
-  res.status(db === 'ok' ? 200 : 503).json({ ok: db === 'ok', version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
+  res.json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
 });
 
 app.get('/metrics', (req, res) => {
@@ -106,9 +108,9 @@ api.post('/preview', (req, res) => {
 
 api.post('/config', (req, res) => {
   const { config, editPassword, accessCode } = req.body || {};
-  const id = createStoredConfig(config || {}, { editPassword, accessCode });
+  const { id, token } = createStoredConfig(config || {}, { editPassword, accessCode });
   inc('config.created');
-  res.status(201).json({ id, manifestUrl: `${baseUrl(req)}/${id}/manifest.json` });
+  res.status(201).json({ id, token, manifestUrl: `${baseUrl(req)}/${token}/manifest.json` });
 });
 
 api.post('/config/:id/read', (req, res) => {
@@ -123,9 +125,9 @@ api.post('/config/:id/read', (req, res) => {
 });
 
 api.put('/config/:id', (req, res) => {
-  updateStoredConfig(req.params.id, req.body?.config || {}, req.body?.editPassword);
+  const { id, token } = updateStoredConfig(req.params.id, req.body?.config || {}, req.body?.editPassword);
   inc('config.updated');
-  res.json({ id: req.params.id, manifestUrl: `${baseUrl(req)}/${req.params.id}/manifest.json` });
+  res.json({ id, token, manifestUrl: `${baseUrl(req)}/${token}/manifest.json` });
 });
 
 api.delete('/config/:id', (req, res) => {
@@ -256,7 +258,9 @@ if (fs.existsSync(WEB_DIST)) {
 // Listen only when run directly (`node server/index.js`), so tests can import the app.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   app.listen(PORT, () => log.info(`SimpleTV addon listening on http://localhost:${PORT}`));
-  if (process.env.REFRESH !== 'off') startRefresher(getDb());
+  const db = getDbSafe();
+  if (db && process.env.REFRESH !== 'off') startRefresher(db);
+  if (!process.env.CONFIG_SECRET) log.warn('[config] CONFIG_SECRET is not set: install links depend on data/secret.key. On hosting that wipes the disk (e.g. Render free) set CONFIG_SECRET, or links stop working after a restart.');
 }
 
 export { app };

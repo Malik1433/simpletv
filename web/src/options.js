@@ -61,7 +61,7 @@ export function configFromLocation() {
 /** The stored-config id when the page is opened as /c_xxx/configure. */
 export function storedIdFromLocation() {
   const parts = window.location.pathname.split('/').filter(Boolean);
-  if (parts.length >= 2 && parts[parts.length - 1] === 'configure' && /^c_[A-Za-z0-9_-]{22}$/.test(parts[parts.length - 2])) {
+  if (parts.length >= 2 && parts[parts.length - 1] === 'configure' && /^c_[A-Za-z0-9_-]{22}(\.[A-Za-z0-9_.-]+)?$/.test(parts[parts.length - 2])) {
     return parts[parts.length - 2];
   }
   return null;

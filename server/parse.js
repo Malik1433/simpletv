@@ -239,12 +239,22 @@ export const isVideo = (name) => VIDEO_EXT.test(String(name || '')) && !/\bsampl
  * strict: for an episode, never fall back to "largest video" when several videos
  * exist and none is the episode (that is how wrong episodes get played).
  */
+/** Episode number from names like "E05", "Ep.05", "Episode 5" that carry no season (else null). */
+function episodeOnly(name) {
+  const base = clean(String(name).split('/').pop());
+  if (/\bS\d{1,2}\s*[-–]?\s*E/i.test(base) || /\b\d{1,2}x\d{1,3}\b/i.test(base)) return null;
+  const m = base.match(/\b(?:e|ep|episode|epi)[ -]?0*(\d{1,3})\b/i);
+  return m ? Number(m[1]) : null;
+}
+
 export function pickFile(files, { season, episode, strict = false } = {}) {
   const videos = files.filter((f) => isVideo(f.name || f.path));
   if (!videos.length) return null;
   let candidates = videos;
   if (season != null && episode != null) {
-    const matched = videos.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
+    let matched = videos.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
+    // Packs often name files "E05", "Ep 05", "Episode 5" without the season.
+    if (!matched.length) matched = videos.filter((f) => episodeOnly(f.path || f.name) === Number(episode));
     if (matched.length) candidates = matched;
     else if (strict && videos.length > 1) return null;
     else if (strict && videos.length === 1) {

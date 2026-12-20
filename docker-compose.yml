@@ -1,6 +1,10 @@
 services:
   simpletv:
-    build: .
+    # pull: always fetch the current node:22 base image, so an old cached one
+    # without node:sqlite is never used.
+    build:
+      context: .
+      pull: true
     container_name: simpletv
     restart: unless-stopped
     environment:

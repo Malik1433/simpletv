@@ -9,3 +9,5 @@ services:
         value: 7000
       - key: PUBLIC_URL
         value: https://addon.tvonnet.xyz
+      - key: CONFIG_SECRET
+        generateValue: true

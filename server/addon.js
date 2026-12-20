@@ -12,7 +12,7 @@ import { sortStreams } from './pipeline/sort.js';
 import { limitPerResolution } from './pipeline/limit.js';
 import { formatStream } from './pipeline/format.js';
 import { log } from './log.js';
-import { getDb } from './db.js';
+import { getDbSafe } from './db.js';
 
 export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, episode, filesMap = null, originCountry = '' } = {}) {
   const enriched = dedupe(enrich(torrents, { cachedMap, season, episode, filesMap, originCountry }));
@@ -21,7 +21,7 @@ export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, ep
 }
 
 export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = true }) {
-  const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] }, db: useDb ? getDb() : null });
+  const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] }, db: useDb ? getDbSafe() : null });
   if (!torrents.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first

@@ -115,7 +115,8 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   } else {
     const log_ = db.scrapes.get(id);
     const snapshot = db.torrents.listForStremId(id, { maxAgeMs: 7 * 24 * 3600_000 });
-    const fresh = !force && log_ && log_.scrapedAt && Date.now() - log_.scrapedAt < freshMs;
+    // An empty scrape is never "fresh": a source outage must not hide links for 20 minutes.
+    const fresh = !force && log_ && log_.found > 0 && snapshot.length > 0 && log_.scrapedAt && Date.now() - log_.scrapedAt < freshMs;
     if (fresh) {
       db.scrapes.hit(id);
       publicResults = snapshot;
@@ -138,9 +139,11 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
       }
       if (snapshot.length && !force) {
         const first = await Promise.race([live, timeout(budgetMs)]);
-        publicResults = first === TIMED_OUT ? snapshot : first;
+        // Timed out, or the live scrape came back empty (sources down): keep the last good list.
+        publicResults = first === TIMED_OUT || !first.length ? snapshot : first;
       } else {
         publicResults = await live;
+        if (!publicResults.length && snapshot.length) publicResults = snapshot;
       }
     }
   }

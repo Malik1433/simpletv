@@ -30,13 +30,15 @@ const call = (method, path, body, headers = {}) =>
 const KEY = 'tb-secret-key-0d-9876';
 const settings = { provider: 'torbox', providerKey: KEY, resolutions: ['4k', '1080p'], preferredLang: ['hindi'] };
 
-test('create a stored config: the install URL carries only an id', async () => {
+test('create a stored config: the install URL carries an id plus encrypted settings, never the key', async () => {
   const res = await call('POST', '/api/config', { config: settings, editPassword: 'family123' });
   assert.equal(res.status, 201);
-  const { id, manifestUrl } = await res.json();
+  const { id, token, manifestUrl } = await res.json();
   assert.match(id, /^c_[A-Za-z0-9_-]{22}$/);
-  assert.equal(manifestUrl, `${base}/${id}/manifest.json`);
+  assert.ok(token.startsWith(`${id}.`));
+  assert.equal(manifestUrl, `${base}/${token}/manifest.json`);
   assert.ok(!manifestUrl.includes(KEY));
+  assert.ok(!Buffer.from(token.split('.').pop(), 'base64url').toString('latin1').includes(KEY), 'settings are encrypted');
   const m = await (await call('GET', `/${id}/manifest.json`)).json();
   assert.equal(m.behaviorHints.configurationRequired, false);
   // Unknown ids look like an unconfigured addon.
@@ -120,4 +122,28 @@ test('health and metrics', async () => {
   process.env.ACCESS_CODE = 'family-2026';
   assert.equal((await call('GET', '/metrics')).status, 403);
   assert.equal((await call('GET', '/metrics?code=family-2026')).status, 200);
+});
+
+test('an install keeps working after the server loses its database row (free hosting restarts)', async (t) => {
+  quiet(t);
+  const { token, id } = await (await call('POST', '/api/config', { config: settings, editPassword: 'family123' })).json();
+  const { getDb } = await import('./db.js');
+  getDb().raw.prepare('DELETE FROM configs WHERE id = ?').run(id);
+  const m = await (await call('GET', `/${token}/manifest.json`)).json();
+  assert.equal(m.behaviorHints.configurationRequired, false, 'settings read from the link itself');
+  const read = await call('POST', `/api/config/${token}/read`, { editPassword: 'family123' });
+  assert.equal(read.status, 200, 'edit still works with the full link');
+  const bare = await (await call('GET', `/${id}/manifest.json`)).json();
+  assert.equal(bare.behaviorHints.configurationRequired, true, 'a bare id needs the database');
+  const tampered = token.slice(0, -2) + (token.endsWith('A') ? 'BB' : 'AA');
+  const bad = await (await call('GET', `/${tampered}/manifest.json`)).json();
+  assert.equal(bad.behaviorHints.configurationRequired, true, 'tampered link is refused');
+});
+
+test('a revoked install stays revoked even though the link carries its settings', async () => {
+  const ip = { 'x-forwarded-for': '203.0.113.77' }; // own rate-limit bucket
+  const { token } = await (await call('POST', '/api/config', { config: settings, editPassword: 'family123' }, ip)).json();
+  assert.equal((await call('DELETE', `/api/config/${token}`, { editPassword: 'family123' }, ip)).status, 204);
+  const m = await (await call('GET', `/${token}/manifest.json`)).json();
+  assert.equal(m.behaviorHints.configurationRequired, true);
 });
