@@ -126,4 +126,9 @@ if (fs.existsSync(WEB_DIST)) {
   app.get('/', (_req, res) => res.type('text').send('Run `npm run build` to build the configure UI.'));
 }
 
-app.listen(PORT, () => console.log(`SimpleTV addon listening on http://localhost:${PORT}`));
+// Listen only when run directly (`node server/index.js`), so tests can import the app.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  app.listen(PORT, () => console.log(`SimpleTV addon listening on http://localhost:${PORT}`));
+}
+
+export { app };
