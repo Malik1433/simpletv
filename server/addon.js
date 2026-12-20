@@ -74,7 +74,7 @@ export async function getStreams({ type, id, cfg, baseUrl }) {
     const flags = t.languages.map((l) => LANGUAGES[l]).filter(Boolean).join(' ');
     const epPath = season ? `/${season}/${episode}` : '';
     return {
-      name: `SimpleTV\n[${short}${plus}${flag ? ` ${flag}` : ''}] ${RES_LABEL[t.resolution]}`,
+      name: `SimpleTV\n[${short}${plus}] ${RES_LABEL[t.resolution]}${flag ? ` ${flag}` : ''}`,
       title: [
         t.title,
         [t.quality, ...t.tags].filter(Boolean).join(' · '),
