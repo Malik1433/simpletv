@@ -57,6 +57,10 @@ export function normalizeConfig(raw = {}) {
     resolutions,
     excludedQualities,
     preferredLang: Array.isArray(raw.preferredLang) ? raw.preferredLang.map(String) : [],
+    // Language before resolution in ranking (e.g. any Hindi 1080p above English 4K).
+    langFirst: Boolean(raw.langFirst),
+    // Hide Hindi line/cam-recorded audio.
+    hideLineAudio: Boolean(raw.hideLineAudio),
   };
 }
 

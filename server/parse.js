@@ -1,4 +1,5 @@
 // Release-name parsing: resolution, quality (source), languages, episode match.
+import { stripSubtitlePhrases } from './lang.js';
 
 const RES_RULES = [
   ['8k', /\b(4320p|8k)\b/i],
@@ -36,7 +37,8 @@ const QUALITY_RULES = [
 export const LANGUAGES = {
   english: '🇬🇧', japanese: '🇯🇵', russian: '🇷🇺', italian: '🇮🇹', portuguese: '🇵🇹', spanish: '🇪🇸',
   castellano: '🇪🇸', latino: '🇲🇽', korean: '🇰🇷', chinese: '🇨🇳', taiwanese: '🇹🇼', french: '🇫🇷',
-  german: '🇩🇪', dutch: '🇳🇱', hindi: '🇮🇳', telugu: '🇮🇳', tamil: '🇮🇳', polish: '🇵🇱',
+  german: '🇩🇪', dutch: '🇳🇱', hindi: '🇮🇳', urdu: '🇵🇰', telugu: '🇮🇳', tamil: '🇮🇳', malayalam: '🇮🇳',
+  kannada: '🇮🇳', bengali: '🇧🇩', punjabi: '🇮🇳', marathi: '🇮🇳', polish: '🇵🇱',
   lithuanian: '🇱🇹', latvian: '🇱🇻', estonian: '🇪🇪', czech: '🇨🇿', slovakian: '🇸🇰', slovenian: '🇸🇮',
   hungarian: '🇭🇺', romanian: '🇷🇴', bulgarian: '🇧🇬', serbian: '🇷🇸', croatian: '🇭🇷', ukrainian: '🇺🇦',
   greek: '🇬🇷', danish: '🇩🇰', finnish: '🇫🇮', swedish: '🇸🇪', norwegian: '🇳🇴', turkish: '🇹🇷',
@@ -44,6 +46,7 @@ export const LANGUAGES = {
 };
 
 const LANG_RULES = {
+  english: /\b(eng(lish)?)\b/i,
   japanese: /\b(jap(anese)?|jpn)\b/i,
   russian: /\b(rus(sian)?)\b/i,
   italian: /\b(ita(lian)?)\b/i,
@@ -57,7 +60,13 @@ const LANG_RULES = {
   french: /\b(fre(nch)?|fra|vff|vostfr|truefrench)\b/i,
   german: /\b(ger(man)?|deu)\b/i,
   dutch: /\b(dut(ch)?|nl)\b/i,
-  hindi: /\b(hin(di)?)\b/i,
+  hindi: /(?:^|[^\p{L}])(hin(di)?|हिंदी|हिन्दी)(?![\p{L}])/iu,
+  urdu: /(?:^|[^\p{L}])(urdu|urd|اردو)(?![\p{L}])/iu,
+  malayalam: /\bmalayalam\b/i,
+  kannada: /\bkannada\b/i,
+  bengali: /\b(bengali|bangla)\b/i,
+  punjabi: /\bpunjabi\b/i,
+  marathi: /\bmarathi\b/i,
   telugu: /\b(tel(ugu)?)\b/i,
   tamil: /\b(tam(il)?)\b/i,
   polish: /\b(pol(ish)?|pl)\b/i,
@@ -102,12 +111,13 @@ export function parseQuality(name) {
   return null;
 }
 
+/** Audio languages named in a release ("<lang> subs" phrases don't count). */
 export function parseLanguages(name) {
-  const n = clean(name);
+  const n = stripSubtitlePhrases(name);
   const langs = Object.keys(LANG_RULES).filter((l) => LANG_RULES[l].test(n));
   // Handle compact release tags like [En+Hi+], [En+Ta+Te], (Hi+Te)
   const bracketed = n.match(/[\[(]([a-z]{2}(?:\+[a-z]{2})*\+?)[\])]/gi) || [];
-  const tokenMap = { en: 'english', hi: 'hindi', te: 'telugu', ta: 'tamil', de: 'german', fr: 'french', es: 'spanish', it: 'italian', pt: 'portuguese', ru: 'russian', ja: 'japanese', ko: 'korean' };
+  const tokenMap = { en: 'english', hi: 'hindi', te: 'telugu', ta: 'tamil', de: 'german', fr: 'french', es: 'spanish', it: 'italian', pt: 'portuguese', ru: 'russian', ja: 'japanese', ko: 'korean', ur: 'urdu', ml: 'malayalam', kn: 'kannada', bn: 'bengali', pa: 'punjabi', mr: 'marathi' };
   for (const grp of bracketed) {
     for (const code of grp.replace(/[\[\]()+]/g, '+').toLowerCase().split('+').filter(Boolean)) {
       const lang = tokenMap[code];

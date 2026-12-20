@@ -128,6 +128,8 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
   const [providerKey, setProviderKey] = useState(initial.providerKey || '');
   const [showKey, setShowKey] = useState(false);
   const [disableUncached, setDisableUncached] = useState(Boolean(initial.disableUncached));
+  const [langFirst, setLangFirst] = useState(Boolean(initial.langFirst));
+  const [hideLineAudio, setHideLineAudio] = useState(Boolean(initial.hideLineAudio));
   const [maxSize, setMaxSize] = useState(initial.maxSize ? String(initial.maxSize) : '');
   const [maxReturn, setMaxReturn] = useState(initial.maxReturnPerQuality ? String(initial.maxReturnPerQuality) : '');
 
@@ -173,9 +175,11 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       resolutions: resOrder.filter((r) => resOn[r]),
       excludedQualities: QUALITIES.filter((q) => excluded[q]),
       preferredLang: selectedLangs,
+      langFirst,
+      hideLineAudio,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs],
+    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langFirst, hideLineAudio],
   );
 
   const noResolutions = config.resolutions.length === 0;
@@ -396,6 +400,14 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
                   {LANGUAGES[l]} {l}
                 </Check>
               ))}
+            </div>
+            <div className="row">
+              <Switch id="langFirst" checked={langFirst} onChange={setLangFirst} />
+              <label className="label" htmlFor="langFirst" style={{ cursor: 'pointer' }}>Language first (e.g. Hindi 1080p above English 4K)</label>
+            </div>
+            <div className="row">
+              <Switch id="hideLineAudio" checked={hideLineAudio} onChange={setHideLineAudio} />
+              <label className="label" htmlFor="hideLineAudio" style={{ cursor: 'pointer' }}>Hide Hindi line/cam audio</label>
             </div>
           </div>
         </div>

@@ -14,14 +14,14 @@ import { formatStream } from './pipeline/format.js';
 import { log } from './log.js';
 import { getDb } from './db.js';
 
-export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, episode, filesMap = null } = {}) {
-  const enriched = dedupe(enrich(torrents, { cachedMap, season, episode, filesMap }));
+export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, episode, filesMap = null, originCountry = '' } = {}) {
+  const enriched = dedupe(enrich(torrents, { cachedMap, season, episode, filesMap, originCountry }));
   const sorted = sortStreams(applyFilters(enriched, cfg), cfg, { season, episode });
   return limitPerResolution(sorted, cfg.maxReturnPerQuality);
 }
 
 export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = true }) {
-  const { torrents } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey }, db: useDb ? getDb() : null });
+  const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey }, db: useDb ? getDb() : null });
   if (!torrents.length) return [];
 
   const provider = getProvider(cfg.provider, cfg.providerKey);
@@ -34,7 +34,7 @@ export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = 
   }
 
   const [, season, episode] = id.split(':');
-  const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap });
+  const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '' });
   const ctx = { baseUrl, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode };
   return list.map((t) => formatStream(t, ctx));
 }

@@ -4,8 +4,9 @@ import {
   parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, parseEncode, parseAudio, parseChannels, parseReleaseGroup,
   pickFile, cleanDisplayTitle,
 } from '../parse.js';
+import { detectHindi, detectUrdu } from '../lang.js';
 
-export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null } = {}) {
+export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '' } = {}) {
   const out = [];
   for (let t of torrents) {
     let displayTitle = t.title;
@@ -31,6 +32,8 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       quality: parseQuality(metaText),
       languages: parseLanguages(metaText),
       audioLabel: parseAudioLabel(metaText),
+      hindi: detectHindi(metaText, { originCountry }),
+      urdu: detectUrdu(metaText, { originCountry }),
       tags: parseTags(metaText),
       encode: parseEncode(metaText),
       audio: parseAudio(metaText),
