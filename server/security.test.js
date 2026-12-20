@@ -1,3 +1,4 @@
+import { accountTag } from './account-tag.js';
 // Phase 0d: encrypted configs, log redaction, rate limits.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -94,7 +95,7 @@ test('TorBox: a 429 opens the breaker, later calls fail fast without hitting Tor
 
 test('TorBox: adding uncached torrents stops at the hourly budget', async (t) => {
   const key = 'tb-key-hourly-adds';
-  const tag = `${key.length}:${key.slice(0, 6)}:${key.slice(-4)}`;
+  const tag = accountTag('torbox', key);
   for (let i = 0; i < 50; i++) _torboxLimits.tbAddLimiter.take(tag);
   const mock = mockFetch([[/torrents\/mylist\?bypass_cache=false/, () => ({ data: [] })]]);
   t.after(() => mock.restore());

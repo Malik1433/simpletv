@@ -8,7 +8,7 @@ const PATTERNS = [
   // Legacy base64 JSON configs in URL paths ({"... -> eyJ...).
   [/eyJ[A-Za-z0-9_-]{16,}={0,2}/g, '[config]'],
   // Stored config ids: keep a short prefix so logs can still be correlated.
-  [/\bc_([A-Za-z0-9_-]{4})[A-Za-z0-9_-]{18}\b/g, 'c_$1…'],
+  [/\bc_([A-Za-z0-9_-]{4})[A-Za-z0-9_-]{18}(?:\.[A-Za-z0-9_-]+){0,3}(?![A-Za-z0-9_-])/g, 'c_$1…'],
 ];
 
 export function redact(value) {

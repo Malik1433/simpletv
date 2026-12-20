@@ -694,7 +694,7 @@ function Faq() {
       <h2>Where do streams come from?</h2>
       <p>Public torrent indexes and Torrentio (YTS, EZTV, The Pirate Bay, Knaben, SolidTorrents, Torrents-CSV, Zilean).</p>
       <h2>Where are my settings and API key?</h2>
-      <p>On this addon's server, encrypted. The install link only holds a random id, so sharing a screenshot of it does not leak your key. Set an edit password to change settings later; delete the install to remove them.</p>
+      <p>On this addon's server, encrypted. The install link includes encrypted settings and grants access to your addon. Keep it private, including screenshots. Set an edit password to change settings later; delete the install to remove them.</p>
       <h2>A stream says “not cached yet”</h2>
       <p>The torrent was added to your debrid account. Wait for it to finish there, then play again.</p>
     </div>

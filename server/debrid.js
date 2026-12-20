@@ -1,3 +1,4 @@
+import { accountTag } from './account-tag.js';
 // Debrid providers. Each provider implements:
 //   checkCached(hashes) -> Map<hash, boolean|null>   (null = provider can't tell)
 //   resolve(infoHash, { season, episode }) -> direct HTTPS URL (throws if not ready)
@@ -176,7 +177,6 @@ async function tbFetch(tag, url, opts, { add = false } = {}) {
 
 export const _torboxLimits = { tbLimiter, tbAddLimiter, tbBreaker };
 
-const keyTag = (k) => `${k.length}:${k.slice(0, 6)}:${k.slice(-4)}`;
 const setBounded = (map, k, v, max) => {
   if (map.size >= max) map.delete(map.keys().next().value);
   map.set(k, v);
@@ -209,7 +209,7 @@ const isIp = (ip) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) || (ip.includes(':') &
 const torbox = (key) => {
   const base = 'https://api.torbox.app/v1/api';
   const headers = { authorization: `Bearer ${key}` };
-  const tag = keyTag(key);
+  const tag = accountTag('torbox', key);
   return {
     async checkCached(hashes, filesMap = null) {
       const out = new Map();

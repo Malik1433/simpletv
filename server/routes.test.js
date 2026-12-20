@@ -36,7 +36,9 @@ test('manifest: unconfigured asks for configuration, configured does not', async
   assert.equal(broken.behaviorHints.configurationRequired, true);
 });
 
-test('stream: bad config, bad type or non-IMDb id return an empty list', async () => {
+test('stream: bad config, bad type or non-IMDb id return an empty list', async (t) => {
+  const mock = mockFetch([]);
+  t.after(() => mock.restore());
   for (const path of [
     `/garbage/stream/movie/tt1.json`,
     `/${cfg()}/stream/tv/tt1.json`,
@@ -48,12 +50,12 @@ test('stream: bad config, bad type or non-IMDb id return an empty list', async (
   }
 });
 
-test('stream: answers with private cache headers', async (t) => {
+test('stream: empty lists are private and never stored', async (t) => {
   quiet(t);
   const mock = mockFetch([[/cinemeta/, () => ({ meta: null })]]);
   t.after(() => mock.restore());
   const res = await get(`/${cfg()}/stream/movie/tt9200001.json`);
-  assert.equal(res.headers.get('cache-control'), 'private, max-age=300');
+  assert.equal(res.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(await res.json(), { streams: [] });
 });
 
@@ -87,4 +89,17 @@ test('resolve: rejects bad hashes, redirects to the debrid link, 503 while not r
   const pending = await get(`/resolve/${cfg()}/${hash('c')}/1/2`);
   assert.equal(pending.status, 503);
   assert.match(await pending.text(), /not cached yet/);
+});
+
+test('non-empty stream results retain private client caching', async (t) => {
+  quiet(t);
+  const mock = mockFetch([
+    [/cinemeta/, () => ({ meta: null })],
+    [/torrentio/, () => ({ streams: [{ infoHash: hash('e'), title: 'Example 1080p' }] })],
+    [/checkcached/, () => ({ data: [] })],
+  ]);
+  t.after(() => mock.restore());
+  const res = await get(`/${cfg()}/stream/movie/tt9200022.json`);
+  assert.equal((await res.json()).streams.length, 1);
+  assert.equal(res.headers.get('cache-control'), 'private, max-age=300');
 });

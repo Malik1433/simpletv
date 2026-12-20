@@ -106,7 +106,7 @@ export function parseResolution(name) {
 }
 
 export function parseQuality(name) {
-  const n = clean(name);
+  const n = clean(String(name || '').replace(/\.ts$/i, ''));
   for (const [q, re] of QUALITY_RULES) if (re.test(n)) return q;
   return null;
 }
@@ -124,7 +124,7 @@ export function parseLanguages(name) {
       if (lang && !langs.includes(lang)) langs.push(lang);
     }
   }
-  if (/\b(multi|dual[ -]?audio)\b/i.test(n) && !langs.includes('english')) langs.unshift('english');
+  // A track count alone gives no evidence of any particular language.
   return langs;
 }
 
@@ -254,13 +254,20 @@ export function pickFile(files, { season, episode, strict = false } = {}) {
   if (season != null && episode != null) {
     let matched = videos.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
     // Packs often name files "E05", "Ep 05", "Episode 5" without the season.
-    if (!matched.length) matched = videos.filter((f) => episodeOnly(f.path || f.name) === Number(episode));
+    if (!matched.length) matched = videos.filter((f) => {
+      const path = String(f.path || f.name).replace(/\\/g, '/');
+      if (episodeOnly(path) !== Number(episode)) return false;
+      const folder = path.split('/').slice(0, -1).reverse()
+        .map((part) => clean(part).match(/\bS(?:eason)?[ -]?(\d{1,2})\b/i)).find(Boolean);
+      return !folder || Number(folder[1]) === Number(season);
+    });
     if (matched.length) candidates = matched;
     else if (strict && videos.length > 1) return null;
     else if (strict && videos.length === 1) {
       // One video: refuse it only if its name clearly says a different episode.
       const only = videos[0];
-      const named = String(only.path || only.name);
+      const named = String(only.path || only.name).replace(/\\/g, '/');
+      if (episodeOnly(named) !== null) return null;
       if (/\bS\d{1,2}\s*[-–]?\s*EP?\s*\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/i.test(clean(named))) return null;
     }
   }
