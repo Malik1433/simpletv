@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   PROVIDERS, RESOLUTIONS, QUALITIES, DEFAULT_EXCLUDED, LANGUAGES,
-  encodeConfig, configFromLocation,
+  configFromLocation, storedIdFromLocation, api,
 } from './options.js';
 
 /* ------------------------------ small UI bits ------------------------------ */
@@ -57,8 +57,72 @@ const Icon = {
 
 /* ------------------------------ configure form ----------------------------- */
 
-function Configure({ toast }) {
-  const initial = useMemo(() => configFromLocation() || {}, []);
+function Unlock({ id, onUnlock }) {
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="card">
+      <h1 className="card-title">Edit your SimpleTV install</h1>
+      <p className="card-sub">Enter the edit password you chose when you created this install.</p>
+      <form
+        className="form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setBusy(true);
+          setError('');
+          try {
+            const { config } = await api('POST', `/config/${id}/read`, { editPassword: password });
+            onUnlock({ config, editPassword: password });
+          } catch (err) {
+            setError(err.message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <div className="field">
+          <label className="label" htmlFor="unlock_pw">Edit password</label>
+          <input id="unlock_pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        </div>
+        {error && <p className="err">{error}</p>}
+        <button id="unlock-btn" type="submit" className="btn" disabled={!password || busy}>{busy ? 'Opening…' : 'Open settings'}</button>
+      </form>
+      <p className="hint" style={{ marginTop: '1rem' }}>
+        No password? <a href="/configure">Make a new install</a> instead.
+      </p>
+    </div>
+  );
+}
+
+function ConfigurePage({ toast }) {
+  const storedId = useMemo(() => storedIdFromLocation(), []);
+  const [info, setInfo] = useState(null);
+  const [unlocked, setUnlocked] = useState(null);
+  useEffect(() => {
+    api('GET', '/info').then(setInfo).catch(() => setInfo({}));
+  }, []);
+  if (storedId && !unlocked) return <Unlock id={storedId} onUnlock={setUnlocked} />;
+  return (
+    <Configure
+      key={unlocked ? 'edit' : 'new'}
+      toast={toast}
+      info={info || {}}
+      storedId={unlocked ? storedId : null}
+      editPassword={unlocked?.editPassword || ''}
+      initial={unlocked?.config || configFromLocation() || {}}
+    />
+  );
+}
+
+function Configure({ toast, info, storedId, editPassword: unlockedPassword, initial }) {
+  const editing = Boolean(storedId);
+  const [accessCode, setAccessCode] = useState('');
+  const [editPassword, setEditPassword] = useState('');
+  const [install, setInstall] = useState(null); // { sig, url }
+  const [busy, setBusy] = useState(false);
+  const [apiError, setApiError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const [provider, setProvider] = useState(initial.provider || '');
   const [providerKey, setProviderKey] = useState(initial.providerKey || '');
@@ -115,10 +179,49 @@ function Configure({ toast }) {
   );
 
   const noResolutions = config.resolutions.length === 0;
-  const ready = Boolean(provider && config.providerKey && !noResolutions);
-  const host = window.location.host;
-  const installUrl = ready ? `stremio://${host}/${encodeConfig(config)}/manifest.json` : '';
-  const httpsUrl = installUrl ? `${window.location.protocol}//${installUrl.slice('stremio://'.length)}` : '';
+  const ready = Boolean(provider && config.providerKey && !noResolutions && (editing || !info.accessCodeRequired || accessCode.trim()));
+  const sig = JSON.stringify([config, accessCode, editPassword]);
+  const httpsUrl = install && install.sig === sig ? install.url : '';
+  const installUrl = httpsUrl ? httpsUrl.replace(/^https?:\/\//, 'stremio://') : '';
+
+  const createInstall = async () => {
+    setBusy(true);
+    setApiError('');
+    try {
+      const { manifestUrl } = await api('POST', '/config', { config, accessCode: accessCode.trim(), editPassword: editPassword || undefined });
+      setInstall({ sig, url: manifestUrl });
+      toast('Install link ready');
+    } catch (err) {
+      setApiError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveChanges = async () => {
+    setBusy(true);
+    setApiError('');
+    try {
+      await api('PUT', `/config/${storedId}`, { config, editPassword: unlockedPassword });
+      toast('Saved. Stremio uses the new settings on the next search.');
+    } catch (err) {
+      setApiError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteInstall = async () => {
+    if (!confirmDelete) return setConfirmDelete(true);
+    setBusy(true);
+    try {
+      await api('DELETE', `/config/${storedId}`, { editPassword: unlockedPassword });
+      window.location.href = '/configure';
+    } catch (err) {
+      setApiError(err.message);
+      setBusy(false);
+    }
+  };
 
   const copy = async (text, msg) => {
     try {
@@ -131,14 +234,21 @@ function Configure({ toast }) {
 
   return (
     <div className="card">
-      <h1 className="card-title">SimpleTV Addon Configuration</h1>
-      <p className="card-sub">Pick your debrid service, tune the filters, then install in Stremio.</p>
+      <h1 className="card-title">{editing ? 'Edit your SimpleTV install' : 'SimpleTV Addon Configuration'}</h1>
+      <p className="card-sub">
+        {editing
+          ? 'Change your settings and save. The addon already installed in Stremio picks them up, no reinstall needed.'
+          : 'Pick your debrid service, tune the filters, then install in Stremio.'}
+      </p>
 
       <form
         className="form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (installUrl) window.location.href = installUrl;
+          if (!ready || busy) return;
+          if (editing) saveChanges();
+          else if (installUrl) window.location.href = installUrl;
+          else createInstall();
         }}
       >
         <div className="field">
@@ -187,6 +297,23 @@ function Configure({ toast }) {
             </span>
           )}
         </div>
+
+        {editing && <span className="hint">Leave the key as it is to keep your saved key.</span>}
+
+        {!editing && info.accessCodeRequired && (
+          <div className="field">
+            <label className="label" htmlFor="access_code">Access code</label>
+            <input id="access_code" className="input" autoComplete="off" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} placeholder="Ask the person who runs this addon" />
+          </div>
+        )}
+
+        {!editing && (
+          <div className="field">
+            <label className="label" htmlFor="edit_pw">Edit password (optional)</label>
+            <input id="edit_pw" className="input" type="password" autoComplete="new-password" value={editPassword} onChange={(e) => setEditPassword(e.target.value)} placeholder="At least 6 characters" />
+            <span className="hint">Set one to change your settings later without reinstalling. Your API key is stored encrypted and never appears in the install link.</span>
+          </div>
+        )}
 
         <div className="settings">
           <span className="label label-lg">Settings</span>
@@ -273,23 +400,42 @@ function Configure({ toast }) {
           </div>
         </div>
 
-        <button id="install-btn" type="submit" className="btn mt-4" disabled={!installUrl}>Install</button>
+        {apiError && <p className="err">{apiError}</p>}
+        {editing ? (
+          <button id="save-btn" type="submit" className="btn mt-4" disabled={!ready || busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+        ) : installUrl ? (
+          <button id="install-btn" type="submit" className="btn mt-4">Install</button>
+        ) : (
+          <button id="create-btn" type="submit" className="btn mt-4" disabled={!ready || busy}>{busy ? 'Creating…' : 'Create install link'}</button>
+        )}
       </form>
 
-      <div className="mt-1" style={{ marginTop: '0.25rem' }}>
-        <button id="copy-install-btn" type="button" className="btn btn-blue" disabled={!httpsUrl} onClick={() => copy(httpsUrl, 'Install URL copied to clipboard')}>
-          Copy Install URL
-        </button>
-      </div>
-      <div style={{ marginTop: '0.25rem' }}>
-        <button id="copy-chillio-btn" type="button" className="btn btn-green" disabled={!httpsUrl} onClick={() => copy(httpsUrl.replace('/manifest.json', '/manifest'), 'Chillio URL copied to clipboard')}>
-          Copy Chillio URL
-        </button>
-      </div>
-      {httpsUrl && (
-        <div className="url-box" title="Manifest URL">
-          <code>{httpsUrl}</code>
+      {editing && (
+        <div style={{ marginTop: '0.25rem' }}>
+          <button id="delete-btn" type="button" className="btn btn-ghost" style={{ width: '100%' }} disabled={busy} onClick={deleteInstall}>
+            {confirmDelete ? 'Tap again to delete this install for good' : 'Delete this install'}
+          </button>
         </div>
+      )}
+
+      {!editing && (
+        <>
+          <div className="mt-1" style={{ marginTop: '0.25rem' }}>
+            <button id="copy-install-btn" type="button" className="btn btn-blue" disabled={!httpsUrl} onClick={() => copy(httpsUrl, 'Install URL copied to clipboard')}>
+              Copy Install URL
+            </button>
+          </div>
+          <div style={{ marginTop: '0.25rem' }}>
+            <button id="copy-chillio-btn" type="button" className="btn btn-green" disabled={!httpsUrl} onClick={() => copy(httpsUrl.replace('/manifest.json', '/manifest'), 'Chillio URL copied to clipboard')}>
+              Copy Chillio URL
+            </button>
+          </div>
+          {httpsUrl && (
+            <div className="url-box" title="Manifest URL">
+              <code>{httpsUrl}</code>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -324,14 +470,16 @@ function Faq() {
       <h2>Disable Uncached Content</h2>
       <p>Hides streams the provider reports as not cached. Only TorBox and Premiumize can report this reliably.</p>
       <h2>Where do streams come from?</h2>
-      <p>Public torrent indexes (YTS, EZTV, The Pirate Bay API, Knaben). The addon stores nothing — your settings live inside the install URL.</p>
+      <p>Public torrent indexes and Torrentio (YTS, EZTV, The Pirate Bay, Knaben, SolidTorrents, Torrents-CSV, Zilean).</p>
+      <h2>Where are my settings and API key?</h2>
+      <p>On this addon's server, encrypted. The install link only holds a random id, so sharing a screenshot of it does not leak your key. Set an edit password to change settings later; delete the install to remove them.</p>
       <h2>A stream says “not cached yet”</h2>
       <p>The torrent was added to your debrid account. Wait for it to finish there, then play again.</p>
     </div>
   );
 }
 
-const PAGES = { configure: Configure, guide: Guide, faq: Faq };
+const PAGES = { configure: ConfigurePage, guide: Guide, faq: Faq };
 
 export default function App() {
   const { toggle } = useTheme();
@@ -384,7 +532,7 @@ export default function App() {
             <div className="nav-sep" />
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
-          <div className="sidebar-foot">Self-hosted · settings never leave your URL</div>
+          <div className="sidebar-foot">Self-hosted · your API key is stored encrypted</div>
         </div>
       </aside>
 

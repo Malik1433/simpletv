@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "npm --prefix web install && npm --prefix web run build",
-    "start": "node server/index.js",
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
     "dev": "node --watch server/index.js",
     "dev:web": "npm --prefix web run dev",
     "test": "node --test \"server/**/*.test.js\""

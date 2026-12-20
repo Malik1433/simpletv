@@ -10,6 +10,7 @@ import { applyFilters } from './pipeline/filter.js';
 import { sortStreams } from './pipeline/sort.js';
 import { limitPerResolution } from './pipeline/limit.js';
 import { formatStream } from './pipeline/format.js';
+import { log } from './log.js';
 
 export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, episode, filesMap = null } = {}) {
   const enriched = enrich(torrents, { cachedMap, season, episode, filesMap });
@@ -17,7 +18,7 @@ export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, ep
   return limitPerResolution(sorted, cfg.maxReturnPerQuality);
 }
 
-export async function getStreams({ type, id, cfg, baseUrl }) {
+export async function getStreams({ type, id, cfg, baseUrl, configToken }) {
   const { torrents } = await findTorrents(type, id);
   if (!torrents.length) return [];
 
@@ -27,11 +28,11 @@ export async function getStreams({ type, id, cfg, baseUrl }) {
   try {
     cachedMap = await provider.checkCached(torrents.map((t) => t.infoHash), filesMap);
   } catch (err) {
-    console.warn('[cache-check]', err.message);
+    log.warn('[cache-check]', err.message);
   }
 
   const [, season, episode] = id.split(':');
   const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap });
-  const ctx = { baseUrl, encodedConfig: encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode };
+  const ctx = { baseUrl, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode };
   return list.map((t) => formatStream(t, ctx));
 }

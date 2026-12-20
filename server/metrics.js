@@ -1,0 +1,32 @@
+// In-memory counters and latency samples for /metrics and /health.
+
+const counters = new Map();
+const samples = new Map(); // name -> number[] (last 500)
+const startedAt = Date.now();
+
+export function inc(name, by = 1) {
+  counters.set(name, (counters.get(name) || 0) + by);
+}
+
+export function observe(name, ms) {
+  let arr = samples.get(name);
+  if (!arr) samples.set(name, (arr = []));
+  arr.push(ms);
+  if (arr.length > 500) arr.shift();
+}
+
+const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : null);
+
+export function snapshot() {
+  const latency = {};
+  for (const [name, arr] of samples) {
+    const s = [...arr].sort((a, b) => a - b);
+    latency[name] = { count: s.length, p50: pct(s, 50), p95: pct(s, 95), max: s.at(-1) ?? null };
+  }
+  return { uptimeSec: Math.round((Date.now() - startedAt) / 1000), counters: Object.fromEntries([...counters].sort()), latencyMs: latency };
+}
+
+export function resetMetrics() {
+  counters.clear();
+  samples.clear();
+}

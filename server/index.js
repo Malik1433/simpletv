@@ -3,9 +3,17 @@ import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { decodeConfig, isUsable } from './config.js';
+import { isUsable } from './config.js';
 import { getStreams } from './addon.js';
 import { getProvider, NotReadyError } from './debrid.js';
+import { getDb } from './db.js';
+import { log } from './log.js';
+import { inc, observe, snapshot } from './metrics.js';
+import { ipLimit } from './ratelimit.js';
+import { maskKey } from './secure-config.js';
+import {
+  resolveConfig, accessPolicy, checkAccessCode, createStoredConfig, readForEdit, updateStoredConfig, revokeStoredConfig, ConfigError,
+} from './config-store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
@@ -33,8 +41,25 @@ app.use(cors());
 app.set('trust proxy', true);
 
 const baseUrl = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+const usable = (token) => {
+  const r = resolveConfig(token);
+  return r && isUsable(r.cfg) ? r : null;
+};
 
-app.get('/health', (_req, res) => res.json({ ok: true }));
+app.get('/health', (_req, res) => {
+  let db = 'ok';
+  try {
+    getDb().raw.prepare('SELECT 1').get();
+  } catch {
+    db = 'error';
+  }
+  res.status(db === 'ok' ? 200 : 503).json({ ok: db === 'ok', version: pkg.version, uptimeSec: snapshot().uptimeSec, db });
+});
+
+app.get('/metrics', (req, res) => {
+  if (accessPolicy().required && !checkAccessCode(req.query.code)) return res.status(403).json({ error: 'access code required' });
+  res.json(snapshot());
+});
 
 app.get('/manifest.json', (req, res) => {
   const m = manifest(false);
@@ -43,12 +68,54 @@ app.get('/manifest.json', (req, res) => {
 });
 
 app.get('/:config/manifest.json', (req, res) => {
-  const cfg = decodeConfig(req.params.config);
-  const m = manifest(isUsable(cfg));
+  const m = manifest(Boolean(usable(req.params.config)));
   m.logo = `${baseUrl(req)}/logo.svg`;
   res.json(m);
 });
 
+// ---------------- stored configs API (used by the configure page) ----------------
+const api = express.Router();
+api.use(express.json({ limit: '32kb' }));
+api.use(ipLimit({ name: 'api', capacity: 20, perMs: 60_000 }));
+
+api.get('/info', (_req, res) => {
+  const { required, legacyAllowed } = accessPolicy();
+  res.json({ version: pkg.version, accessCodeRequired: required, legacyConfigAllowed: legacyAllowed });
+});
+
+api.post('/config', (req, res) => {
+  const { config, editPassword, accessCode } = req.body || {};
+  const id = createStoredConfig(config || {}, { editPassword, accessCode });
+  inc('config.created');
+  res.status(201).json({ id, manifestUrl: `${baseUrl(req)}/${id}/manifest.json` });
+});
+
+api.post('/config/:id/read', (req, res) => {
+  const cfg = readForEdit(req.params.id, req.body?.editPassword);
+  res.json({ config: { ...cfg, providerKey: maskKey(cfg.providerKey) } });
+});
+
+api.put('/config/:id', (req, res) => {
+  updateStoredConfig(req.params.id, req.body?.config || {}, req.body?.editPassword);
+  inc('config.updated');
+  res.json({ id: req.params.id, manifestUrl: `${baseUrl(req)}/${req.params.id}/manifest.json` });
+});
+
+api.delete('/config/:id', (req, res) => {
+  revokeStoredConfig(req.params.id, req.body?.editPassword);
+  inc('config.revoked');
+  res.status(204).end();
+});
+
+api.use((err, _req, res, _next) => {
+  if (err instanceof ConfigError) return res.status(err.status).json({ error: err.message });
+  if (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large') return res.status(400).json({ error: 'Bad request body' });
+  log.error('[api]', err);
+  res.status(500).json({ error: 'Server error' });
+});
+app.use('/api', api);
+
+// ---------------- Stremio routes ----------------
 const resolveCache = new Map(); // cacheKey -> { url, exp }
 const resolveInFlight = new Map();
 const RESOLVE_TTL = 10 * 60_000;
@@ -58,26 +125,33 @@ function getClientIp(req) {
   return raw.replace(/^::ffff:/, '');
 }
 
-app.get('/:config/stream/:type/:id.json', async (req, res) => {
-  const cfg = decodeConfig(req.params.config);
-  if (!isUsable(cfg)) return res.json({ streams: [] });
+app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
+  const resolved = usable(req.params.config);
+  if (!resolved) return res.json({ streams: [] });
   const { type } = req.params;
   const id = decodeURIComponent(req.params.id);
   if (!['movie', 'series'].includes(type) || !/^tt\d+/.test(id)) return res.json({ streams: [] });
+  const started = Date.now();
   try {
-    const streams = await getStreams({ type, id, cfg, baseUrl: baseUrl(req) });
+    const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token });
+    inc('stream.requests');
+    if (!streams.length) inc('stream.empty');
     res.set('cache-control', 'private, max-age=300');
     res.json({ streams });
   } catch (err) {
-    console.error('[stream]', err);
+    inc('stream.errors');
+    log.error('[stream]', err);
     res.json({ streams: [] });
+  } finally {
+    observe('stream', Date.now() - started);
   }
 });
 
 async function resolveHandler(req, res) {
-  const cfg = decodeConfig(req.params.config);
+  const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
-  if (!isUsable(cfg) || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
+  if (!resolved || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
+  const cfg = resolved.cfg;
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
   const cacheKey = `${cfg.provider}:${cfg.providerKey.slice(0, 6)}:${cfg.providerKey.slice(-4)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;
@@ -86,8 +160,12 @@ async function resolveHandler(req, res) {
     res.status(302).set('location', url).end();
   };
   const hit = resolveCache.get(cacheKey);
-  if (hit && hit.exp > Date.now()) return sendRedirect(hit.url);
+  if (hit && hit.exp > Date.now()) {
+    inc('resolve.cache_hit');
+    return sendRedirect(hit.url);
+  }
 
+  const started = Date.now();
   try {
     let p = resolveInFlight.get(cacheKey);
     if (!p) {
@@ -104,15 +182,28 @@ async function resolveHandler(req, res) {
       resolveInFlight.set(cacheKey, p);
     }
     const url = await p;
+    inc('resolve.ok');
     sendRedirect(url);
   } catch (err) {
-    if (err.code === 'NOT_READY') return res.status(503).type('text').send(err.message);
-    console.error('[resolve]', err.message, err.data || '');
+    if (err.code === 'NOT_READY') {
+      inc('resolve.not_ready');
+      return res.status(503).type('text').send(err.message);
+    }
+    if (err.code === 'RATE_LIMITED') {
+      inc('resolve.rate_limited');
+      res.set('retry-after', String(Math.ceil((err.retryAfterMs || 60_000) / 1000)));
+      return res.status(429).type('text').send(err.message);
+    }
+    inc('resolve.errors');
+    log.error('[resolve]', err.message, err.data || '');
     res.status(err.status || 502).type('text').send(`Debrid error: ${err.message}`);
+  } finally {
+    observe('resolve', Date.now() - started);
   }
 }
-app.get('/resolve/:config/:hash', resolveHandler);
-app.get('/resolve/:config/:hash/:season/:episode', resolveHandler);
+const resolveLimit = ipLimit({ name: 'resolve', capacity: 30, perMs: 60_000 });
+app.get('/resolve/:config/:hash', resolveLimit, resolveHandler);
+app.get('/resolve/:config/:hash/:season/:episode', resolveLimit, resolveHandler);
 
 // Configure UI (React build). /configure and /:config/configure both open it;
 // the client reads an existing config from the URL to pre-fill the form.
@@ -128,7 +219,7 @@ if (fs.existsSync(WEB_DIST)) {
 
 // Listen only when run directly (`node server/index.js`), so tests can import the app.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  app.listen(PORT, () => console.log(`SimpleTV addon listening on http://localhost:${PORT}`));
+  app.listen(PORT, () => log.info(`SimpleTV addon listening on http://localhost:${PORT}`));
 }
 
 export { app };

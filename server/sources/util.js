@@ -1,4 +1,6 @@
 // Helpers shared by source plugins.
+import { inc } from '../metrics.js';
+import { log } from '../log.js';
 
 export const HOUR = 3600_000;
 
@@ -24,11 +26,14 @@ export function titleVariants(name) {
 export const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /** Run a source task; a failure is logged and counts as "no results". */
-export async function settle(label, run) {
+export async function settle(label, run, sourceId = label) {
   try {
-    return await run();
+    const out = await run();
+    inc(`source.${sourceId}.ok`);
+    return out;
   } catch (err) {
-    console.warn(`[scraper:${label}] ${err.message}`);
+    inc(`source.${sourceId}.fail`);
+    log.warn(`[scraper:${label}] ${err.message}`);
     return [];
   }
 }

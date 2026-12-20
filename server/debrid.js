@@ -4,6 +4,7 @@
 
 import { fetchJson } from './http.js';
 import { pickFile } from './parse.js';
+import { createLimiter, createBreaker, RateLimitError } from './ratelimit.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const magnet = (h) => `magnet:?xt=urn:btih:${h}`;
@@ -153,6 +154,28 @@ const tbListCache = new Map(); // keyPrefix -> { exp, data }
 const tbListInFlight = new Map();
 const tbTorrentCache = new Map(); // `${keyPrefix}:${hash}` -> { exp, torrent }
 
+// TorBox allows 300 requests/minute per key and 60 new (uncached) torrents/hour.
+// We stay under both and back off for a minute after a 429.
+const tbLimiter = createLimiter({ capacity: 250, perMs: 60_000 });
+const tbAddLimiter = createLimiter({ capacity: 50, perMs: 3600_000 });
+const tbBreaker = createBreaker();
+
+async function tbFetch(tag, url, opts, { add = false } = {}) {
+  if (tbBreaker.isOpen(tag)) {
+    throw new RateLimitError('TorBox asked us to slow down. Try again in a minute.', tbBreaker.retryAfterMs(tag));
+  }
+  await tbLimiter.acquire(tag, { maxWaitMs: 3000, message: 'TorBox request limit reached for this key. Try again in a minute.' });
+  if (add) await tbAddLimiter.acquire(tag, { message: 'TorBox limit for adding new torrents reached (60 per hour). Pick a cached ⚡ stream for now.' });
+  try {
+    return await fetchJson(url, opts);
+  } catch (err) {
+    if (err.status === 429) tbBreaker.open(tag, 60_000);
+    throw err;
+  }
+}
+
+export const _torboxLimits = { tbLimiter, tbAddLimiter, tbBreaker };
+
 const keyTag = (k) => `${k.length}:${k.slice(0, 6)}:${k.slice(-4)}`;
 const setBounded = (map, k, v, max) => {
   if (map.size >= max) map.delete(map.keys().next().value);
@@ -165,7 +188,7 @@ async function tbGetMyList(base, headers, tag, force = false) {
     if (hit && hit.exp > Date.now()) return hit.data;
   }
   if (tbListInFlight.has(tag)) return tbListInFlight.get(tag);
-  const p = fetchJson(`${base}/torrents/mylist?bypass_cache=${force ? 'true' : 'false'}`, { headers, timeout: 6000 })
+  const p = tbFetch(tag, `${base}/torrents/mylist?bypass_cache=${force ? 'true' : 'false'}`, { headers, timeout: 6000 })
     .then((res) => {
       const rows = Array.isArray(res?.data) ? res.data : [];
       setBounded(tbListCache, tag, { exp: Date.now() + TB_LIST_TTL, data: rows }, 50);
@@ -209,7 +232,8 @@ const torbox = (key) => {
       await Promise.all(
         chunks.map(async (chunk) => {
           try {
-            const data = await fetchJson(
+            const data = await tbFetch(
+              tag,
               `${base}/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=${wantFiles ? 'true' : 'false'}`,
               { headers, timeout: 4500 },
             );
@@ -256,11 +280,11 @@ const torbox = (key) => {
         const fd = new FormData();
         fd.append('magnet', magnet(hash));
         fd.append('add_only_if_cached', 'false');
-        const created = await fetchJson(`${base}/torrents/createtorrent`, { method: 'POST', headers, body: fd, timeout: 6000 });
+        const created = await tbFetch(tag, `${base}/torrents/createtorrent`, { method: 'POST', headers, body: fd, timeout: 6000 }, { add: true });
         const id = created?.data?.torrent_id;
         if (!id) throw new Error(created?.detail || 'TorBox create failed');
         await sleep(1000);
-        t = (await fetchJson(`${base}/torrents/mylist?id=${id}&bypass_cache=true`, { headers, timeout: 6000 }))?.data;
+        t = (await tbFetch(tag, `${base}/torrents/mylist?id=${id}&bypass_cache=true`, { headers, timeout: 6000 }))?.data;
         if (t?.download_finished && t?.files?.length) {
           setBounded(tbTorrentCache, ck, { exp: Date.now() + TB_ID_TTL, torrent: t }, 5000);
         }
@@ -270,7 +294,8 @@ const torbox = (key) => {
       const file = pickFile(files, ep);
       if (!file) throw new NoVideoError();
       const ipParam = ep.clientIp && isIp(ep.clientIp) ? `&user_ip=${encodeURIComponent(ep.clientIp)}` : '';
-      const dl = await fetchJson(
+      const dl = await tbFetch(
+        tag,
         `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}${ipParam}`,
         { headers, timeout: 6000 },
       );

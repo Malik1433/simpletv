@@ -75,7 +75,7 @@ export async function findTorrents(type, id, { sources = SOURCES } = {}) {
   const [imdbId] = id.split(':');
   const meta = await getMeta(type, imdbId);
   const ctx = buildContext(type, id, meta);
-  const tasks = sources.flatMap((s) => s.tasks(ctx));
-  const all = (await Promise.all(tasks.map((t) => settle(t.label, t.run)))).flat();
+  const tasks = sources.flatMap((s) => s.tasks(ctx).map((t) => ({ ...t, sourceId: s.id })));
+  const all = (await Promise.all(tasks.map((t) => settle(t.label, t.run, t.sourceId)))).flat();
   return { meta, torrents: mergeResults(all, ctx) };
 }
