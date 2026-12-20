@@ -49,6 +49,15 @@ app.get('/:config/manifest.json', (req, res) => {
   res.json(m);
 });
 
+const resolveCache = new Map(); // cacheKey -> { url, exp }
+const resolveInFlight = new Map();
+const RESOLVE_TTL = 10 * 60_000;
+
+function getClientIp(req) {
+  const raw = String(req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.ip || '').split(',')[0].trim();
+  return raw.replace(/^::ffff:/, '');
+}
+
 app.get('/:config/stream/:type/:id.json', async (req, res) => {
   const cfg = decodeConfig(req.params.config);
   if (!isUsable(cfg)) return res.json({ streams: [] });
@@ -57,7 +66,7 @@ app.get('/:config/stream/:type/:id.json', async (req, res) => {
   if (!['movie', 'series'].includes(type) || !/^tt\d+/.test(id)) return res.json({ streams: [] });
   try {
     const streams = await getStreams({ type, id, cfg, baseUrl: baseUrl(req) });
-    res.set('cache-control', 'private, max-age=900');
+    res.set('cache-control', 'private, max-age=300');
     res.json({ streams });
   } catch (err) {
     console.error('[stream]', err);
@@ -69,11 +78,33 @@ async function resolveHandler(req, res) {
   const cfg = decodeConfig(req.params.config);
   const { hash, season, episode } = req.params;
   if (!isUsable(cfg) || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
+  const h = hash.toLowerCase();
+  const clientIp = getClientIp(req);
+  const cacheKey = `${cfg.provider}:${cfg.providerKey.slice(0, 6)}:${cfg.providerKey.slice(-4)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;
+  const sendRedirect = (url) => {
+    res.set('cache-control', 'private, max-age=300');
+    res.status(302).set('location', url).end();
+  };
+  const hit = resolveCache.get(cacheKey);
+  if (hit && hit.exp > Date.now()) return sendRedirect(hit.url);
+
   try {
-    const provider = getProvider(cfg.provider, cfg.providerKey);
-    const url = await provider.resolve(hash.toLowerCase(), season ? { season, episode } : {});
-    if (!url) throw new NotReadyError();
-    res.redirect(302, url);
+    let p = resolveInFlight.get(cacheKey);
+    if (!p) {
+      const provider = getProvider(cfg.provider, cfg.providerKey);
+      p = provider
+        .resolve(h, season ? { season, episode, clientIp } : { clientIp })
+        .then((url) => {
+          if (!url) throw new NotReadyError();
+          if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);
+          resolveCache.set(cacheKey, { url, exp: Date.now() + RESOLVE_TTL });
+          return url;
+        })
+        .finally(() => resolveInFlight.delete(cacheKey));
+      resolveInFlight.set(cacheKey, p);
+    }
+    const url = await p;
+    sendRedirect(url);
   } catch (err) {
     if (err.code === 'NOT_READY') return res.status(503).type('text').send(err.message);
     console.error('[resolve]', err.message, err.data || '');

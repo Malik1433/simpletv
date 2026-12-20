@@ -145,35 +145,94 @@ const premiumize = (key) => {
 };
 
 // ---------------- TorBox ----------------
+const TB_CACHE_TTL = 5 * 60_000;
+const TB_LIST_TTL = 45_000;
+const TB_ID_TTL = 30 * 60_000;
+const tbCheckCache = new Map(); // `${keyPrefix}:${hash}` -> { cached, files, exp }
+const tbListCache = new Map(); // keyPrefix -> { exp, data }
+const tbListInFlight = new Map();
+const tbTorrentCache = new Map(); // `${keyPrefix}:${hash}` -> { exp, torrent }
+
+const keyTag = (k) => `${k.length}:${k.slice(0, 6)}:${k.slice(-4)}`;
+const setBounded = (map, k, v, max) => {
+  if (map.size >= max) map.delete(map.keys().next().value);
+  map.set(k, v);
+};
+
+async function tbGetMyList(base, headers, tag, force = false) {
+  if (!force) {
+    const hit = tbListCache.get(tag);
+    if (hit && hit.exp > Date.now()) return hit.data;
+  }
+  if (tbListInFlight.has(tag)) return tbListInFlight.get(tag);
+  const p = fetchJson(`${base}/torrents/mylist?bypass_cache=${force ? 'true' : 'false'}`, { headers, timeout: 6000 })
+    .then((res) => {
+      const rows = Array.isArray(res?.data) ? res.data : [];
+      setBounded(tbListCache, tag, { exp: Date.now() + TB_LIST_TTL, data: rows }, 50);
+      for (const x of rows) {
+        if (x?.hash && x?.download_finished && x?.files?.length) {
+          setBounded(tbTorrentCache, `${tag}:${String(x.hash).toLowerCase()}`, { exp: Date.now() + TB_ID_TTL, torrent: x }, 5000);
+        }
+      }
+      return rows;
+    })
+    .finally(() => tbListInFlight.delete(tag));
+  tbListInFlight.set(tag, p);
+  return p;
+}
+
+const isIp = (ip) => /^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) || (ip.includes(':') && /^[0-9a-f:]+$/i.test(ip));
+
 const torbox = (key) => {
   const base = 'https://api.torbox.app/v1/api';
   const headers = { authorization: `Bearer ${key}` };
+  const tag = keyTag(key);
   return {
     async checkCached(hashes, filesMap = null) {
-      const out = new Map(hashes.map((h) => [h, false]));
-      const chunks = [];
-      for (let i = 0; i < hashes.length; i += 100) chunks.push(hashes.slice(i, i + 100));
+      const out = new Map();
       const wantFiles = filesMap instanceof Map;
+      const now = Date.now();
+      const missing = [];
+      for (const h of hashes) {
+        const ck = `${tag}:${h}`;
+        const hit = tbCheckCache.get(ck);
+        if (hit && hit.exp > now && (!wantFiles || hit.hasFilesChecked)) {
+          out.set(h, hit.cached);
+          if (wantFiles && hit.files) filesMap.set(h, hit.files);
+        } else {
+          out.set(h, false);
+          missing.push(h);
+        }
+      }
+      const chunks = [];
+      for (let i = 0; i < missing.length; i += 100) chunks.push(missing.slice(i, i + 100));
       await Promise.all(
         chunks.map(async (chunk) => {
           try {
             const data = await fetchJson(
               `${base}/torrents/checkcached?hash=${chunk.join(',')}&format=list&list_files=${wantFiles ? 'true' : 'false'}`,
-              { headers, timeout: 6000 },
+              { headers, timeout: 4500 },
             );
+            const found = new Set();
             for (const item of data?.data || []) {
               const h = String(item.hash).toLowerCase();
+              found.add(h);
               out.set(h, true);
-              if (wantFiles && Array.isArray(item.files) && item.files.length) {
-                filesMap.set(
-                  h,
-                  item.files.map((f) => ({
-                    id: f.id,
-                    name: f.short_name || String(f.name || '').split('/').pop(),
-                    path: f.name,
-                    size: Number(f.size) || 0,
-                  })),
-                );
+              const files =
+                wantFiles && Array.isArray(item.files) && item.files.length
+                  ? item.files.map((f) => ({
+                      id: f.id,
+                      name: f.short_name || String(f.name || '').split('/').pop(),
+                      path: f.name,
+                      size: Number(f.size) || 0,
+                    }))
+                  : null;
+              if (wantFiles && files) filesMap.set(h, files);
+              setBounded(tbCheckCache, `${tag}:${h}`, { cached: true, files, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
+            }
+            for (const h of chunk) {
+              if (!found.has(h)) {
+                setBounded(tbCheckCache, `${tag}:${h}`, { cached: false, files: null, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
               }
             }
           } catch {
@@ -183,27 +242,39 @@ const torbox = (key) => {
       );
       return out;
     },
-    async resolve(hash, ep) {
-      const list = await fetchJson(`${base}/torrents/mylist?bypass_cache=true`, { headers });
-      let t = (list?.data || []).find((x) => String(x.hash).toLowerCase() === hash);
+    async resolve(hash, ep = {}) {
+      const ck = `${tag}:${hash}`;
+      let t = null;
+      const cachedT = tbTorrentCache.get(ck);
+      if (cachedT && cachedT.exp > Date.now()) {
+        t = cachedT.torrent;
+      } else {
+        const rows = await tbGetMyList(base, headers, tag, false);
+        t = rows.find((x) => String(x.hash).toLowerCase() === hash) || null;
+      }
       if (!t) {
         const fd = new FormData();
         fd.append('magnet', magnet(hash));
         fd.append('add_only_if_cached', 'false');
-        const created = await fetchJson(`${base}/torrents/createtorrent`, { method: 'POST', headers, body: fd });
+        const created = await fetchJson(`${base}/torrents/createtorrent`, { method: 'POST', headers, body: fd, timeout: 6000 });
         const id = created?.data?.torrent_id;
         if (!id) throw new Error(created?.detail || 'TorBox create failed');
-        await sleep(1500);
-        t = (await fetchJson(`${base}/torrents/mylist?id=${id}&bypass_cache=true`, { headers }))?.data;
+        await sleep(1000);
+        t = (await fetchJson(`${base}/torrents/mylist?id=${id}&bypass_cache=true`, { headers, timeout: 6000 }))?.data;
+        if (t?.download_finished && t?.files?.length) {
+          setBounded(tbTorrentCache, ck, { exp: Date.now() + TB_ID_TTL, torrent: t }, 5000);
+        }
       }
       if (!t?.download_finished || !t.files?.length) throw new NotReadyError();
       const files = t.files.map((f) => ({ id: f.id, name: f.short_name || f.name, path: f.name, size: f.size }));
       const file = pickFile(files, ep);
       if (!file) throw new NoVideoError();
+      const ipParam = ep.clientIp && isIp(ep.clientIp) ? `&user_ip=${encodeURIComponent(ep.clientIp)}` : '';
       const dl = await fetchJson(
-        `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}`,
-        { headers },
+        `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}${ipParam}`,
+        { headers, timeout: 6000 },
       );
+      if (!dl?.data) throw new Error(dl?.detail || 'TorBox download link unavailable');
       return dl.data;
     },
   };

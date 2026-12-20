@@ -68,7 +68,7 @@ async function eztv(imdbId, season, episode) {
 }
 
 async function apibay(query) {
-  const data = await fetchJson(`https://apibay.org/q.php?q=${encodeURIComponent(query)}&cat=200`, { ttl: HOUR, timeout: 4500 });
+  const data = await fetchJson(`https://apibay.org/q.php?q=${encodeURIComponent(query)}&cat=200`, { ttl: HOUR, timeout: 3500 });
   if (!Array.isArray(data)) return [];
   return data
     .filter((t) => t.info_hash && t.info_hash !== '0000000000000000000000000000000000000000')
@@ -81,11 +81,11 @@ async function apibay(query) {
     }));
 }
 
-async function knaben(query) {
+const knaben = memo(15 * 60_000, async (query) => {
   const data = await fetchJson('https://api.knaben.org/v1', {
     method: 'POST',
     ttl: 0,
-    timeout: 4500,
+    timeout: 3500,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ search_type: '100%', search_field: 'title', query, order_by: 'seeders', order_direction: 'desc', size: 100, hide_unsafe: true, hide_xxx: true }),
   });
@@ -98,7 +98,7 @@ async function knaben(query) {
       seeders: Number(t.seeders) || 0,
       source: 'Knaben',
     }));
-}
+});
 
 function parseSizeText(str) {
   const m = String(str || '').match(/([\d.]+)\s*(TB|GB|MB|KB)/i);
@@ -112,7 +112,7 @@ function parseSizeText(str) {
 async function torrentio(type, id) {
   const data = await fetchJson(`https://torrentio.strem.fun/stream/${type}/${encodeURIComponent(id)}.json`, {
     ttl: HOUR,
-    timeout: 4500,
+    timeout: 3500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   return (data?.streams || [])
@@ -132,21 +132,29 @@ async function torrentio(type, id) {
     });
 }
 
+let solidCooldownUntil = 0;
+
 async function solidtorrents(query) {
-  const data = await fetchJson(`https://solidtorrents.to/api/v1/search?q=${encodeURIComponent(query)}&category=Video&limit=50`, {
-    ttl: HOUR,
-    timeout: 4500,
-    headers: { 'user-agent': 'Mozilla/5.0' },
-  });
-  return (data?.results || [])
-    .filter((t) => t.infohash)
-    .map((t) => ({
-      infoHash: String(t.infohash).toLowerCase(),
-      title: t.title || '',
-      size: Number(t.size) || 0,
-      seeders: Number(t.swarm?.seeders ?? t.seeders) || 0,
-      source: 'SolidTorrents',
-    }));
+  if (Date.now() < solidCooldownUntil) return [];
+  try {
+    const data = await fetchJson(`https://solidtorrents.to/api/v1/search?q=${encodeURIComponent(query)}&category=Video&limit=50`, {
+      ttl: HOUR,
+      timeout: 3500,
+      headers: { 'user-agent': 'Mozilla/5.0' },
+    });
+    return (data?.results || [])
+      .filter((t) => t.infohash)
+      .map((t) => ({
+        infoHash: String(t.infohash).toLowerCase(),
+        title: t.title || '',
+        size: Number(t.size) || 0,
+        seeders: Number(t.swarm?.seeders ?? t.seeders) || 0,
+        source: 'SolidTorrents',
+      }));
+  } catch (err) {
+    if (err.status === 429) solidCooldownUntil = Date.now() + 60_000;
+    throw err;
+  }
 }
 
 async function zilean(imdbId, season, episode) {
@@ -155,7 +163,7 @@ async function zilean(imdbId, season, episode) {
   if (episode != null) qs.set('Episode', String(episode));
   const data = await fetchJson(`https://zileanfortheweebs.midnightignite.me/dmm/filtered?${qs}`, {
     ttl: HOUR,
-    timeout: 4500,
+    timeout: 3500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   if (!Array.isArray(data)) return [];
@@ -173,7 +181,7 @@ async function zilean(imdbId, season, episode) {
 async function torrentscsv(query) {
   const data = await fetchJson(`https://torrents-csv.com/service/search?q=${encodeURIComponent(query)}&size=50`, {
     ttl: HOUR,
-    timeout: 4500,
+    timeout: 3500,
     headers: { 'user-agent': 'Mozilla/5.0' },
   });
   return (data?.torrents || [])
@@ -229,15 +237,13 @@ export async function findTorrents(type, id) {
     if (name) {
       const year = meta.year ? String(meta.year).slice(0, 4) : '';
       const variants = titleVariants(name);
+      const bestSolidQuery = variants.length > 1 ? variants[1] : year ? `${variants[0]} ${year}` : variants[0];
+      tasks.push(settle('solid', solidtorrents(bestSolidQuery)));
       for (const v of variants) {
         const q = year ? `${v} ${year}` : v;
         tasks.push(settle('tpb-title', apibay(q)));
         tasks.push(settle('knaben', knaben(q)));
-        tasks.push(settle('solid', solidtorrents(q)));
         tasks.push(settle('tcsv', torrentscsv(q)));
-      }
-      if (variants.length > 1) {
-        tasks.push(settle('solid-alt', solidtorrents(variants[1])));
       }
     }
   } else {
@@ -249,7 +255,6 @@ export async function findTorrents(type, id) {
       tasks.push(settle('tpb-pack', apibay(`${name} S${s}`)));
       tasks.push(settle('knaben', knaben(`${name} S${s}E${e}`)));
       tasks.push(settle('knaben-pack', knaben(`${name} S${s}`)));
-      tasks.push(settle('solid', solidtorrents(`${name} S${s}E${e}`)));
       tasks.push(settle('solid-show', solidtorrents(name)));
       tasks.push(settle('tcsv', torrentscsv(`${name} S${s}E${e}`)));
     }

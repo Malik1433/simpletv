@@ -105,6 +105,15 @@ export function parseQuality(name) {
 export function parseLanguages(name) {
   const n = clean(name);
   const langs = Object.keys(LANG_RULES).filter((l) => LANG_RULES[l].test(n));
+  // Handle compact release tags like [En+Hi+], [En+Ta+Te], (Hi+Te)
+  const bracketed = n.match(/[\[(]([a-z]{2}(?:\+[a-z]{2})*\+?)[\])]/gi) || [];
+  const tokenMap = { en: 'english', hi: 'hindi', te: 'telugu', ta: 'tamil', de: 'german', fr: 'french', es: 'spanish', it: 'italian', pt: 'portuguese', ru: 'russian', ja: 'japanese', ko: 'korean' };
+  for (const grp of bracketed) {
+    for (const code of grp.replace(/[\[\]()+]/g, '+').toLowerCase().split('+').filter(Boolean)) {
+      const lang = tokenMap[code];
+      if (lang && !langs.includes(lang)) langs.push(lang);
+    }
+  }
   if (/\b(multi|dual[ -]?audio)\b/i.test(n) && !langs.includes('english')) langs.unshift('english');
   return langs;
 }
@@ -116,10 +125,14 @@ export function parseAudioLabel(name) {
   return null;
 }
 
+export function cleanDisplayTitle(name) {
+  return String(name || '').replace(/^www\.[^\s/-]+\s*-\s*/i, '').trim();
+}
+
 export function parseTags(name) {
   const n = clean(name);
   const tags = [];
-  if (/\b(hdr10\+|hdr10plus)\b/i.test(n)) tags.push('HDR10+');
+  if (/\b(hdr10\+|hdr10plus)(?![a-z0-9])/i.test(n)) tags.push('HDR10+');
   else if (/\bhdr(10)?\b/i.test(n)) tags.push('HDR');
   if (/\b(dv|dovi|dolby[ .]?vision)\b/i.test(n)) tags.push('DV');
   if (/\b(x265|h ?265|hevc)\b/i.test(n)) tags.push('HEVC');
@@ -169,5 +182,5 @@ export function pickFile(files, { season, episode } = {}) {
 export function formatSize(bytes) {
   if (!bytes) return '?';
   const gb = bytes / 1024 ** 3;
-  return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(0)} MB`;
+  return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(2)} MB`;
 }

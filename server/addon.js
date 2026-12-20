@@ -2,7 +2,7 @@
 
 import { findTorrents } from './scrapers.js';
 import { getProvider, PROVIDER_SHORT } from './debrid.js';
-import { parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, formatSize, matchesEpisode, pickFile, LANGUAGES } from './parse.js';
+import { parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, formatSize, matchesEpisode, pickFile, cleanDisplayTitle, LANGUAGES } from './parse.js';
 import { encodeConfig } from './config.js';
 
 const RES_LABEL = { '8k': '8k', '4k': '4k', '1440p': '1440p', '1080p': '1080p', '720p': '720p', '480p': '480p', '360p': '360p', unknown: 'SD' };
@@ -40,6 +40,7 @@ export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, ep
       if (picked.size) size = picked.size;
     }
     const metaText = isPack ? `${t.title} ${displayTitle}` : t.title;
+    displayTitle = cleanDisplayTitle(displayTitle);
     enriched.push({
       ...t,
       displayTitle,

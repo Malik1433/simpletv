@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseResolution, parseQuality, parseLanguages, matchesEpisode, pickFile } from './parse.js';
+import { parseResolution, parseQuality, parseLanguages, parseTags, matchesEpisode, pickFile, cleanDisplayTitle, formatSize } from './parse.js';
 import { encodeConfig, decodeConfig } from './config.js';
 import { filterAndSort } from './addon.js';
 
@@ -22,6 +22,14 @@ test('parseQuality', () => {
 test('parseLanguages', () => {
   assert.deepEqual(parseLanguages('Movie.2020.1080p.ITA.ENG'), ['italian']);
   assert.ok(parseLanguages('Movie 2020 Hindi Dual Audio 1080p').includes('hindi'));
+  assert.ok(parseLanguages('Star.Trek.2016.2160p[En+Hi+].mkv').includes('hindi'));
+  assert.ok(parseLanguages('Star.Trek.2016.2160p[En+Hi+].mkv').includes('english'));
+});
+
+test('parseTags, cleanDisplayTitle, and formatSize', () => {
+  assert.ok(parseTags('Movie.2026.2160p.DV.HDR10+.HEVC').includes('HDR10+'));
+  assert.equal(cleanDisplayTitle('www.1TamilMV.durban - Show S01E07.mkv'), 'Show S01E07.mkv');
+  assert.equal(formatSize(807.51 * 1024 ** 2), '807.51 MB');
 });
 
 test('matchesEpisode', () => {
