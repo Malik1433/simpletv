@@ -107,6 +107,16 @@ export function updateStoredConfig(id, raw, editPassword) {
   const hit = authorize(id, editPassword);
   const next = { ...raw };
   if (!next.providerKey || isMasked(next.providerKey)) next.providerKey = hit.raw.providerKey;
+  if (Array.isArray(next.extraProviders)) {
+    const old = Array.isArray(hit.raw.extraProviders) ? hit.raw.extraProviders : [];
+    next.extraProviders = next.extraProviders.map((e) => {
+      if (e && (!e.providerKey || isMasked(e.providerKey))) {
+        const prev = old.find((o) => o.provider === e.provider);
+        return { ...e, providerKey: prev ? prev.providerKey : '' };
+      }
+      return e;
+    });
+  }
   const cfg = normalizeConfig(next);
   if (!isUsable(cfg)) throw new ConfigError('Pick a provider and enter its API key');
   validate(cfg);

@@ -170,6 +170,9 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
     titleTemplate: initial.titleTemplate || '',
     addons: (initial.addons || []).join('\n'),
   }));
+  // Backup debrid accounts: two fixed rows, empty rows are dropped on save.
+  const [extras, setExtras] = useState(() => [0, 1].map((i) => ({ provider: initial.extraProviders?.[i]?.provider || '', providerKey: initial.extraProviders?.[i]?.providerKey || '' })));
+  const setExtra = (i, k) => (v) => setExtras((list) => list.map((e, j) => (j === i ? { ...e, [k]: v } : e)));
   const setA = (k) => (v) => setAdv((s) => ({ ...s, [k]: v }));
   const toggleIn = (k, item) => (on) => setAdv((s) => ({ ...s, [k]: on ? [...s[k], item] : s[k].filter((x) => x !== item) }));
   const moveSort = (i, d) =>
@@ -246,9 +249,10 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       nameTemplate: adv.nameTemplate,
       titleTemplate: adv.titleTemplate,
       addons: adv.addons.split('\n').map((x) => x.trim()).filter(Boolean),
+      extraProviders: extras.filter((e) => e.provider && e.providerKey.trim()).map((e) => ({ provider: e.provider, providerKey: e.providerKey.trim() })),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv],
+    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
   );
 
   const noResolutions = config.resolutions.length === 0;
@@ -567,6 +571,22 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
             <label className="label" htmlFor="titleTemplate">Description template</label>
             <textarea id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onChange={(e) => setA('titleTemplate')(e.target.value)} />
             <span className="hint">Fields: {TEMPLATE_FIELDS.map((f) => `{${f}}`).join(' ')}. A [ … ] part disappears when its fields are empty. Type \n for a new line. Leave empty for the default look.</span>
+          </div>
+
+          <div className="field-tight">
+            <span className="label label-lg">Backup debrid accounts</span>
+            <span className="hint">Optional. If a torrent is cached on a backup account but not on your main one, it plays from the backup.</span>
+            {extras.map((e, i) => (
+              <div key={i} className="grid-2">
+                <select id={`extra_provider_${i}`} className="select" aria-label={`Backup account ${i + 1} provider`} value={e.provider} onChange={(ev) => setExtra(i, 'provider')(ev.target.value)}>
+                  <option value="">None</option>
+                  {PROVIDERS.filter((p) => p.value !== provider).map((p) => (
+                    <option key={p.value} value={p.value}>{p.label}</option>
+                  ))}
+                </select>
+                <input id={`extra_key_${i}`} className="input" type="password" autoComplete="off" spellCheck="false" aria-label={`Backup account ${i + 1} API key`} placeholder="API key" disabled={!e.provider} value={e.providerKey} onChange={(ev) => setExtra(i, 'providerKey')(ev.target.value)} />
+              </div>
+            ))}
           </div>
 
           <div className="field-tight">
