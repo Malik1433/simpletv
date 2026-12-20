@@ -73,6 +73,7 @@ docker run -p 7000:7000 -e PUBLIC_URL=https://your-domain simpletv
 | `REFRESH` | `off` stops the background job that re-scrapes popular titles every 30 minutes. |
 | `ALLOW_HTTP_ADDONS` | `1` also allows plain `http://` extra addons (default: https only). Private and local addresses are always refused. |
 | `TORZNAB_URLS` | Your own Jackett/Prowlarr: comma-separated Torznab API URLs with their `apikey` (e.g. `http://jackett:9117/api/v2.0/indexers/all/results/torznab/api?apikey=...`). Searched by IMDb id first. |
+| `KITSU_META_URL` | Where anime `kitsu:` ids are mapped to IMDb (default: the public Kitsu Stremio addon). |
 
 ## How it works
 
