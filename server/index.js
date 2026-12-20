@@ -1,3 +1,4 @@
+import { accountTag } from './account-tag.js';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
@@ -172,7 +173,7 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
     const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token });
     inc('stream.requests');
     if (!streams.length) inc('stream.empty');
-    res.set('cache-control', 'private, max-age=300');
+    res.set('cache-control', streams.length ? 'private, max-age=300' : 'private, no-store');
     res.json({ streams });
   } catch (err) {
     inc('stream.errors');
@@ -192,7 +193,7 @@ async function resolveHandler(req, res) {
   const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
-  const cacheKey = `${cfg.provider}:${cfg.providerKey.slice(0, 6)}:${cfg.providerKey.slice(-4)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;
+  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', url).end();

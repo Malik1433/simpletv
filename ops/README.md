@@ -1,0 +1,34 @@
+# Optional SimpleTV updates on a single Docker Compose host
+
+The VPS polls GitHub every five minutes. It accepts a successful push run of the existing CI workflow for the exact public main commit. No SSH key or GitHub token is stored. Protect main and review changes to CI, Dockerfile and dependencies before enabling. Anyone able to change main can ship code with access to application data.
+
+## First install
+
+After merging and passing CI, use a reviewed checkout on the host. Run as root on Linux with systemd, Docker Compose v2, curl, jq, git, Bash, GNU coreutils, tar and flock. The existing container must be running with the repository docker-compose.yml, root-owned config, localhost port 7000 and the named data volume. A different layout requires manual review and possibly data migration. Never remove the old container to bypass these checks.
+
+    bash ops/deploy.sh --check
+    bash ops/deploy.sh --install
+    systemctl status simpletv-deploy.timer
+    journalctl -u simpletv-deploy.service -n 50
+
+Install repeats the checks and starts polling after one minute. Builds happen on the host. The service stops briefly for a consistent data copy and replacement. The updater does not replace the live checkout, Caddy or .env. To manage the container manually, include the override file after docker-compose.yml with -f /var/lib/simpletv-deploy/image.yml. Running a plain Compose rebuild can revert to stale code. Updater or Compose changes require manual review and reinstallation.
+
+## Recovery
+
+Disable polling with systemctl disable --now simpletv-deploy.timer and check the service has finished. The updater attempts image rollback on failed post-start checks. It holds a failed SHA in /var/lib/simpletv-deploy/failed. Review logs and fix the cause before retrying. Backups in /var/lib/simpletv-deploy/backup-* contain private data, config and the previous image ID. Protect them, copy off-host securely and monitor disk usage. Images and backups accumulate. Remove obsolete copies after validating recovery.
+
+Database rollback is manual. For incompatible migrations, stop the app, preserve the current volume, restore data.tar into a separate empty volume, validate with the previous image and switch volumes under supervision. Never overwrite newer data automatically. A crash or power loss during replacement can require manual recovery.
+
+Run bash ops/test-deploy.sh for an isolated simulation with mocked GitHub and Docker. Validate on a staging host before enabling production updates.
+
+## PM2 alternative for an existing Ubuntu x86_64 installation
+
+Use only one updater. The PM2 option targets a single fork-mode process named simpletv using server/index.js from /opt/simpletv under pm2-root. It checks the original tracked files against commit 48ac090 and recognizes the existing locally regenerated web lockfile by its observed short ID. It uses the repository lockfile in a fresh build. The local lockfile stays in the original snapshot.
+
+Run the reviewed script from a root-owned location with python3 and --stage FULL_COMMIT_SHA to test only. It needs Git, npm on the system PATH, a working root PM2 session, private temporary storage under /var/tmp, internet access to GitHub and npm, and at least 3 GiB free under /opt. Builds run as UID 65534 without production settings. Node 22 comes from node-linux-x64@22 and is isolated from the host Node installation. Smoke checks use loopback and an in-memory database. Stage never activates production. It cannot verify live provider credentials or playback.
+
+Before activation, check Nginx proxies to the application rather than serving files inside the old checkout, check root PM2 startup, back up external secrets, protect main and review changes to CI, deploy scripts and dependencies. Test PM2 signal forwarding on staging. Only after merge and successful main CI, running python3 ops/pm2-release.py --install as root creates the simpletv-run system account if needed, installs a systemd timer and authorizes future successful main builds. The updater refuses changes to its own code until reviewed and reinstalled.
+
+During activation only simpletv is stopped. Data and .env are copied while offline. Directory exchange preserves the original checkout under /opt/.simpletv-releases. The PM2 entry point becomes a signal-forwarding launcher, with application files under release and a separate Node runtime under the live directory. PM2 memory reporting can show the launcher alone. New service health failures trigger an exchange back to the original snapshot. Writes received during the check remain in the failed snapshot. Preserve both before manual recovery. A host crash can require manual recovery.
+
+Inspect journalctl -u simpletv-pm2-release.service and disable future polling with systemctl disable --now simpletv-pm2-release.timer. Wait for any active service before manual changes. Review held failed revisions before clearing markers. Monitor storage and remove only verified obsolete snapshots. This updater never calls pm2 save, restarts unrelated apps or changes Nginx.

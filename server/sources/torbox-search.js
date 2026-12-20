@@ -1,3 +1,4 @@
+import { accountTag } from '../account-tag.js';
 // TorBox Search API: torrents for an IMDb id, with TorBox's cache status, using
 // the viewer's own TorBox key. Results are per user and are never saved to the
 // shared database (TorBox's terms forbid collecting its data).
@@ -11,7 +12,7 @@ const limiter = createLimiter({ capacity: 60, perMs: 60_000 });
 
 async function search(ctx) {
   const key = ctx.user.key;
-  const tag = `${key.length}:${key.slice(0, 6)}:${key.slice(-4)}`;
+  const tag = accountTag('torbox', key);
   await limiter.acquire(tag, { message: 'TorBox search limit reached' });
   const qs = new URLSearchParams({ check_cache: 'true', check_owned: 'false', metadata: 'false' });
   if (ctx.type === 'series') {

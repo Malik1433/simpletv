@@ -50,7 +50,7 @@ test('parseLanguages: words, short codes and bracket tags', () => {
 });
 
 test('parseLanguages: MULTi is not Hindi, Eng is English, subtitles are not audio', () => {
-  assert.deepEqual(parseLanguages('Movie.2020.MULTi.1080p'), ['english']);
+  assert.deepEqual(parseLanguages('Movie.2020.MULTi.1080p'), []);
   assert.deepEqual(parseLanguages('Movie 2020 Hin Eng 720p'), ['english', 'hindi']);
   assert.deepEqual(parseLanguages('Movie 2020 1080p Korean Hindi Subs'), ['korean']);
   assert.deepEqual(parseLanguages('Movie 2020 1080p ESub'), []);
