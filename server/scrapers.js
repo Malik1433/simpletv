@@ -131,6 +131,23 @@ async function torrentio(type, id) {
     });
 }
 
+async function solidtorrents(query) {
+  const data = await fetchJson(`https://solidtorrents.to/api/v1/search?q=${encodeURIComponent(query)}&category=Video`, {
+    ttl: HOUR,
+    timeout: 6000,
+    headers: { 'user-agent': 'Mozilla/5.0' },
+  });
+  return (data?.results || [])
+    .filter((t) => t.infohash)
+    .map((t) => ({
+      infoHash: String(t.infohash).toLowerCase(),
+      title: t.title || '',
+      size: Number(t.size) || 0,
+      seeders: Number(t.swarm?.seeders ?? t.seeders) || 0,
+      source: 'SolidTorrents',
+    }));
+}
+
 const settle = async (label, p) => {
   try {
     return await p;
@@ -158,6 +175,7 @@ export async function findTorrents(type, id) {
       const q = meta.year ? `${name} ${String(meta.year).slice(0, 4)}` : name;
       tasks.push(settle('tpb-title', apibay(q)));
       tasks.push(settle('knaben', knaben(q)));
+      tasks.push(settle('solid', solidtorrents(q)));
     }
   } else {
     const s = String(season).padStart(2, '0');
@@ -168,6 +186,8 @@ export async function findTorrents(type, id) {
       tasks.push(settle('tpb-pack', apibay(`${name} S${s}`)));
       tasks.push(settle('knaben', knaben(`${name} S${s}E${e}`)));
       tasks.push(settle('knaben-pack', knaben(`${name} S${s}`)));
+      tasks.push(settle('solid', solidtorrents(`${name} S${s}E${e}`)));
+      tasks.push(settle('solid-show', solidtorrents(name)));
     }
   }
 
