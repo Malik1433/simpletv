@@ -88,6 +88,7 @@ export async function getStreams({ type, id, cfg, baseUrl }) {
         bingeGroup: `simpletv|${cfg.provider}|${t.resolution}|${t.quality || ''}`,
         videoSize: t.size || undefined,
         filename: t.title,
+        ...(t.cached === true ? { cached: true } : {}),
       },
     };
   });

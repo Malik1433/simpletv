@@ -99,6 +99,38 @@ async function knaben(query) {
     }));
 }
 
+function parseSizeText(str) {
+  const m = String(str || '').match(/([\d.]+)\s*(TB|GB|MB|KB)/i);
+  if (!m) return 0;
+  const n = parseFloat(m[1]);
+  const unit = m[2].toUpperCase();
+  const mult = unit === 'TB' ? 1024 ** 4 : unit === 'GB' ? 1024 ** 3 : unit === 'MB' ? 1024 ** 2 : 1024;
+  return Math.round(n * mult);
+}
+
+async function torrentio(type, id) {
+  const data = await fetchJson(`https://torrentio.strem.fun/stream/${type}/${encodeURIComponent(id)}.json`, {
+    ttl: HOUR,
+    timeout: 6000,
+    headers: { 'user-agent': 'Mozilla/5.0' },
+  });
+  return (data?.streams || [])
+    .filter((s) => s.infoHash)
+    .map((s) => {
+      const lines = String(s.title || '').split('\n');
+      const metaLine = lines.find((l) => l.includes('💾') || l.includes('👤')) || '';
+      const seedMatch = metaLine.match(/👤\s*(\d+)/);
+      const sizeMatch = metaLine.match(/💾\s*([\d.]+\s*(?:TB|GB|MB|KB))/i);
+      return {
+        infoHash: String(s.infoHash).toLowerCase(),
+        title: s.behaviorHints?.filename || lines[0] || '',
+        size: sizeMatch ? parseSizeText(sizeMatch[1]) : 0,
+        seeders: seedMatch ? Number(seedMatch[1]) : 0,
+        source: 'Torrentio',
+      };
+    });
+}
+
 const settle = async (label, p) => {
   try {
     return await p;
@@ -117,13 +149,14 @@ export async function findTorrents(type, id) {
   const [imdbId, season, episode] = id.split(':');
   const meta = await getMeta(type, imdbId);
   const name = meta?.name;
-  const tasks = [];
+  const tasks = [settle('torrentio', torrentio(type, id))];
 
   if (type === 'movie') {
     tasks.push(settle('yts', yts(imdbId)));
     tasks.push(settle('tpb', apibay(imdbId)));
     if (name) {
       const q = meta.year ? `${name} ${String(meta.year).slice(0, 4)}` : name;
+      tasks.push(settle('tpb-title', apibay(q)));
       tasks.push(settle('knaben', knaben(q)));
     }
   } else {
@@ -145,7 +178,7 @@ export async function findTorrents(type, id) {
   for (const t of all) {
     if (!/^[a-f0-9]{40}$/.test(t.infoHash)) continue;
     if (/\.(exe|msi|bat|cmd|scr|vbs|ps1|apk|dmg|iso|zip|rar|7z)\b/i.test(t.title)) continue;
-    if (type === 'series' && !matchesEpisode(t.title, season, episode)) continue;
+    if (type === 'series' && t.source !== 'Torrentio' && !matchesEpisode(t.title, season, episode)) continue;
     if (type === 'movie' && name && !looksLikeTitle(t.title, name, t.source)) continue;
     const prev = byHash.get(t.infoHash);
     if (!prev || t.seeders > prev.seeders) byHash.set(t.infoHash, t);
@@ -156,7 +189,7 @@ export async function findTorrents(type, id) {
 const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 
 function looksLikeTitle(release, name, source) {
-  if (source === 'YTS') return true; // matched by IMDb ID
+  if (source === 'YTS' || source === 'Torrentio') return true; // matched by IMDb ID
   const r = norm(release);
   const words = norm(name).split(' ').filter((w) => w.length > 1);
   if (!words.length) return true;
