@@ -148,6 +148,44 @@ async function solidtorrents(query) {
     }));
 }
 
+async function zilean(imdbId, season, episode) {
+  const qs = new URLSearchParams({ ImdbId: imdbId });
+  if (season != null) qs.set('Season', String(season));
+  if (episode != null) qs.set('Episode', String(episode));
+  const data = await fetchJson(`https://zileanfortheweebs.midnightignite.me/dmm/filtered?${qs}`, {
+    ttl: HOUR,
+    timeout: 6000,
+    headers: { 'user-agent': 'Mozilla/5.0' },
+  });
+  if (!Array.isArray(data)) return [];
+  return data
+    .filter((t) => t.info_hash && !t.trash)
+    .map((t) => ({
+      infoHash: String(t.info_hash).toLowerCase(),
+      title: t.raw_title || t.parsed_title || '',
+      size: Number(t.size) || 0,
+      seeders: 1,
+      source: 'Zilean',
+    }));
+}
+
+async function torrentscsv(query) {
+  const data = await fetchJson(`https://torrents-csv.com/service/search?q=${encodeURIComponent(query)}&size=50`, {
+    ttl: HOUR,
+    timeout: 6000,
+    headers: { 'user-agent': 'Mozilla/5.0' },
+  });
+  return (data?.torrents || [])
+    .filter((t) => t.infohash)
+    .map((t) => ({
+      infoHash: String(t.infohash).toLowerCase(),
+      title: t.name || '',
+      size: Number(t.size_bytes) || 0,
+      seeders: Number(t.seeders) || 0,
+      source: 'TorrentsCSV',
+    }));
+}
+
 const settle = async (label, p) => {
   try {
     return await p;
@@ -166,7 +204,10 @@ export async function findTorrents(type, id) {
   const [imdbId, season, episode] = id.split(':');
   const meta = await getMeta(type, imdbId);
   const name = meta?.name;
-  const tasks = [settle('torrentio', torrentio(type, id))];
+  const tasks = [
+    settle('torrentio', torrentio(type, id)),
+    settle('zilean', zilean(imdbId, season, episode)),
+  ];
 
   if (type === 'movie') {
     tasks.push(settle('yts', yts(imdbId)));
@@ -176,6 +217,7 @@ export async function findTorrents(type, id) {
       tasks.push(settle('tpb-title', apibay(q)));
       tasks.push(settle('knaben', knaben(q)));
       tasks.push(settle('solid', solidtorrents(q)));
+      tasks.push(settle('tcsv', torrentscsv(q)));
     }
   } else {
     const s = String(season).padStart(2, '0');
@@ -188,6 +230,7 @@ export async function findTorrents(type, id) {
       tasks.push(settle('knaben-pack', knaben(`${name} S${s}`)));
       tasks.push(settle('solid', solidtorrents(`${name} S${s}E${e}`)));
       tasks.push(settle('solid-show', solidtorrents(name)));
+      tasks.push(settle('tcsv', torrentscsv(`${name} S${s}E${e}`)));
     }
   }
 
@@ -198,7 +241,7 @@ export async function findTorrents(type, id) {
   for (const t of all) {
     if (!/^[a-f0-9]{40}$/.test(t.infoHash)) continue;
     if (/\.(exe|msi|bat|cmd|scr|vbs|ps1|apk|dmg|iso|zip|rar|7z)\b/i.test(t.title)) continue;
-    if (type === 'series' && t.source !== 'Torrentio' && !matchesEpisode(t.title, season, episode)) continue;
+    if (type === 'series' && t.source !== 'Torrentio' && t.source !== 'Zilean' && !matchesEpisode(t.title, season, episode)) continue;
     if (type === 'movie' && name && !looksLikeTitle(t.title, name, t.source)) continue;
     const prev = byHash.get(t.infoHash);
     if (!prev || t.seeders > prev.seeders) byHash.set(t.infoHash, t);
@@ -209,7 +252,7 @@ export async function findTorrents(type, id) {
 const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 
 function looksLikeTitle(release, name, source) {
-  if (source === 'YTS' || source === 'Torrentio') return true; // matched by IMDb ID
+  if (source === 'YTS' || source === 'Torrentio' || source === 'Zilean') return true; // matched by IMDb ID
   const r = norm(release);
   const words = norm(name).split(' ').filter((w) => w.length > 1);
   if (!words.length) return true;
