@@ -32,8 +32,7 @@ test('getStreams builds Debridio-style stream objects for TorBox', async (t) => 
   assert.deepEqual(streams, [
     {
       name: '[TB ⚡] \nSimpleTV 4k DV|HDR10+',
-      // Known gap: English is not a parsed language, so only the Hindi flag shows.
-      title: `${BIG}\n⚡ 📺 4k 💾 8.00 GB  \n🌐 🇮🇳`,
+      title: `${BIG}\n⚡ 📺 4k 💾 8.00 GB  \n🌐 🇬🇧|🇮🇳 · Hindi Dual`,
       url: `https://addon.test/resolve/${encoded}/${hash('a')}`,
       behaviorHints: { bingeGroup: `simpletv-${hash('a')}`, videoSize: 8 * 1024 ** 3, filename: BIG, cached: true },
     },

@@ -49,11 +49,13 @@ test('parseLanguages: words, short codes and bracket tags', () => {
   assert.deepEqual(parseLanguages('Movie 2020 Dual-Audio Hindi English'), ['english', 'hindi']);
 });
 
-test('parseLanguages known gaps (Phase 2 fixes these)', () => {
-  // MULTi is assumed to contain English and nothing else is inferred.
+test('parseLanguages: MULTi is not Hindi, Eng is English, subtitles are not audio', () => {
   assert.deepEqual(parseLanguages('Movie.2020.MULTi.1080p'), ['english']);
-  // "Eng" is not recognised as English.
-  assert.deepEqual(parseLanguages('Movie 2020 Hin Eng 720p'), ['hindi']);
+  assert.deepEqual(parseLanguages('Movie 2020 Hin Eng 720p'), ['english', 'hindi']);
+  assert.deepEqual(parseLanguages('Movie 2020 1080p Korean Hindi Subs'), ['korean']);
+  assert.deepEqual(parseLanguages('Movie 2020 1080p ESub'), []);
+  assert.deepEqual(parseLanguages('Drama.S01E01.Urdu.720p'), ['urdu']);
+  assert.deepEqual(parseLanguages('Movie (Ta+Ml+Kn) 1080p'), ['tamil', 'malayalam', 'kannada']);
 });
 
 test('parseAudioLabel', () => {

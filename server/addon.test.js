@@ -20,7 +20,7 @@ test('parseQuality', () => {
 });
 
 test('parseLanguages', () => {
-  assert.deepEqual(parseLanguages('Movie.2020.1080p.ITA.ENG'), ['italian']);
+  assert.deepEqual(parseLanguages('Movie.2020.1080p.ITA.ENG'), ['english', 'italian']);
   assert.ok(parseLanguages('Movie 2020 Hindi Dual Audio 1080p').includes('hindi'));
   assert.ok(parseLanguages('Star.Trek.2016.2160p[En+Hi+].mkv').includes('hindi'));
   assert.ok(parseLanguages('Star.Trek.2016.2160p[En+Hi+].mkv').includes('english'));

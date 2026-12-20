@@ -18,10 +18,12 @@ export const QUALITIES = [
 
 export const DEFAULT_EXCLUDED = ['TeleCine', 'SCR', 'TeleSync', 'CAM'];
 
+// Order = priority when several are picked (Hindi and Urdu first for this instance).
 export const LANGUAGES = {
-  english: '🇬🇧', japanese: '🇯🇵', russian: '🇷🇺', italian: '🇮🇹', portuguese: '🇵🇹', spanish: '🇪🇸',
+  hindi: '🇮🇳', urdu: '🇵🇰', english: '🇬🇧', japanese: '🇯🇵', russian: '🇷🇺', italian: '🇮🇹', portuguese: '🇵🇹', spanish: '🇪🇸',
   castellano: '🇪🇸', latino: '🇲🇽', korean: '🇰🇷', chinese: '🇨🇳', taiwanese: '🇹🇼', french: '🇫🇷',
-  german: '🇩🇪', dutch: '🇳🇱', hindi: '🇮🇳', telugu: '🇮🇳', tamil: '🇮🇳', polish: '🇵🇱',
+  german: '🇩🇪', dutch: '🇳🇱', telugu: '🇮🇳', tamil: '🇮🇳', malayalam: '🇮🇳', kannada: '🇮🇳',
+  bengali: '🇧🇩', punjabi: '🇮🇳', marathi: '🇮🇳', polish: '🇵🇱',
   lithuanian: '🇱🇹', latvian: '🇱🇻', estonian: '🇪🇪', czech: '🇨🇿', slovakian: '🇸🇰', slovenian: '🇸🇮',
   hungarian: '🇭🇺', romanian: '🇷🇴', bulgarian: '🇧🇬', serbian: '🇷🇸', croatian: '🇭🇷', ukrainian: '🇺🇦',
   greek: '🇬🇷', danish: '🇩🇰', finnish: '🇫🇮', swedish: '🇸🇪', norwegian: '🇳🇴', turkish: '🇹🇷',

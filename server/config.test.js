@@ -13,6 +13,8 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     resolutions: [...RESOLUTIONS],
     excludedQualities: [...DEFAULT_EXCLUDED],
     preferredLang: [],
+    langFirst: false,
+    hideLineAudio: false,
   });
 });
 

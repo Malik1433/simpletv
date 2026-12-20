@@ -1,5 +1,6 @@
 // Stage: turn a ranked stream into a Stremio stream object (Debridio-style text).
 import { formatSize, LANGUAGES } from '../parse.js';
+import { KIND_LABEL } from '../lang.js';
 
 export const RES_LABEL = { '8k': '8k', '4k': '4k', '1440p': '1440p', '1080p': '1080p', '720p': '720p', '480p': '480p', '360p': '360p', unknown: 'SD' };
 
@@ -28,10 +29,14 @@ export function formatStream(t, ctx) {
   ].filter(Boolean);
   const flags = [...new Set(t.languages.map((l) => LANGUAGES[l]).filter(Boolean))];
   const langParts = [t.audioLabel || '', ...flags].filter(Boolean);
+  const kinds = [
+    t.hindi && KIND_LABEL[t.hindi.kind] && t.hindi.kind !== 'subs' ? `Hindi ${KIND_LABEL[t.hindi.kind]}` : '',
+    t.urdu && KIND_LABEL[t.urdu.kind] && t.urdu.kind !== 'subs' ? `Urdu ${KIND_LABEL[t.urdu.kind]}` : '',
+  ].filter(Boolean);
   const epPath = ctx.season ? `/${ctx.season}/${ctx.episode}` : '';
   return {
     name: `${badge}\nSimpleTV${nameSuffix(t)}`,
-    title: [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, langParts.length ? `🌐 ${langParts.join('|')}` : '']
+    title: [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '']
       .filter(Boolean)
       .join('\n'),
     url: `${ctx.baseUrl}/resolve/${ctx.encodedConfig}/${t.infoHash}${epPath}`,
