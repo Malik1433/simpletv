@@ -27,6 +27,7 @@ export const VIDEO_TAGS = ['DV', 'HDR10+', 'HDR'];
 // Stackable sort: the user orders these; an empty list keeps the classic order.
 export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'episode', 'seeders', 'size'];
 export const MAX_ADDONS = 5;
+export const MAX_EXTRA_PROVIDERS = 2;
 
 const strList = (v, { max = 20, len = 40 } = {}) =>
   (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [])
@@ -103,7 +104,28 @@ export function normalizeConfig(raw = {}) {
     nameTemplate: text(raw.nameTemplate, 300),
     titleTemplate: text(raw.titleTemplate, 600),
     addons: (Array.isArray(raw.addons) ? raw.addons : []).map(addonBase).filter(Boolean).slice(0, MAX_ADDONS),
+    // Backup debrid accounts (Phase 5): a torrent cached on any of them plays from there.
+    extraProviders: normalizeExtras(raw.extraProviders, provider),
   };
+}
+
+function normalizeExtras(list, primary) {
+  const seen = new Set([primary]);
+  const out = [];
+  for (const e of Array.isArray(list) ? list : []) {
+    const provider = String(e?.provider || '').toLowerCase();
+    const providerKey = String(e?.providerKey || '').trim();
+    if (!PROVIDERS[provider] || !providerKey || seen.has(provider)) continue;
+    seen.add(provider);
+    out.push({ provider, providerKey });
+    if (out.length >= MAX_EXTRA_PROVIDERS) break;
+  }
+  return out;
+}
+
+/** Primary account first, then the backups: [{ provider, providerKey }]. */
+export function accounts(cfg) {
+  return [{ provider: cfg.provider, providerKey: cfg.providerKey }, ...(cfg.extraProviders || [])];
 }
 
 export function isUsable(cfg) {

@@ -3,7 +3,7 @@ import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { isUsable } from './config.js';
+import { isUsable, accounts } from './config.js';
 import { getStreams } from './addon.js';
 import { getProvider, NotReadyError } from './debrid.js';
 import { getDb } from './db.js';
@@ -93,7 +93,13 @@ api.post('/config', (req, res) => {
 
 api.post('/config/:id/read', (req, res) => {
   const cfg = readForEdit(req.params.id, req.body?.editPassword);
-  res.json({ config: { ...cfg, providerKey: maskKey(cfg.providerKey) } });
+  res.json({
+    config: {
+      ...cfg,
+      providerKey: maskKey(cfg.providerKey),
+      extraProviders: (cfg.extraProviders || []).map((e) => ({ ...e, providerKey: maskKey(e.providerKey) })),
+    },
+  });
 });
 
 api.put('/config/:id', (req, res) => {
@@ -152,7 +158,9 @@ async function resolveHandler(req, res) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
   if (!resolved || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
-  const cfg = resolved.cfg;
+  // ?p=N picks a backup debrid account (0 = primary) chosen when the list was built.
+  const acct = accounts(resolved.cfg)[Number(req.query.p) || 0] || accounts(resolved.cfg)[0];
+  const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
   const cacheKey = `${cfg.provider}:${cfg.providerKey.slice(0, 6)}:${cfg.providerKey.slice(-4)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;

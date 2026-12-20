@@ -4,7 +4,7 @@
 
 import { findTorrents } from './sources/index.js';
 import { getProvider, PROVIDER_SHORT } from './debrid.js';
-import { encodeConfig } from './config.js';
+import { encodeConfig, accounts } from './config.js';
 import { enrich } from './pipeline/enrich.js';
 import { applyFilters } from './pipeline/filter.js';
 import { dedupe } from './pipeline/dedupe.js';
@@ -24,17 +24,40 @@ export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = 
   const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] }, db: useDb ? getDb() : null });
   if (!torrents.length) return [];
 
-  const provider = getProvider(cfg.provider, cfg.providerKey);
+  // Check every debrid account in parallel. Each torrent plays from the first
+  // account (in the user's order) that has it cached, else from the primary.
+  const hashes = torrents.map((t) => t.infoHash);
+  const accts = accounts(cfg);
+  const checks = await Promise.all(
+    accts.map(async (a) => {
+      const filesMap = new Map();
+      try {
+        return { cachedMap: await getProvider(a.provider, a.providerKey).checkCached(hashes, filesMap), filesMap };
+      } catch (err) {
+        log.warn('[cache-check]', a.provider, err.message);
+        return { cachedMap: new Map(), filesMap };
+      }
+    }),
+  );
+  const cachedMap = new Map();
   const filesMap = new Map();
-  let cachedMap = new Map();
-  try {
-    cachedMap = await provider.checkCached(torrents.map((t) => t.infoHash), filesMap);
-  } catch (err) {
-    log.warn('[cache-check]', err.message);
+  const pick = new Map(); // hash -> account index
+  for (const h of hashes) {
+    let idx = checks.findIndex((c) => c.cachedMap.get(h) === true);
+    if (idx < 0) idx = 0;
+    pick.set(h, idx);
+    const c = checks[idx];
+    cachedMap.set(h, c.cachedMap.has(h) ? c.cachedMap.get(h) : null);
+    if (c.filesMap.has(h)) filesMap.set(h, c.filesMap.get(h));
   }
 
   const [, season, episode] = id.split(':');
   const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '' });
   const ctx = { baseUrl, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
-  return list.map((t) => formatStream(t, ctx));
+  return list.map((t) => {
+    const idx = pick.get(t.infoHash) || 0;
+    if (!idx) return formatStream(t, ctx);
+    const s = formatStream(t, { ...ctx, providerShort: PROVIDER_SHORT[accts[idx].provider] });
+    return { ...s, url: `${s.url}?p=${idx}` };
+  });
 }

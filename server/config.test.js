@@ -28,6 +28,7 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     nameTemplate: '',
     titleTemplate: '',
     addons: [],
+    extraProviders: [],
   });
 });
 

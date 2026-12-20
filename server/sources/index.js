@@ -16,10 +16,11 @@ import knaben from './knaben.js';
 import torrentscsv from './torrentscsv.js';
 import torboxSearch from './torbox-search.js';
 import addons from './addons.js';
+import torznab from './torznab.js';
 
 export { getMeta };
 
-export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torboxSearch, addons];
+export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torznab, torboxSearch, addons];
 
 // Sources matched by IMDb id: their titles are trusted without a title/episode check.
 const TRUSTED = new Set(['YTS', 'Torrentio', 'Zilean', 'TorBox']);
