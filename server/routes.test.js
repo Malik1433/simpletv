@@ -25,7 +25,7 @@ test('manifest: unconfigured asks for configuration, configured does not', async
   assert.equal(plain.id, 'community.simpletv');
   assert.deepEqual(plain.resources, ['stream']);
   assert.deepEqual(plain.types, ['movie', 'series']);
-  assert.deepEqual(plain.idPrefixes, ['tt']);
+  assert.deepEqual(plain.idPrefixes, ['tt', 'kitsu']);
   assert.deepEqual(plain.catalogs, []);
   assert.deepEqual(plain.behaviorHints, { configurable: true, configurationRequired: true });
   assert.equal(plain.logo, `${base}/logo.svg`);

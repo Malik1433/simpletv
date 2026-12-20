@@ -174,6 +174,18 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
   const [extras, setExtras] = useState(() => [0, 1].map((i) => ({ provider: initial.extraProviders?.[i]?.provider || '', providerKey: initial.extraProviders?.[i]?.providerKey || '' })));
   const setExtra = (i, k) => (v) => setExtras((list) => list.map((e, j) => (j === i ? { ...e, [k]: v } : e)));
   const setA = (k) => (v) => setAdv((s) => ({ ...s, [k]: v }));
+
+  // Live preview of the stream text templates (rendered by the server on sample streams).
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    if (!adv.nameTemplate && !adv.titleTemplate) return undefined;
+    const timer = setTimeout(() => {
+      api('POST', '/preview', { nameTemplate: adv.nameTemplate, titleTemplate: adv.titleTemplate })
+        .then((r) => setPreview(r.streams))
+        .catch(() => setPreview(null));
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [adv.nameTemplate, adv.titleTemplate]);
   const toggleIn = (k, item) => (on) => setAdv((s) => ({ ...s, [k]: on ? [...s[k], item] : s[k].filter((x) => x !== item) }));
   const moveSort = (i, d) =>
     setAdv((s) => {
@@ -571,6 +583,17 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
             <label className="label" htmlFor="titleTemplate">Description template</label>
             <textarea id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onChange={(e) => setA('titleTemplate')(e.target.value)} />
             <span className="hint">Fields: {TEMPLATE_FIELDS.map((f) => `{${f}}`).join(' ')}. A [ … ] part disappears when its fields are empty. Type \n for a new line. Leave empty for the default look.</span>
+            {preview && (adv.nameTemplate || adv.titleTemplate) && (
+              <div id="template-preview" className="preview" aria-live="polite">
+                <span className="label">Preview</span>
+                {preview.map((s, i) => (
+                  <div key={i} className="preview-row">
+                    <pre className="preview-name">{s.name}</pre>
+                    <pre className="preview-title">{s.title}</pre>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="field-tight">

@@ -4,6 +4,8 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isUsable, accounts } from './config.js';
+import { isKitsuId, kitsuToImdb } from './kitsu.js';
+import { renderPreview } from './pipeline/preview.js';
 import { getStreams } from './addon.js';
 import { getProvider, NotReadyError } from './debrid.js';
 import { getDb } from './db.js';
@@ -31,7 +33,7 @@ function manifest(configured) {
     logo: `${process.env.PUBLIC_URL || ''}/logo.svg`,
     resources: ['stream'],
     types: ['movie', 'series'],
-    idPrefixes: ['tt'],
+    idPrefixes: ['tt', 'kitsu'],
     catalogs: [],
     behaviorHints: { configurable: true, configurationRequired: !configured },
   };
@@ -54,7 +56,20 @@ app.get('/health', (_req, res) => {
   } catch {
     db = 'error';
   }
-  res.status(db === 'ok' ? 200 : 503).json({ ok: db === 'ok', version: pkg.version, uptimeSec: snapshot().uptimeSec, db });
+  // Per-source health from the request counters: ok / degraded (>30% failing) / down (>80%).
+  const snap = snapshot();
+  const sources = {};
+  for (const [name, n] of Object.entries(snap.counters)) {
+    const m = name.match(/^source\.(.+)\.(ok|fail)$/);
+    if (!m) continue;
+    sources[m[1]] ??= { ok: 0, fail: 0 };
+    sources[m[1]][m[2]] = n;
+  }
+  for (const s of Object.values(sources)) {
+    const rate = s.fail / Math.max(1, s.ok + s.fail);
+    s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
+  }
+  res.status(db === 'ok' ? 200 : 503).json({ ok: db === 'ok', version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
 });
 
 app.get('/metrics', (req, res) => {
@@ -82,6 +97,11 @@ api.use(ipLimit({ name: 'api', capacity: 20, perMs: 60_000 }));
 api.get('/info', (_req, res) => {
   const { required, legacyAllowed } = accessPolicy();
   res.json({ version: pkg.version, accessCodeRequired: required, legacyConfigAllowed: legacyAllowed });
+});
+
+api.post('/preview', (req, res) => {
+  const { nameTemplate, titleTemplate, provider } = req.body || {};
+  res.json({ streams: renderPreview({ nameTemplate, titleTemplate, provider: /^[A-Z]{2}$/.test(provider || '') ? provider : 'TB' }) });
 });
 
 api.post('/config', (req, res) => {
@@ -135,9 +155,16 @@ function getClientIp(req) {
 app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
-  const { type } = req.params;
-  const id = decodeURIComponent(req.params.id);
-  if (!['movie', 'series'].includes(type) || !/^tt\d+/.test(id)) return res.json({ streams: [] });
+  let { type } = req.params;
+  let id = decodeURIComponent(req.params.id);
+  if (!['movie', 'series', 'anime'].includes(type)) return res.json({ streams: [] });
+  if (isKitsuId(id)) {
+    const mapped = await kitsuToImdb(id).catch(() => null);
+    if (!mapped) return res.json({ streams: [] });
+    ({ type, id } = mapped);
+  } else if (type === 'anime' || !/^tt\d+/.test(id)) {
+    return res.json({ streams: [] });
+  }
   const started = Date.now();
   try {
     const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token });
