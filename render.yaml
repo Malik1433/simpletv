@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: simpletv
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: PORT
+        value: 7000
+      - key: PUBLIC_URL
+        value: https://addon.tvonnet.xyz

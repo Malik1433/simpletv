@@ -1,0 +1,4 @@
+{$ADDON_DOMAIN:addon.tvonnet.xyz} {
+	encode gzip
+	reverse_proxy simpletv:7000
+}
