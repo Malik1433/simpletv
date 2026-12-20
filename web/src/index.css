@@ -228,3 +228,4 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .preset-label { font-size: 0.875rem; font-weight: 600; }
 .advanced { margin-top: 1.5rem; }
 .advanced > summary { cursor: pointer; padding: 0.5rem 0; }
+.textarea { height: auto; min-height: 4.5rem; resize: vertical; font-family: inherit; }

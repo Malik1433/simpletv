@@ -16,6 +16,18 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     langFirst: false,
     hideLineAudio: false,
     preset: '',
+    includeKeywords: [],
+    excludeKeywords: [],
+    requireRegex: '',
+    excludeRegex: '',
+    minSeeders: 0,
+    minSize: 0,
+    excludeEncodes: [],
+    excludeTags: [],
+    sortOrder: [],
+    nameTemplate: '',
+    titleTemplate: '',
+    addons: [],
   });
 });
 

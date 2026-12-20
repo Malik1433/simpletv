@@ -1,6 +1,7 @@
 // Stage: turn a ranked stream into a Stremio stream object (Debridio-style text).
 import { formatSize, LANGUAGES } from '../parse.js';
 import { KIND_LABEL } from '../lang.js';
+import { renderTemplate, templateValues } from './template.js';
 
 export const RES_LABEL = { '8k': '8k', '4k': '4k', '1440p': '1440p', '1080p': '1080p', '720p': '720p', '480p': '480p', '360p': '360p', unknown: 'SD' };
 
@@ -15,7 +16,7 @@ function nameSuffix(t) {
   return parts.length ? ` ${parts.join(' ')}` : '';
 }
 
-/** @param ctx { baseUrl, encodedConfig, providerShort, season, episode } */
+/** @param ctx { baseUrl, encodedConfig, providerShort, season, episode, nameTemplate?, titleTemplate? } */
 export function formatStream(t, ctx) {
   const isCached = t.cached === true;
   const badge = isCached ? `[${ctx.providerShort} ⚡] ` : `[${ctx.providerShort}] `;
@@ -34,9 +35,10 @@ export function formatStream(t, ctx) {
     t.urdu && KIND_LABEL[t.urdu.kind] && t.urdu.kind !== 'subs' ? `Urdu ${KIND_LABEL[t.urdu.kind]}` : '',
   ].filter(Boolean);
   const epPath = ctx.season ? `/${ctx.season}/${ctx.episode}` : '';
+  const values = ctx.nameTemplate || ctx.titleTemplate ? templateValues(t, ctx) : null;
   return {
-    name: `${badge}\nSimpleTV${nameSuffix(t)}`,
-    title: [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '']
+    name: ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nSimpleTV${nameSuffix(t)}`,
+    title: ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '']
       .filter(Boolean)
       .join('\n'),
     url: `${ctx.baseUrl}/resolve/${ctx.encodedConfig}/${t.infoHash}${epPath}`,

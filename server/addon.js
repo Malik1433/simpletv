@@ -21,7 +21,7 @@ export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, ep
 }
 
 export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = true }) {
-  const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey }, db: useDb ? getDb() : null });
+  const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] }, db: useDb ? getDb() : null });
   if (!torrents.length) return [];
 
   const provider = getProvider(cfg.provider, cfg.providerKey);
@@ -35,6 +35,6 @@ export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = 
 
   const [, season, episode] = id.split(':');
   const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '' });
-  const ctx = { baseUrl, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode };
+  const ctx = { baseUrl, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
   return list.map((t) => formatStream(t, ctx));
 }

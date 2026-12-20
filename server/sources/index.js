@@ -15,13 +15,15 @@ import solidtorrents from './solidtorrents.js';
 import knaben from './knaben.js';
 import torrentscsv from './torrentscsv.js';
 import torboxSearch from './torbox-search.js';
+import addons from './addons.js';
 
 export { getMeta };
 
-export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torboxSearch];
+export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torboxSearch, addons];
 
 // Sources matched by IMDb id: their titles are trusted without a title/episode check.
 const TRUSTED = new Set(['YTS', 'Torrentio', 'Zilean', 'TorBox']);
+const trusted = (t) => TRUSTED.has(t.source) || t.byId === true;
 
 /** Everything a source needs to build its queries for one Stremio id. */
 export function buildContext(type, id, meta, user = null) {
@@ -69,9 +71,9 @@ export function mergeResults(all, ctx) {
   for (const t of all) {
     if (!/^[a-f0-9]{40}$/.test(t.infoHash)) continue;
     if (JUNK_EXT.test(t.title)) continue;
-    if (ctx.type === 'series' && !TRUSTED.has(t.source) && !matchesEpisode(t.title, ctx.season, ctx.episode)) continue;
-    if (ctx.type === 'movie' && ctx.name && !looksLikeTitle(t.title, ctx.name, t.source)) continue;
-    if (ctx.type === 'movie' && !TRUSTED.has(t.source) && wrongYear(t.title, ctx)) continue;
+    if (ctx.type === 'series' && !trusted(t) && !matchesEpisode(t.title, ctx.season, ctx.episode)) continue;
+    if (ctx.type === 'movie' && ctx.name && !trusted(t) && !looksLikeTitle(t.title, ctx.name, t.source)) continue;
+    if (ctx.type === 'movie' && !trusted(t) && wrongYear(t.title, ctx)) continue;
     const prev = byHash.get(t.infoHash);
     if (!prev || t.seeders > prev.seeders) byHash.set(t.infoHash, t);
   }
