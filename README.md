@@ -69,6 +69,11 @@ Stremio ──► /<cfg>/manifest.json
         ──► /resolve/<cfg>/<infohash>[/s/e]          add to debrid → pick file → 302 to direct link
 ```
 
+Code layout:
+- `server/sources/`: one file per torrent source. A source is `{ id, tasks(ctx) }`, and adding one is one file plus one line in `sources/index.js`.
+- `server/pipeline/`: the stream stages (`enrich`, `filter`, `sort`, `limit`, `format`), composed in `server/addon.js`.
+- `server/debrid.js`: the debrid providers.
+
 `<cfg>` is base64(JSON) with Debridio's field names: `provider`, `providerKey`,
 `disableUncached`, `maxSize`, `maxReturnPerQuality`, `resolutions`, `excludedQualities`
 and `preferredLang`.
