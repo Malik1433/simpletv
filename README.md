@@ -70,6 +70,8 @@ docker run -p 7000:7000 -e PUBLIC_URL=https://your-domain simpletv
 | `ALLOW_LEGACY_CONFIG` | Whether old base64 install links (with the key inside) still work. Default: yes, unless `ACCESS_CODE` is set. |
 | `CONFIG_SECRET` | Server key for encrypting stored settings. If unset, a random key is created next to the database (`secret.key`); keep that file with the database. |
 | `DB_PATH` | SQLite database file (default `data/simpletv.db`; `/app/data/simpletv.db` in Docker). It only holds a cache of search results, so losing it is safe. |
+| `REFRESH` | `off` stops the background job that re-scrapes popular titles every 30 minutes. |
+| `ALLOW_HTTP_ADDONS` | `1` also allows plain `http://` extra addons (default: https only). Private and local addresses are always refused. |
 
 ## How it works
 

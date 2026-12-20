@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { PRESETS, presetById } from './presets.js';
 import {
   PROVIDERS, RESOLUTIONS, QUALITIES, DEFAULT_EXCLUDED, LANGUAGES,
+  ENCODES, VIDEO_TAGS, SORT_KEYS, SORT_LABELS, TEMPLATE_FIELDS,
   configFromLocation, storedIdFromLocation, api,
 } from './options.js';
 
@@ -154,6 +155,32 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
   // Saved/preset order wins; newly ticked languages go after it in list order.
   const [langPriority, setLangPriority] = useState(() => (Array.isArray(initial.preferredLang) ? initial.preferredLang : []));
 
+  // Advanced filters live in one object: text fields stay as typed, lists are split on save.
+  const [adv, setAdv] = useState(() => ({
+    includeKeywords: (initial.includeKeywords || []).join(', '),
+    excludeKeywords: (initial.excludeKeywords || []).join(', '),
+    requireRegex: initial.requireRegex || '',
+    excludeRegex: initial.excludeRegex || '',
+    minSeeders: initial.minSeeders ? String(initial.minSeeders) : '',
+    minSize: initial.minSize ? String(initial.minSize) : '',
+    excludeEncodes: initial.excludeEncodes || [],
+    excludeTags: initial.excludeTags || [],
+    sortOrder: initial.sortOrder || [],
+    nameTemplate: initial.nameTemplate || '',
+    titleTemplate: initial.titleTemplate || '',
+    addons: (initial.addons || []).join('\n'),
+  }));
+  const setA = (k) => (v) => setAdv((s) => ({ ...s, [k]: v }));
+  const toggleIn = (k, item) => (on) => setAdv((s) => ({ ...s, [k]: on ? [...s[k], item] : s[k].filter((x) => x !== item) }));
+  const moveSort = (i, d) =>
+    setAdv((s) => {
+      const next = [...s.sortOrder];
+      const j = i + d;
+      if (j < 0 || j >= next.length) return s;
+      [next[i], next[j]] = [next[j], next[i]];
+      return { ...s, sortOrder: next };
+    });
+
   const [preset, setPreset] = useState(initial.preset && presetById(initial.preset) ? initial.preset : '');
   const [advanced, setAdvanced] = useState(Boolean(storedId) && !initial.preset);
 
@@ -207,9 +234,21 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       langFirst,
       hideLineAudio,
       ...(preset ? { preset } : {}),
+      includeKeywords: adv.includeKeywords.split(',').map((x) => x.trim()).filter(Boolean),
+      excludeKeywords: adv.excludeKeywords.split(',').map((x) => x.trim()).filter(Boolean),
+      requireRegex: adv.requireRegex.trim(),
+      excludeRegex: adv.excludeRegex.trim(),
+      minSeeders: adv.minSeeders,
+      minSize: adv.minSize,
+      excludeEncodes: adv.excludeEncodes,
+      excludeTags: adv.excludeTags,
+      sortOrder: adv.sortOrder,
+      nameTemplate: adv.nameTemplate,
+      titleTemplate: adv.titleTemplate,
+      addons: adv.addons.split('\n').map((x) => x.trim()).filter(Boolean),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset],
+    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv],
   );
 
   const noResolutions = config.resolutions.length === 0;
@@ -463,6 +502,78 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
               <Switch id="hideLineAudio" checked={hideLineAudio} onChange={custom(setHideLineAudio)} />
               <label className="label" htmlFor="hideLineAudio" style={{ cursor: 'pointer' }}>Hide Hindi line/cam audio</label>
             </div>
+          </div>
+
+          <div className="field-tight">
+            <span className="label label-lg">Filters</span>
+            <label className="label" htmlFor="includeKeywords">Must contain one of (comma separated)</label>
+            <input id="includeKeywords" className="input" placeholder="e.g. hindi, urdu" value={adv.includeKeywords} onChange={(e) => setA('includeKeywords')(e.target.value)} />
+            <label className="label" htmlFor="excludeKeywords">Hide if it contains (comma separated)</label>
+            <input id="excludeKeywords" className="input" placeholder="e.g. yify, 3d, hdcam" value={adv.excludeKeywords} onChange={(e) => setA('excludeKeywords')(e.target.value)} />
+            <label className="label" htmlFor="requireRegex">Must match regex (optional)</label>
+            <input id="requireRegex" className="input" placeholder="e.g. \b(org|original)\b" value={adv.requireRegex} onChange={(e) => setA('requireRegex')(e.target.value)} />
+            <label className="label" htmlFor="excludeRegex">Must not match regex (optional)</label>
+            <input id="excludeRegex" className="input" placeholder="e.g. \b(hc|hardsub)\b" value={adv.excludeRegex} onChange={(e) => setA('excludeRegex')(e.target.value)} />
+            <span className="hint">Simple, safe patterns only (no backreferences, no nested repeats). Case does not matter.</span>
+            <div className="grid-2">
+              <div className="field-tight">
+                <label className="label" htmlFor="minSeeders">Min seeders (uncached)</label>
+                <input id="minSeeders" className="input" type="number" min="0" placeholder="e.g. 3" value={adv.minSeeders} onChange={(e) => setA('minSeeders')(e.target.value)} />
+              </div>
+              <div className="field-tight">
+                <label className="label" htmlFor="minSize">Min size (GB)</label>
+                <input id="minSize" className="input" type="number" min="0" step="0.1" placeholder="e.g. 0.5" value={adv.minSize} onChange={(e) => setA('minSize')(e.target.value)} />
+              </div>
+            </div>
+            <span className="label">Hide codecs</span>
+            <div className="grid-2">
+              {ENCODES.map((x) => (
+                <Check key={x} id={`noenc_${x}`} checked={adv.excludeEncodes.includes(x)} onChange={toggleIn('excludeEncodes', x)}>{x}</Check>
+              ))}
+            </div>
+            <span className="label">Hide video formats (if your TV can't play them)</span>
+            <div className="grid-2">
+              {VIDEO_TAGS.map((x) => (
+                <Check key={x} id={`notag_${x}`} checked={adv.excludeTags.includes(x)} onChange={toggleIn('excludeTags', x)}>{x === 'DV' ? 'Dolby Vision' : x}</Check>
+              ))}
+            </div>
+          </div>
+
+          <div className="field-tight">
+            <span className="label label-lg">Sorting</span>
+            <span className="hint">Tick criteria and order them. Unticked ones break ties in the usual order. Nothing ticked = usual order.</span>
+            <ul className="res-list">
+              {[...adv.sortOrder, ...SORT_KEYS.filter((k) => !adv.sortOrder.includes(k))].map((k) => {
+                const i = adv.sortOrder.indexOf(k);
+                return (
+                  <li key={k} className="res-item">
+                    <Check id={`sort_${k}`} checked={i >= 0} onChange={toggleIn('sortOrder', k)}>{i >= 0 ? `#${i + 1} ` : ''}{SORT_LABELS[k]}</Check>
+                    {i >= 0 && (
+                      <>
+                        <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${k} up`} onClick={() => moveSort(i, -1)}>↑</button>
+                        <button type="button" className="icon-btn" disabled={i === adv.sortOrder.length - 1} aria-label={`Move ${k} down`} onClick={() => moveSort(i, 1)}>↓</button>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+
+          <div className="field-tight">
+            <span className="label label-lg">Stream text</span>
+            <label className="label" htmlFor="nameTemplate">Name template (left column in Stremio)</label>
+            <input id="nameTemplate" className="input" placeholder="{provider}{cached} {res}" value={adv.nameTemplate} onChange={(e) => setA('nameTemplate')(e.target.value)} />
+            <label className="label" htmlFor="titleTemplate">Description template</label>
+            <textarea id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onChange={(e) => setA('titleTemplate')(e.target.value)} />
+            <span className="hint">Fields: {TEMPLATE_FIELDS.map((f) => `{${f}}`).join(' ')}. A [ … ] part disappears when its fields are empty. Type \n for a new line. Leave empty for the default look.</span>
+          </div>
+
+          <div className="field-tight">
+            <span className="label label-lg">Extra addons</span>
+            <label className="label" htmlFor="addons">Other Stremio addon links, one per line (max 5)</label>
+            <textarea id="addons" className="input textarea" rows={3} placeholder="https://example-addon.com/…/manifest.json" value={adv.addons} onChange={(e) => setA('addons')(e.target.value)} />
+            <span className="hint">Their torrents are added to your list and played through your own debrid. Stored encrypted; only public https addresses are contacted.</span>
           </div>
         </div>
 

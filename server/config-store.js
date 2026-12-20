@@ -5,6 +5,19 @@
 import crypto from 'node:crypto';
 import { getDb } from './db.js';
 import { decodeConfig, normalizeConfig, isUsable } from './config.js';
+import { compileSafeRegex, RegexError } from './safe-regex.js';
+
+/** Reject settings that can't be saved as given (instead of silently dropping them). */
+function validate(cfg) {
+  for (const field of ['requireRegex', 'excludeRegex']) {
+    try {
+      compileSafeRegex(cfg[field]);
+    } catch (err) {
+      if (err instanceof RegexError) throw new ConfigError(`${field === 'requireRegex' ? 'Must match' : 'Must not match'} regex: ${err.message}`);
+      throw err;
+    }
+  }
+}
 import { ID_RE, newId, encrypt, decrypt, hashPassword, verifyPassword, isMasked } from './secure-config.js';
 
 export class ConfigError extends Error {
@@ -67,6 +80,7 @@ export function createStoredConfig(raw, { editPassword, accessCode } = {}) {
   if (!checkAccessCode(accessCode)) throw new ConfigError('Wrong access code', 403);
   const cfg = normalizeConfig(raw);
   if (!isUsable(cfg)) throw new ConfigError('Pick a provider and enter its API key');
+  validate(cfg);
   if (editPassword && String(editPassword).length < 6) throw new ConfigError('Edit password must be at least 6 characters');
   const id = newId();
   getDb().configs.insert(id, encrypt(cfg, id), editPassword ? hashPassword(editPassword) : null);
@@ -95,6 +109,7 @@ export function updateStoredConfig(id, raw, editPassword) {
   if (!next.providerKey || isMasked(next.providerKey)) next.providerKey = hit.raw.providerKey;
   const cfg = normalizeConfig(next);
   if (!isUsable(cfg)) throw new ConfigError('Pick a provider and enter its API key');
+  validate(cfg);
   getDb().configs.update(id, encrypt(cfg, id));
   return cfg;
 }

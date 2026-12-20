@@ -22,6 +22,33 @@ export const QUALITIES = [
 
 export const DEFAULT_EXCLUDED = ['TeleCine', 'SCR', 'TeleSync', 'CAM'];
 
+export const ENCODES = ['AV1', 'HEVC', 'AVC', 'VC-1', 'XviD', 'DivX'];
+export const VIDEO_TAGS = ['DV', 'HDR10+', 'HDR'];
+// Stackable sort: the user orders these; an empty list keeps the classic order.
+export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'episode', 'seeders', 'size'];
+export const MAX_ADDONS = 5;
+
+const strList = (v, { max = 20, len = 40 } = {}) =>
+  (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [])
+    .map((s) => String(s).trim().toLowerCase().slice(0, len))
+    .filter(Boolean)
+    .slice(0, max);
+const subset = (v, allowed) => (Array.isArray(v) ? [...new Set(v.filter((x) => allowed.includes(x)))] : []);
+const text = (v, len) => String(v || '').slice(0, len);
+
+/** An addon manifest URL -> its base (without /manifest.json). Shape only; the SSRF guard runs at fetch time. */
+export function addonBase(raw) {
+  try {
+    const u = new URL(String(raw).trim().replace(/^stremio:\/\//i, 'https://'));
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+    u.hash = '';
+    u.search = '';
+    return u.toString().replace(/\/manifest\.json$/i, '').replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
 export function encodeConfig(cfg) {
   return Buffer.from(JSON.stringify(cfg), 'utf8').toString('base64url');
 }
@@ -63,6 +90,19 @@ export function normalizeConfig(raw = {}) {
     hideLineAudio: Boolean(raw.hideLineAudio),
     // Name of the configure-page preset the settings came from ('' = custom).
     preset: /^[a-z]{1,20}$/.test(raw.preset || '') ? raw.preset : '',
+    // Advanced filters (Phase 4)
+    includeKeywords: strList(raw.includeKeywords),
+    excludeKeywords: strList(raw.excludeKeywords),
+    requireRegex: text(raw.requireRegex, 120),
+    excludeRegex: text(raw.excludeRegex, 120),
+    minSeeders: Math.max(0, parseInt(raw.minSeeders, 10) || 0),
+    minSize: Math.max(0, parseFloat(raw.minSize) || 0),
+    excludeEncodes: subset(raw.excludeEncodes, ENCODES),
+    excludeTags: subset(raw.excludeTags, VIDEO_TAGS),
+    sortOrder: subset(raw.sortOrder, SORT_KEYS),
+    nameTemplate: text(raw.nameTemplate, 300),
+    titleTemplate: text(raw.titleTemplate, 600),
+    addons: (Array.isArray(raw.addons) ? raw.addons : []).map(addonBase).filter(Boolean).slice(0, MAX_ADDONS),
   };
 }
 

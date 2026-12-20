@@ -1,10 +1,15 @@
 // Stage: order streams.
-// Default:     resolution (user order) > preferred language > cached > exact episode before pack > seeders (log2 bucket) > size.
-// langFirst:   preferred language > resolution > ...
+// Classic order:  resolution (user order) > preferred language > cached > exact episode before pack > seeders (log2 bucket) > size.
+// langFirst:      language moves in front of resolution.
+// sortOrder:      the user's own stack of criteria (see SORT_KEYS); anything not
+//                 listed keeps the classic order as tie-breaker.
 // Inside a preferred Hindi/Urdu match, real audio beats dubs and line audio:
 // original > dual > dub > unknown > line.
 import { matchesEpisode } from '../parse.js';
 import { KIND_RANK } from '../lang.js';
+import { QUALITIES } from '../config.js';
+
+const CLASSIC = ['resolution', 'language', 'cached', 'episode', 'seeders', 'size'];
 
 export function sortStreams(streams, cfg, { season, episode } = {}) {
   const resOrder = cfg.resolutions;
@@ -18,20 +23,32 @@ export function sortStreams(streams, cfg, { season, episode } = {}) {
     const info = best === 'hindi' ? t.hindi : best === 'urdu' ? t.urdu : null;
     return info ? (KIND_RANK[info.kind] ?? 3) : 3;
   };
-  const resRank = (t) => resOrder.indexOf(t.resolution);
-  const cacheRank = (t) => (t.cached === true ? 0 : t.cached === null ? 1 : 2);
-  const packRank = (t) =>
-    episode && !matchesEpisode(t.displayTitle, season, episode, { allowPack: false }) && !matchesEpisode(t.title, season, episode, { allowPack: false }) ? 1 : 0;
   const seedBucket = (t) => Math.floor(Math.log2((t.seeders || 0) + 1));
-  const first = cfg.langFirst
-    ? (a, b) => langRank(a) - langRank(b) || kindRank(a) - kindRank(b) || resRank(a) - resRank(b)
-    : (a, b) => resRank(a) - resRank(b) || langRank(a) - langRank(b) || kindRank(a) - kindRank(b);
-  return [...streams].sort(
-    (a, b) =>
-      first(a, b) ||
-      cacheRank(a) - cacheRank(b) ||
-      packRank(a) - packRank(b) ||
-      seedBucket(b) - seedBucket(a) ||
-      (b.size || 0) - (a.size || 0),
-  );
+  const qRank = (t) => (t.quality ? QUALITIES.indexOf(t.quality) : QUALITIES.length);
+  const cmp = {
+    resolution: (a, b) => resOrder.indexOf(a.resolution) - resOrder.indexOf(b.resolution),
+    language: (a, b) => langRank(a) - langRank(b) || kindRank(a) - kindRank(b),
+    cached: (a, b) => rankCached(a) - rankCached(b),
+    quality: (a, b) => qRank(a) - qRank(b),
+    episode: (a, b) => packRank(a) - packRank(b),
+    seeders: (a, b) => seedBucket(b) - seedBucket(a),
+    size: (a, b) => (b.size || 0) - (a.size || 0),
+  };
+  function rankCached(t) {
+    return t.cached === true ? 0 : t.cached === null || t.cached === undefined ? 1 : 2;
+  }
+  function packRank(t) {
+    return episode && !matchesEpisode(t.displayTitle, season, episode, { allowPack: false }) && !matchesEpisode(t.title, season, episode, { allowPack: false }) ? 1 : 0;
+  }
+  let order = CLASSIC;
+  if (cfg.sortOrder?.length) order = [...cfg.sortOrder, ...CLASSIC.filter((k) => !cfg.sortOrder.includes(k))];
+  else if (cfg.langFirst) order = ['language', 'resolution', ...CLASSIC.slice(2)];
+  const chain = order.map((k) => cmp[k]).filter(Boolean);
+  return [...streams].sort((a, b) => {
+    for (const c of chain) {
+      const d = c(a, b);
+      if (d) return d;
+    }
+    return 0;
+  });
 }
