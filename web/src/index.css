@@ -216,3 +216,15 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .prose p, .prose li { color: hsl(var(--muted-foreground)); }
 .prose code { background: hsl(var(--muted)); padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.8125rem; color: hsl(var(--foreground)); }
 .prose ol { padding-left: 1.25rem; display: grid; gap: 0.4rem; }
+
+.presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.5rem; }
+.preset {
+  display: grid; gap: 0.25rem; text-align: left; padding: 0.75rem; border-width: 1px; border-color: hsl(var(--input));
+  border-radius: calc(var(--radius) - 2px); background: hsl(var(--background)); cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s;
+}
+.preset:hover { border-color: hsl(var(--ring)); }
+.preset:focus-visible { outline: none; box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring)); }
+.preset-on { border-color: hsl(var(--primary)); box-shadow: 0 0 0 1px hsl(var(--primary)); background: hsl(var(--accent)); }
+.preset-label { font-size: 0.875rem; font-weight: 600; }
+.advanced { margin-top: 1.5rem; }
+.advanced > summary { cursor: pointer; padding: 0.5rem 0; }

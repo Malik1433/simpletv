@@ -61,6 +61,8 @@ export function normalizeConfig(raw = {}) {
     langFirst: Boolean(raw.langFirst),
     // Hide Hindi line/cam-recorded audio.
     hideLineAudio: Boolean(raw.hideLineAudio),
+    // Name of the configure-page preset the settings came from ('' = custom).
+    preset: /^[a-z]{1,20}$/.test(raw.preset || '') ? raw.preset : '',
   };
 }
 
