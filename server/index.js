@@ -7,6 +7,7 @@ import { isUsable } from './config.js';
 import { getStreams } from './addon.js';
 import { getProvider, NotReadyError } from './debrid.js';
 import { getDb } from './db.js';
+import { startRefresher } from './refresher.js';
 import { log } from './log.js';
 import { inc, observe, snapshot } from './metrics.js';
 import { ipLimit } from './ratelimit.js';
@@ -220,6 +221,7 @@ if (fs.existsSync(WEB_DIST)) {
 // Listen only when run directly (`node server/index.js`), so tests can import the app.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   app.listen(PORT, () => log.info(`SimpleTV addon listening on http://localhost:${PORT}`));
+  if (process.env.REFRESH !== 'off') startRefresher(getDb());
 }
 
 export { app };

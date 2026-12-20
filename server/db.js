@@ -131,6 +131,9 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
   const logScrape = db.prepare(`
     INSERT INTO scrape_log (strem_id, scraped_at, found, hits) VALUES (?, ?, ?, 1)
     ON CONFLICT(strem_id) DO UPDATE SET scraped_at = excluded.scraped_at, found = excluded.found, hits = scrape_log.hits + 1`);
+  const hitScrape = db.prepare(`
+    INSERT INTO scrape_log (strem_id, scraped_at, found, hits) VALUES (?, 0, 0, 1)
+    ON CONFLICT(strem_id) DO UPDATE SET hits = scrape_log.hits + 1`);
   const getScrape = db.prepare('SELECT scraped_at, found, hits FROM scrape_log WHERE strem_id = ?');
   const popular = db.prepare('SELECT strem_id, scraped_at, hits FROM scrape_log WHERE scraped_at < ? ORDER BY hits DESC LIMIT ?');
 
@@ -224,8 +227,13 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
     },
 
     scrapes: {
+      /** A live scrape finished (also counts as a request). */
       record(stremId, found, now = Date.now()) {
         logScrape.run(stremId, now, found);
+      },
+      /** A request that was answered without scraping. */
+      hit(stremId) {
+        hitScrape.run(stremId);
       },
       get(stremId) {
         const r = getScrape.get(stremId);

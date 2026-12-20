@@ -1,17 +1,22 @@
 // Stage: attach parsed metadata (resolution, quality, languages, tags, cache state)
 // and, for cached torrents with a file list, the file that will actually play.
-import { parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, pickFile, cleanDisplayTitle } from '../parse.js';
+import {
+  parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, parseEncode, parseAudio, parseChannels, parseReleaseGroup,
+  pickFile, cleanDisplayTitle,
+} from '../parse.js';
 
 export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null } = {}) {
   const out = [];
-  for (const t of torrents) {
+  for (let t of torrents) {
     let displayTitle = t.title;
     let size = t.size;
     let isPack = false;
     if (filesMap && filesMap.has(t.infoHash)) {
       const files = filesMap.get(t.infoHash);
-      const picked = pickFile(files, { season, episode });
-      if (!picked) continue; // drop fake/non-video cached torrents (e.g. .exe)
+      // strict: a season pack without this episode is dropped instead of playing the wrong file.
+      const picked = pickFile(files, { season, episode, strict: true });
+      if (!picked) continue; // fake/non-video torrent, or the episode is not inside
+      t = { ...t, fileId: picked.id };
       isPack = files.length > 1;
       if (isPack || !displayTitle) displayTitle = picked.name || displayTitle;
       if (picked.size) size = picked.size;
@@ -27,6 +32,10 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       languages: parseLanguages(metaText),
       audioLabel: parseAudioLabel(metaText),
       tags: parseTags(metaText),
+      encode: parseEncode(metaText),
+      audio: parseAudio(metaText),
+      channels: parseChannels(metaText),
+      releaseGroup: parseReleaseGroup(displayTitle) || parseReleaseGroup(t.title),
       cached: cachedMap.has(t.infoHash) ? cachedMap.get(t.infoHash) : null,
     });
   }
