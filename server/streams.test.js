@@ -70,8 +70,8 @@ test('filterAndSort ranking: resolution order, then preferred language, then cac
   const list = [
     t('1', 'Film 720p Hindi', 999),
     t('2', 'Film 1080p English', 999),
-    t('3', 'Film 1080p Hindi', 1),
-    t('4', 'Film 1080p Hindi', 1000),
+    t('3', 'Film 1080p Hindi x264', 1),
+    t('4', 'Film 1080p Hindi x265', 1000),
     t('5', 'Film 1080p Hindi cached', 0),
     t('6', 'Film 2160p Hindi', 999),
   ];

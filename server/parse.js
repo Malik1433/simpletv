@@ -141,6 +141,63 @@ export function parseTags(name) {
   return tags;
 }
 
+/** Video codec. */
+export function parseEncode(name) {
+  const n = clean(name);
+  if (/\bav1\b/i.test(n)) return 'AV1';
+  if (/\b(x265|h ?265|hevc)\b/i.test(n)) return 'HEVC';
+  if (/\b(x264|h ?264|avc)\b/i.test(n)) return 'AVC';
+  if (/\bvc-?1\b/i.test(n)) return 'VC-1';
+  if (/\bxvid\b/i.test(n)) return 'XviD';
+  if (/\bdivx\b/i.test(n)) return 'DivX';
+  return null;
+}
+
+// Most specific first; a release can carry several (e.g. TrueHD Atmos).
+const AUDIO_RULES = [
+  ['Atmos', /\batmos\b/i],
+  ['TrueHD', /\btrue-?hd\b/i],
+  ['DTS:X', /\bdts[ :-]?x\b/i],
+  ['DTS-HD MA', /\bdts[ -]?hd[ -]?ma\b/i],
+  ['DTS-HD', /\bdts[ -]?hd\b(?![ -]?ma)/i],
+  ['DTS', /\bdts\b(?![ :-]?(?:hd|x)\b)/i],
+  ['DD+', /\b(ddp|dd\+|e-?ac-?3|eac3)(?:[ ]?\d[ .]\d)?\b|\bdd\+/i],
+  ['DD', /\b(dd|ac-?3|dolby[ ]?digital)(?:[ ]?\d[ .]\d)?\b(?!\+)/i],
+  ['AAC', /\baac(?:[ ]?\d[ .]\d)?\b/i],
+  ['FLAC', /\bflac\b/i],
+  ['OPUS', /\bopus\b/i],
+];
+
+export function parseAudio(name) {
+  const n = clean(name);
+  const out = AUDIO_RULES.filter(([, re]) => re.test(n)).map(([a]) => a);
+  if (out.includes('DD+')) return out.filter((a) => a !== 'DD');
+  return out;
+}
+
+export function parseChannels(name) {
+  const n = String(name || '').replace(/_/g, ' ');
+  const m = n.match(/(?:^|[^\d])([2578])[ .]([01])(?:ch)?(?![\d])/i);
+  if (m) return `${m[1]}.${m[2]}`;
+  if (/\b(stereo)\b/i.test(n)) return '2.0';
+  return null;
+}
+
+/** Scene/P2P group: the tag after the last dash, e.g. "...x265-GROUP.mkv" -> GROUP. */
+export function parseReleaseGroup(name) {
+  const base = String(name || '').replace(/\.(mkv|mp4|avi|mov|wmv|m4v|ts|m2ts|webm)$/i, '').replace(/\[[^\]]*\]$/, '').trim();
+  const m = base.match(/-([A-Za-z0-9][A-Za-z0-9_]{1,24})$/);
+  if (!m) return null;
+  const g = m[1];
+  if (/^(\d{3,4}p|x26[45]|h26[45]|hevc|web|dl|rip|hdr|dts|aac|\d+)$/i.test(g)) return null;
+  return g;
+}
+
+/** Four-digit years (1920-2039) mentioned in a release name. */
+export function parseYears(name) {
+  return [...clean(name).matchAll(/(?:^|[^\d])((?:19[2-9]|20[0-3])\d)(?!\d)/g)].map((m) => Number(m[1]));
+}
+
 /** True when a release/file name refers to the given season+episode (or a season pack). */
 export function matchesEpisode(name, season, episode, { allowPack = true } = {}) {
   const n = clean(name);
@@ -167,14 +224,25 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
 const VIDEO_EXT = /\.(mkv|mp4|avi|mov|wmv|m4v|ts|m2ts|webm|flv)$/i;
 export const isVideo = (name) => VIDEO_EXT.test(String(name || '')) && !/\bsample\b/i.test(name);
 
-/** Pick the best file from a torrent file list for the requested content. */
-export function pickFile(files, { season, episode } = {}) {
+/**
+ * Pick the best file from a torrent file list for the requested content.
+ * strict: for an episode, never fall back to "largest video" when several videos
+ * exist and none is the episode (that is how wrong episodes get played).
+ */
+export function pickFile(files, { season, episode, strict = false } = {}) {
   const videos = files.filter((f) => isVideo(f.name || f.path));
   if (!videos.length) return null;
   let candidates = videos;
   if (season != null && episode != null) {
     const matched = videos.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
     if (matched.length) candidates = matched;
+    else if (strict && videos.length > 1) return null;
+    else if (strict && videos.length === 1) {
+      // One video: refuse it only if its name clearly says a different episode.
+      const only = videos[0];
+      const named = String(only.path || only.name);
+      if (/\bS\d{1,2}\s*[-–]?\s*EP?\s*\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/i.test(clean(named))) return null;
+    }
   }
   return [...candidates].sort((a, b) => (b.size || 0) - (a.size || 0))[0] || null;
 }

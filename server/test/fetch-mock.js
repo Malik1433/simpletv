@@ -1,3 +1,6 @@
+// Tests never touch a database file.
+process.env.DB_PATH ??= ':memory:';
+
 // Test helper: replaces global fetch with a router of canned responses.
 // No test ever reaches the network.
 //

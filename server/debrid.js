@@ -18,7 +18,7 @@ export class NotReadyError extends Error {
 }
 
 export class NoVideoError extends Error {
-  constructor(msg = 'No playable video file found in torrent.') {
+  constructor(msg = 'No playable video file for this episode was found in the torrent.') {
     super(msg);
     this.code = 'NO_VIDEO';
     this.status = 422;
@@ -48,7 +48,7 @@ const realdebrid = (key) => {
       }
       if (info.status === 'waiting_files_selection') {
         const files = info.files.map((f) => ({ id: f.id, name: f.path.split('/').pop(), path: f.path, size: f.bytes }));
-        const file = pickFile(files, ep);
+        const file = pickFile(files, { ...ep, strict: true });
         if (!file) throw new NoVideoError();
         await post(`/torrents/selectFiles/${id}`, { files: String(file.id) });
         await sleep(1500);
@@ -57,7 +57,7 @@ const realdebrid = (key) => {
       if (info.status !== 'downloaded' || !info.links?.length) throw new NotReadyError();
       const selected = info.files.filter((f) => f.selected === 1);
       const files = selected.map((f, i) => ({ idx: i, name: f.path.split('/').pop(), path: f.path, size: f.bytes }));
-      const file = pickFile(files, ep);
+      const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
       const link = info.links[file.idx] || info.links[0];
       const un = await post('/unrestrict/link', { link });
@@ -93,7 +93,7 @@ const alldebrid = (key) => {
       }
       const filesData = await call('/v4/magnet/files', { 'id[]': m.id });
       const files = flatten(filesData.magnets?.[0]?.files);
-      const file = pickFile(files, ep);
+      const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
       if (!file.link) throw new NotReadyError();
       const un = await call('/v4/link/unlock', { link: file.link });
@@ -138,7 +138,7 @@ const premiumize = (key) => {
         throw new NotReadyError();
       }
       const files = data.content.map((f) => ({ name: f.path.split('/').pop(), path: f.path, size: f.size, link: f.stream_link || f.link }));
-      const file = pickFile(files, ep);
+      const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
       return file.link;
     },
@@ -291,14 +291,20 @@ const torbox = (key) => {
       }
       if (!t?.download_finished || !t.files?.length) throw new NotReadyError();
       const files = t.files.map((f) => ({ id: f.id, name: f.short_name || f.name, path: f.name, size: f.size }));
-      const file = pickFile(files, ep);
+      const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
       const ipParam = ep.clientIp && isIp(ep.clientIp) ? `&user_ip=${encodeURIComponent(ep.clientIp)}` : '';
-      const dl = await tbFetch(
-        tag,
-        `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}${ipParam}`,
-        { headers, timeout: 6000 },
-      );
+      const dlUrl = `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}${ipParam}`;
+      let dl;
+      try {
+        dl = await tbFetch(tag, dlUrl, { headers, timeout: 6000 });
+      } catch (err) {
+        // One retry for a timeout or a TorBox 5xx; anything else is a real answer.
+        const transient = err.name === 'AbortError' || (err.status >= 500 && err.status < 600);
+        if (!transient) throw err;
+        await sleep(400);
+        dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
+      }
       if (!dl?.data) throw new Error(dl?.detail || 'TorBox download link unavailable');
       return dl.data;
     },
@@ -321,7 +327,7 @@ const debridlink = (key) => {
       });
       const v = data?.value;
       const files = (v?.files || []).map((f) => ({ name: f.name, path: f.name, size: f.size, link: f.downloadUrl, pct: f.downloadPercent }));
-      const file = pickFile(files, ep);
+      const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
       if (!file.link || (file.pct ?? 100) < 100) throw new NotReadyError();
       return file.link;
