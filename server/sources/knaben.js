@@ -1,0 +1,33 @@
+// Knaben meta-search (TPB, 1337x, Nyaa and more), by title.
+import { fetchJson, memo } from '../http.js';
+
+const search = memo(15 * 60_000, async (query) => {
+  const data = await fetchJson('https://api.knaben.org/v1', {
+    method: 'POST',
+    ttl: 0,
+    timeout: 3500,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ search_type: '100%', search_field: 'title', query, order_by: 'seeders', order_direction: 'desc', size: 100, hide_unsafe: true, hide_xxx: true }),
+  });
+  return (data?.hits || [])
+    .filter((t) => t.hash)
+    .map((t) => ({
+      infoHash: t.hash.toLowerCase(),
+      title: t.title,
+      size: Number(t.bytes) || 0,
+      seeders: Number(t.seeders) || 0,
+      source: 'Knaben',
+    }));
+});
+
+export default {
+  id: 'knaben',
+  tasks(ctx) {
+    if (ctx.type === 'movie') return ctx.movieQueries.map((q) => ({ label: 'knaben', run: () => search(q) }));
+    if (!ctx.name) return [];
+    return [
+      { label: 'knaben', run: () => search(ctx.episodeQuery) },
+      { label: 'knaben-pack', run: () => search(ctx.seasonQuery) },
+    ];
+  },
+};
