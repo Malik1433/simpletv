@@ -6,7 +6,14 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+// Loaded lazily: on a Node without node:sqlite (older than 22.13, or 22.5-22.12
+// without --experimental-sqlite) the server must still start and serve links,
+// only without the cache. A static import would crash it at boot.
+function loadSqlite() {
+  const mod = typeof process.getBuiltinModule === 'function' ? process.getBuiltinModule('node:sqlite') : undefined;
+  if (!mod?.DatabaseSync) throw new Error(`node:sqlite is not available in Node ${process.version} (needs 22.13 or newer)`);
+  return mod.DatabaseSync;
+}
 
 // Append only. Never edit a migration that has shipped: add a new one.
 export const MIGRATIONS = [
@@ -99,7 +106,7 @@ function transaction(db, fn) {
 /** Open (and migrate) a database. Returns the repositories the app uses. */
 export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
-  const db = new DatabaseSync(file);
+  const db = new (loadSqlite())(file);
   db.exec('PRAGMA foreign_keys = ON');
   if (file !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL');
@@ -252,4 +259,21 @@ let shared = null;
 export function getDb() {
   if (!shared) shared = openDb();
   return shared;
+}
+
+let dbBroken = false;
+/**
+ * The database, or null if it can't be opened (read-only disk, old Node
+ * without node:sqlite...). Stream lookups use this so a database problem
+ * never stops links from showing: they just run without the cache.
+ */
+export function getDbSafe() {
+  if (dbBroken) return null;
+  try {
+    return getDb();
+  } catch (err) {
+    dbBroken = true;
+    console.error('[db] unavailable, running without the cache:', err.message);
+    return null;
+  }
 }

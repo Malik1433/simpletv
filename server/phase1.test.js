@@ -155,3 +155,29 @@ test('refresher re-scrapes stale popular ids with public sources only', async (t
   assert.equal(db.torrents.listForStremId('tt9100004:1:2').length, 1);
   assert.equal(await refreshOnce(db, { sources: [pub] }), 0, 'now fresh');
 });
+
+test('an empty scrape is not cached as fresh, and an outage falls back to the last good list', async (t) => {
+  quiet(t);
+  const mock = mockFetch([[/cinemeta/, () => ({ meta: { name: 'Film', year: '2024' } })]]);
+  t.after(() => mock.restore());
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  let up = false;
+  const src = fakeSource('flaky', () => (up ? [{ infoHash: hash('f'), title: 'Film 2024 1080p', size: 1, seeders: 3, source: 'TPB' }] : []));
+  const first = await findTorrents('movie', 'tt9100005', { sources: [src], db });
+  assert.equal(first.torrents.length, 0);
+  up = true;
+  const second = await findTorrents('movie', 'tt9100005', { sources: [src], db });
+  assert.equal(second.torrents.length, 1, 'scraped again instead of serving the empty result');
+  up = false;
+  const third = await findTorrents('movie', 'tt9100005', { sources: [src], db, freshMs: 0 });
+  assert.equal(third.torrents.length, 1, 'sources down: last good list is used');
+});
+
+test('pickFile finds episodes in packs named E05 / Ep 05 / Episode 5', () => {
+  const pack = (names) => names.map((name, i) => ({ name, size: (i + 1) * 1e8 }));
+  assert.equal(pickFile(pack(['Show/E04.mkv', 'Show/E05.mkv', 'Show/E06.mkv']), { season: 1, episode: 5, strict: true }).name, 'Show/E05.mkv');
+  assert.equal(pickFile(pack(['Ep 01 - Pilot.mkv', 'Ep 02 - Next.mkv']), { season: 2, episode: 2, strict: true }).name, 'Ep 02 - Next.mkv');
+  assert.equal(pickFile(pack(['Episode 9.mp4', 'Episode 10.mp4']), { season: 1, episode: 10, strict: true }).name, 'Episode 10.mp4');
+  assert.equal(pickFile(pack(['Show.S02E05.mkv', 'Show.S02E06.mkv']), { season: 1, episode: 5, strict: true }), null, 'other season is still refused');
+});
