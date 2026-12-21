@@ -210,6 +210,13 @@ api.post('/account/redeem', (req, res) => {
   res.json({ subscription });
 });
 
+api.post('/account/verify-key', (req, res) => {
+  const v = verifyApiKey(req.body?.debridcoreKey);
+  if (!v.valid) throw new ConfigError(v.reason, 403);
+  if (subscriptionRequired() && !v.active) throw new ConfigError(v.reason, 403);
+  res.json({ valid: true, active: v.active, plan: v.plan });
+});
+
 api.post('/billing/checkout', async (req, res, next) => {
   try {
     const session = getSessionUser(req);
@@ -280,6 +287,7 @@ api.post('/config', (req, res) => {
 api.post('/config/:id/read', (req, res) => {
   const cfg = readForEdit(req.params.id, req.body?.editPassword);
   res.json({
+    manifestUrl: `${baseUrl(req)}/${req.params.id}/manifest.json`,
     config: {
       ...cfg,
       providerKey: maskKey(cfg.providerKey),
