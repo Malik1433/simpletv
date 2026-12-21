@@ -25,7 +25,15 @@ export function sortStreams(streams, cfg, { season, episode } = {}) {
   };
   const seedBucket = (t) => Math.floor(Math.log2((t.seeders || 0) + 1));
   const qRank = (t) => (t.quality ? QUALITIES.indexOf(t.quality) : QUALITIES.length);
+  const rank = (values, order) => {
+    const index = order.findIndex(v => values?.includes(v));
+    return index < 0 ? order.length : index;
+  };
+  const hdr = ['DV', 'HDR10+', 'HDR'];
+  const audio = ['Atmos', 'DTS:X', 'TrueHD', 'DTS-HD MA', 'FLAC', 'DTS-HD', 'DD+', 'DTS', 'DD'];
   const cmp = {
+    hdr: (a, b) => rank(a.tags, hdr) - rank(b.tags, hdr),
+    audio: (a, b) => rank(a.audio, audio) - rank(b.audio, audio),
     resolution: (a, b) => resOrder.indexOf(a.resolution) - resOrder.indexOf(b.resolution),
     language: (a, b) => langRank(a) - langRank(b) || kindRank(a) - kindRank(b),
     cached: (a, b) => rankCached(a) - rankCached(b),

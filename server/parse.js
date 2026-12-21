@@ -57,8 +57,8 @@ const LANG_RULES = {
   korean: /\b(kor(ean)?)\b/i,
   chinese: /\b(chi(nese)?|chs|cht|mandarin|cantonese)\b/i,
   taiwanese: /\btaiwanese\b/i,
-  french: /\b(fre(nch)?|fra|vff|vostfr|truefrench)\b/i,
-  german: /\b(ger(man)?|deu)\b/i,
+  french: /\b(fre(nch)?|fra|vff|truefrench)\b/i,
+  german: /\b(ger(man)?|deu|deutsch)\b/i,
   dutch: /\b(dut(ch)?|nl)\b/i,
   hindi: /(?:^|[^\p{L}])(hin(di)?|हिंदी|हिन्दी)(?![\p{L}])/iu,
   urdu: /(?:^|[^\p{L}])(urdu|urd|اردو)(?![\p{L}])/iu,
@@ -142,9 +142,9 @@ export function cleanDisplayTitle(name) {
 export function parseTags(name) {
   const n = clean(name);
   const tags = [];
-  if (/\b(hdr10\+|hdr10plus)(?![a-z0-9])/i.test(n)) tags.push('HDR10+');
+  if (/\b(hdr10\+|hdr10[ -]?plus)(?![a-z0-9])/i.test(n)) tags.push('HDR10+');
   else if (/\bhdr(10)?\b/i.test(n)) tags.push('HDR');
-  if (/\b(dv|dovi|dolby[ .]?vision)\b/i.test(n)) tags.push('DV');
+  if (/\b(dv|dovi|dolby[ .-]?vision)\b/i.test(n)) tags.push('DV');
   if (/\b(x265|h ?265|hevc)\b/i.test(n)) tags.push('HEVC');
   else if (/\b(x264|h ?264|avc)\b/i.test(n)) tags.push('AVC');
   if (/\batmos\b/i.test(n)) tags.push('Atmos');

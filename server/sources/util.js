@@ -33,6 +33,7 @@ export async function settle(label, run, sourceId = label) {
     inc(`source.${sourceId}.ok`);
     return out;
   } catch (err) {
+    if (err?.code === 'SEARCH_COOLDOWN') return [];
     inc(`source.${sourceId}.fail`);
     log.warn(`[scraper:${label}] ${err.message}`);
     return [];

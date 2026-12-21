@@ -11,27 +11,34 @@ const clean = (s) => String(s || '').replace(/[._]/g, ' ');
 const HINDI = String.raw`(?:hindi|hin|हिंदी|हिन्दी)`;
 const GERMAN = String.raw`(?:ger(?:man)?|deu|deutsch)`;
 const URDU = String.raw`(?:urdu|urd|اردو)`;
-const SUB_AFTER = String.raw`(?:[ -]?(?:soft|hard|hc)?[ -]?(?:sub(?:s|titles?|bed)?|esubs?|srt))`;
+const WORDS = {
+  german: GERMAN, english: 'eng(?:lish)?', hindi: HINDI, urdu: URDU,
+  arabic: 'ara(?:bic)?', spanish: 'spa(?:nish)?|esp(?:anol)?', french: 'fre(?:nch)?|fra',
+  japanese: 'jap(?:anese)?|jpn', korean: 'kor(?:ean)?', tamil: 'tam(?:il)?',
+  telugu: 'tel(?:ugu)?', italian: 'ita(?:lian)?', portuguese: 'por(?:tuguese)?',
+  turkish: 'tur(?:kish)?', russian: 'rus(?:sian)?', chinese: 'chi(?:nese)?|chs|cht',
+  punjabi: 'punjabi', malayalam: 'malayalam', bengali: 'bengali|bangla', kannada: 'kannada',
+};
+const SUB = String.raw`(?:sub(?:s|titles?|bed)?|srt|untertitel)`;
+const word = Object.values(WORDS).join('|');
+const phrases = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:(?:${word})[ -]?(?:soft|hard|hc)?[ -]?${SUB}(?!\s*:)|${SUB}[ :_-]+(?:${word})|e-?subs?|vostfr|ger-?sub(?:s)?)(?![\p{L}\p{N}])`, 'giu');
+const rules = Object.entries(WORDS).map(([lang, w]) => [lang, new RegExp(String.raw`(?<!\p{L})(?:${w})(?!\p{L})`, 'iu')]);
 
-/** Languages that appear only as subtitles ("Hindi Subs", "Sub Hindi", "ESub"). */
 export function parseSubtitleLanguages(name) {
-  const n = clean(name);
   const out = new Set();
-  if (/\be-?subs?\b/i.test(n)) out.add('english');
-  const words = { german: GERMAN, english: 'eng(?:lish)?', hindi: HINDI, urdu: URDU, arabic: 'ara(?:bic)?', spanish: 'spa(?:nish)?', french: 'fre(?:nch)?' };
-  for (const [lang, w] of Object.entries(words)) {
-    if (new RegExp(String.raw`(?:^|[^\p{L}])${w}${SUB_AFTER}(?![\p{L}])`, 'iu').test(n)) out.add(lang);
-    if (new RegExp(String.raw`\bsub(?:s|titles?)?[ -:]+${w}(?![\p{L}])`, 'iu').test(n)) out.add(lang);
+  for (const phrase of clean(name).match(phrases) || []) {
+    if (/^e-?subs?$/i.test(phrase)) out.add('english');
+    else if (/^vostfr$/i.test(phrase)) out.add('french');
+    else {
+      const language = phrase.replace(/(?:soft|hard|hc)?(?:sub(?:s|titles?|bed)?|srt|untertitel)$/i, '');
+      for (const [lang, re] of rules) if (re.test(language)) out.add(lang);
+    }
   }
   return [...out];
 }
 
-/** Remove "<lang> subs" phrases so they don't count as audio languages. */
 export function stripSubtitlePhrases(name) {
-  return clean(name)
-    .replace(new RegExp(String.raw`(?:^|[^\p{L}])(?:eng(?:lish)?|${HINDI}|${URDU}|${GERMAN}|ara(?:bic)?|spa(?:nish)?|fre(?:nch)?)${SUB_AFTER}(?![\p{L}])`, 'giu'), ' ')
-    .replace(new RegExp(String.raw`\bsub(?:s|titles?)?[ -:]+(?:eng(?:lish)?|${HINDI}|${URDU}|${GERMAN})(?![\p{L}])`, 'giu'), ' ')
-    .replace(/\be-?subs?\b/gi, ' ');
+  return clean(name).replace(phrases, ' ');
 }
 
 const hasHindi = (n) => new RegExp(String.raw`(?:^|[^\p{L}])${HINDI}(?![\p{L}])`, 'iu').test(n) || /[[(+ ]hi(?:\+|[\])])/i.test(n);

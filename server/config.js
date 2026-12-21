@@ -25,7 +25,7 @@ export const DEFAULT_EXCLUDED = ['TeleCine', 'SCR', 'TeleSync', 'CAM'];
 export const ENCODES = ['AV1', 'HEVC', 'AVC', 'VC-1', 'XviD', 'DivX'];
 export const VIDEO_TAGS = ['DV', 'HDR10+', 'HDR'];
 // Stackable sort: the user orders these; an empty list keeps the classic order.
-export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'episode', 'seeders', 'size'];
+export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'hdr', 'audio', 'episode', 'seeders', 'size'];
 export const MAX_ADDONS = 5;
 export const MAX_EXTRA_PROVIDERS = 2;
 

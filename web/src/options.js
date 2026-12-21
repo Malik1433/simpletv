@@ -83,9 +83,10 @@ export async function api(method, path, body) {
 // Advanced filters (keep in sync with server/config.js).
 export const ENCODES = ['AV1', 'HEVC', 'AVC', 'VC-1', 'XviD', 'DivX'];
 export const VIDEO_TAGS = ['DV', 'HDR10+', 'HDR'];
-export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'episode', 'seeders', 'size'];
+export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'hdr', 'audio', 'episode', 'seeders', 'size'];
 export const SORT_LABELS = {
   resolution: 'Resolution', language: 'Preferred language', cached: 'Cached (instant) first', quality: 'Source quality (REMUX > BluRay > WEB…)',
+  hdr: 'Dolby Vision, HDR10+, HDR first', audio: 'Atmos, DTS:X and lossless audio first',
   episode: 'Exact episode before season pack', seeders: 'Most seeders', size: 'Biggest file',
 };
 export const TEMPLATE_FIELDS = [
