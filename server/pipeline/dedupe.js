@@ -5,6 +5,9 @@ import { norm } from '../sources/util.js';
 const SIZE_BUCKET = 25 * 1024 ** 2; // 25 MB
 
 export function fingerprint(t) {
+  // A direct addon's audio claims and playback identity can differ from a
+  // similarly named debrid file. Only collapse repeated identical direct URLs.
+  if (t.directUrl) return 'direct:' + t.directUrl;
   const name = norm(String(t.displayTitle || t.title).replace(/\.(mkv|mp4|avi|ts|m2ts|webm)$/i, ''));
   return t.size ? `${name}|${Math.round(t.size / SIZE_BUCKET)}` : `${name}|${t.infoHash}`;
 }
