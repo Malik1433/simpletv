@@ -280,7 +280,7 @@ const torbox = (key) => {
       if (!t) {
         const fd = new FormData();
         fd.append('magnet', magnet(hash));
-        fd.append('add_only_if_cached', 'false');
+        fd.append('add_only_if_cached', String(Boolean(ep.disableUncached)));
         const created = await tbFetch(tag, `${base}/torrents/createtorrent`, { method: 'POST', headers, body: fd, timeout: 6000 }, { add: true });
         const id = created?.data?.torrent_id;
         if (!id) throw new Error(created?.detail || 'TorBox create failed');

@@ -92,8 +92,9 @@ test('resolve: rejects bad hashes, redirects to the debrid link, 503 while not r
   assert.equal(metrics.counters['resolve.cache_hit'], 1);
   assert.equal(metrics.latencyMs.resolve.count, 2);
 
-  const pending = await get(`/resolve/${cfg()}/${hash('c')}/1/2`);
+  const pending = await get(`/resolve/${cfg({ disableUncached: true })}/${hash('c')}/1/2`);
   assert.equal(pending.status, 503);
+  assert.equal(mock.calls.find(c => /createtorrent/.test(c.url)).init.body.get('add_only_if_cached'), 'true');
   assert.match(await pending.text(), /not cached yet/);
 });
 

@@ -95,3 +95,24 @@ test('bit depth and channel counts after the episode do not extend its range', (
   assert.ok(matchesEpisode('From.S01E01-03', 1, 3));
   assert.ok(matchesEpisode('From.S01E01E03', 1, 3));
 });
+
+test('original movie aliases, punctuation and genre-year labels still reject incorrect remakes',async t=>{
+  const { getMeta } = await import('./sources/meta.js');
+  const mock=mockFetch([
+    [/tt0018770/,()=>({meta:{name:'The Fall of the House of Usher',year:'1928',imdb_id:'tt0018770'}})],
+    [/tt0018737/,()=>({meta:{name:"Pandora’s Box",year:'1929',imdb_id:'tt0018737'}})],
+  ]);
+  t.after(()=>mock.restore());
+  const usher=await getMeta('movie','tt0018770');
+  assert.ok(matchesTitle('La.Chute.de.la.Maison.Usher.1928.1080p.mkv',usher,'movie'));
+  assert.ok(buildContext('movie','tt0018770',usher).movieQueries.includes('La Chute de la maison Usher 1928'));
+  assert.ok(!matchesTitle('The Fall of the House of Usher 1960.mkv',usher,'movie'));
+  const box=await getMeta('movie','tt0018737');
+  assert.ok(matchesTitle('Pandoras.Box.1929.1080p.mkv',box,'movie'));
+  assert.ok(matchesTitle('Die.Buchse.der.Pandora.1929.mkv',box,'movie'));
+  const racket={name:'The Racket',year:'1928'};
+  assert.ok(fileMatchesContent({name:'The Racket (Crime Drama 1928) Cast.mp4'},racket,'movie'));
+  for(const name of ['The Racket (Crime Drama 1951).mp4','The Racket Returns (1928).mp4','The Racket (Crime Drama 1928) S01E01.mp4']){
+    assert.ok(!matchesTitle(name,racket,'movie'));
+  }
+});
