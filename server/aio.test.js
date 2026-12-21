@@ -58,3 +58,12 @@ test('AIO audio claims are separated from subtitles and extensionless video rele
   assert.deepEqual(rows[0].languages.sort(),['english','german','hindi']);
   assert.deepEqual(rows[1].languages,['english']);
 });
+
+test('direct multilingual results survive a same-name same-size local cached file', async () => {
+  const {dedupe}=await import('./pipeline/dedupe.js');
+  const title='The Devils Hour S01E03.mkv';
+  const base={title,displayTitle:title,size:1000000000};
+  const local={...base,infoHash:'a'.repeat(40),cached:true,languages:[]};
+  const direct={...base,directUrl:url,cached:null,languages:['german','hindi']};
+  assert.deepEqual(dedupe([local,direct,{...direct}]),[local,direct]);
+});
