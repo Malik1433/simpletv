@@ -34,11 +34,16 @@ export function formatStream(t, ctx) {
     t.hindi && KIND_LABEL[t.hindi.kind] && t.hindi.kind !== 'subs' ? `Hindi ${KIND_LABEL[t.hindi.kind]}` : '',
     t.urdu && KIND_LABEL[t.urdu.kind] && t.urdu.kind !== 'subs' ? `Urdu ${KIND_LABEL[t.urdu.kind]}` : '',
   ].filter(Boolean);
+  const tags = t.tracks;
+  const trackLine = tags ? [
+    'Audio tags: ' + [...tags.audio, ...(tags.unknown ? [tags.unknown + ' unknown'] : [])].join(', '),
+    tags.subtitles.length ? 'Subtitles: ' + tags.subtitles.join(', ') : '',
+  ].filter(Boolean).join(' · ') : ctx.verifyTracks && langParts.length ? 'Release label · ' + langParts.join('|') : '';
   const epPath = ctx.season ? `/${ctx.season}/${ctx.episode}` : '';
   const values = ctx.nameTemplate || ctx.titleTemplate ? templateValues(t, ctx) : null;
   return {
     name: ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nSimpleTV${nameSuffix(t)}`,
-    title: ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '']
+    title: ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, trackLine || (langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '')]
       .filter(Boolean)
       .join('\n'),
     url: `${ctx.baseUrl}/resolve/${ctx.encodedConfig}/${t.infoHash}${epPath}${ctx.contentId ? `?id=${encodeURIComponent(ctx.contentId)}` : ''}`,

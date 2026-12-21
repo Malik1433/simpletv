@@ -42,3 +42,11 @@ The SQLite title_index stores public matching fields for six hours for movies an
 When global TorBox DNS fails, a warm public snapshot with confirmed matching files can return before the account library finishes. These partial responses use private, no-store. Empty snapshots, unresolved files, custom sorting and missing language-first preferences wait for the full check. A NO_VIDEO response suppresses the failed hash for that account and content ID for ten minutes in memory. Transient errors do not trigger suppression.
 
 For standard TorBox searches on a cold public index, 1450 ms is the public discovery budget (at least 650 ms after metadata arrives). Late sources still populate the index. Partial responses carry X-SimpleTV-Partial and are not client-cacheable. A pending empty response includes Retry-After (2 seconds). Clients may need a manual retry. Check stream.partial_empty and stream.partial_links separately from completed results. The budget excludes final file validation and does not cancel private sources.
+
+### Optional audio tags in 1.2.0
+
+In Advanced settings, choose TorBox, enable Disable Uncached Content and turn on Check audio and subtitle tags on playback. This setting defaults to off. A GET resolve for an identified cached video can trigger one separate, best-effort 256 KiB range read of its TorBox CDN link. HEAD, browse requests, and uncached mode do not initiate reads. Only HTTPS TorBox CDN hosts are allowed. Redirects and full responses are refused. There are at most three concurrent reads, with a 3.5 second timeout. An IP-bound URL may refuse the server. Playback does not wait.
+
+On later searches, a complete Matroska track table or MP4 movie box in that prefix supplies language tags for the selected file. Container tags can be absent or mislabeled. This is not speech recognition. Release names remain estimates when no table can be read. The default display separates tags and subtitles. Custom templates retain their own layout. Account-scoped results expire after six hours in memory. No CDN links or video data are saved by this feature. Inspect tracks.read and tracks.unavailable in /metrics.
+
+TorBox cached-only lists hide unknown cache state on provider outages. Large stream lists use gzip when negotiated. See stream.gzip and stream.unconfirmed_hidden.

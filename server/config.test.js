@@ -8,6 +8,7 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     provider: '',
     providerKey: '',
     disableUncached: false,
+    verifyTracks: false,
     maxSize: 0,
     maxReturnPerQuality: 0,
     resolutions: [...RESOLUTIONS],
