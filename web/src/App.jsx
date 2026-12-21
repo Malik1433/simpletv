@@ -204,6 +204,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
     if (!p) return;
     const s = p.settings;
     setPreset(id);
+    setAdv(prev => ({ ...prev, sortOrder: s.sortOrder || [] }));
     setDisableUncached(s.disableUncached);
     setLangFirst(s.langFirst);
     setHideLineAudio(s.hideLineAudio);

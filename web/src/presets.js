@@ -27,8 +27,8 @@ export const PRESETS = [
   {
     id: 'best',
     label: '🎬 Best quality',
-    hint: '4K and remuxes first, any language.',
-    settings: { preferredLang: [], langFirst: false, hideLineAudio: true, resolutions: ['4k', '1080p', '720p'], excludedQualities: [...LOW_Q, 'HDTV', 'TVRip', 'SATRip', 'DVDRip', 'DVD'], maxReturnPerQuality: 5, maxSize: 0, disableUncached: false },
+    hint: '4K and remuxes first, then HDR and immersive audio.',
+    settings: { sortOrder: ['resolution', 'quality', 'cached', 'episode', 'hdr', 'audio'], preferredLang: [], langFirst: false, hideLineAudio: true, resolutions: ['4k', '1080p', '720p'], excludedQualities: [...LOW_Q, 'HDTV', 'TVRip', 'SATRip', 'DVDRip', 'DVD'], maxReturnPerQuality: 5, maxSize: 0, disableUncached: false },
   },
   {
     id: 'saver',

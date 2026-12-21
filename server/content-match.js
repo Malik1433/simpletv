@@ -4,7 +4,7 @@ import { cleanDisplayTitle, parseYears } from './parse.js';
 const normalize = (s) => String(s || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-const releaseMarker = /^(?:19\d{2}|20\d{2}|s\d{1,2}(?:e\d{1,3})?|season|\d{1,2}x\d{1,3}|e\d{1,3}|ep|episode|(?:4320|2160|1440|1080|720|480|360)[pi]|[48]k|uhd|hd|sd|web|webrip|webdl|blu|bluray|bdrip|brrip|dvdrip|hdtv|remux|x26[45]|h26[45]|hevc|av1|hdr|proper|repack|extended|unrated|directors|multi|dual|english|german|hindi|urdu|tamil|telugu|complete|all|mkv|mp4|avi|ts|mov)$/i;
+const releaseMarker = /^(?:19\d{2}|20\d{2}|s\d{1,2}(?:e\d{1,3})?|season|\d{1,2}x\d{1,3}|e\d{1,3}|ep|episode|(?:4320|2160|1440|1080|720|480|360)[pi]|[48]k|uhd|hd|sd|web|webrip|webdl|blu|bluray|bdrip|brrip|dvdrip|hdtv|remux|x26[45]|h26[45]|hevc|av1|hdr|proper|repack|extended|unrated|directors|multi|dual|eng|english|ger|german|deu|deutsch|hin|hindi|urd|urdu|tamil|telugu|complete|all|mkv|mp4|avi|ts|mov)$/i;
 
 function titles(meta) {
   const part = String(meta?.name || '').match(/^([^:–—-]+)[:–—-]\s*(.*?)\s*[-–—]?\s*part\s*(\d+)$/i);

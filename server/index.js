@@ -69,6 +69,12 @@ app.get('/health', (_req, res) => {
     sources[m[1]] ??= { ok: 0, fail: 0 };
     sources[m[1]][m[2]] = n;
   }
+  for (const [name, count] of Object.entries(snap.counters)) {
+    if (sources['torbox-search'] && name.startsWith('torbox_search.error.')) {
+      const errors = sources['torbox-search'].errors ??= {};
+      errors[name.split('.').at(-1)] = count;
+    }
+  }
   for (const s of Object.values(sources)) {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
     s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
