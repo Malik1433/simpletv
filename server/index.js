@@ -1,3 +1,4 @@
+import { noteInvalidFile } from './unplayable.js';
 import { torboxSearchMode } from './sources/torbox-search.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
 import { getMeta } from './sources/meta.js';
@@ -241,7 +242,7 @@ async function resolveHandler(req, res) {
   try {
     let matchContent;
     if (contentId) {
-      const meta = await getMeta(type, contentId.split(':')[0]);
+      const meta = await getMeta(type, contentId.split(':')[0], getDbSafe());
       if (!meta?.name) return res.status(503).set('cache-control','private, no-store').send('Content metadata temporarily unavailable');
       if (!episodeAvailable(meta, contentId)) {
         inc('match.unavailable_episode');
@@ -267,6 +268,11 @@ async function resolveHandler(req, res) {
     inc('resolve.ok');
     sendRedirect(url);
   } catch (err) {
+    if (err.code === 'NO_VIDEO' && contentId) {
+      noteInvalidFile(accountTag(cfg.provider, cfg.providerKey), contentId, h);
+      inc('resolve.invalid_file');
+      return res.status(422).set('cache-control', 'private, no-store').send('No matching video file');
+    }
     if (err.code === 'NOT_READY') {
       inc('resolve.not_ready');
       return res.status(503).type('text').send(err.message);

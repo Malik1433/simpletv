@@ -47,7 +47,7 @@ try {
   for (const [stage, ms] of Object.entries(stages)) {
     ms.sort((a,b) => a - b);
     const p95 = ms[Math.ceil(0.95 * ms.length) - 1];
-    const budget = stage === 'cold' ? 5000 : 2000;
+    const budget = stage === 'cold' ? 2000 : 500;
     console.log({ stage, count: ms.length, medianMs: (ms[9] + ms[10]) / 2, p95, budget, max: ms.at(-1), linksPerRequest: 6 });
     assert.ok(p95 <= budget, stage + ' p95 exceeded budget');
   }

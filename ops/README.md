@@ -32,3 +32,11 @@ Before activation, check Nginx proxies to the application rather than serving fi
 During activation only simpletv is stopped. Data and .env are copied while offline. Directory exchange preserves the original checkout under /opt/.simpletv-releases. The PM2 entry point becomes a signal-forwarding launcher, with application files under release and a separate Node runtime under the live directory. PM2 memory reporting can show the launcher alone. New service health failures trigger an exchange back to the original snapshot. Writes received during the check remain in the failed snapshot. Preserve both before manual recovery. A host crash can require manual recovery.
 
 Inspect journalctl -u simpletv-pm2-release.service and disable future polling with systemctl disable --now simpletv-pm2-release.timer. Wait for any active service before manual changes. Review held failed revisions before clearing markers. Monitor storage and remove only verified obsolete snapshots. This updater never calls pm2 save, restarts unrelated apps or changes Nginx.
+
+### Search checks in 1.1.0
+
+Run `node ops/benchmark-search.mjs` after installing the server dependencies on Node 22 or later. This exercises 20 synthetic cold and 20 warm requests in groups of five. Each must return all six expected filenames. The p95 limits are 2000 ms cold and 500 ms warm. No keys or live provider requests are used. Compare live `/metrics` latencyMs entries for stream.cold, stream.stale and stream.warm separately. These exclude client DNS and TLS time.
+
+The SQLite title_index stores public matching fields for six hours for movies and five minutes for series. During metadata outages a movie can reuse metadata up to 24 hours old. Series require fresh metadata. Existing public source refreshes populate this index. The index is trimmed to 5000 entries every 64 writes. Private library results stay out of SQLite.
+
+When global TorBox DNS fails, a warm public snapshot with confirmed matching files can return before the account library finishes. These partial responses use private, no-store. Empty snapshots, unresolved files, custom sorting and missing language-first preferences wait for the full check. A NO_VIDEO response suppresses the failed hash for that account and content ID for ten minutes in memory. Transient errors do not trigger suppression.

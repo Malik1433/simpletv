@@ -10,7 +10,7 @@ export async function refreshOnce(db, { staleMs = 6 * 3600_000, limit = 10, sour
   for (const { stremId } of ids) {
     const type = stremId.includes(':') ? 'series' : 'movie';
     try {
-      await findTorrents(type, stremId, { sources, db, force: true });
+      await findTorrents(type, stremId, { sources: sources.filter(s => !s.perUser), db, force: true, requireMetadata: true });
       done++;
     } catch (err) {
       log.warn('[refresh] failed', stremId, err.message);
@@ -27,6 +27,8 @@ export function startRefresher(db, { everyMs = 30 * 60_000, ...opts } = {}) {
     try {
       const n = await refreshOnce(db, opts);
       if (n) log.info(`[refresh] refreshed ${n} popular ids`);
+    } catch {
+      log.warn('[refresh] index temporarily unavailable');
     } finally {
       running = false;
     }
