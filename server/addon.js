@@ -25,10 +25,38 @@ export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, ep
   return limitPerResolution(sorted, cfg.maxReturnPerQuality);
 }
 
-export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = true }) {
-  const discoveryStart = Date.now();
-  const { torrents, meta } = await findTorrents(type, id, { user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] }, db: useDb ? getDbSafe() : null, requireMetadata: true });
-  observe('discovery', Date.now() - discoveryStart);
+export async function getStreams(request) {
+  const { type, id, cfg, useDb = true, onPartial } = request;
+  const start = Date.now();
+  // Only TorBox has the file-aware cache needed to validate a partial list
+  // without re-querying the same items when more releases arrive.
+  const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
+    !cfg.addons?.length && !cfg.sortOrder?.length;
+  let batch = await findTorrents(type, id, {
+    user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] },
+    db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
+  });
+  const finish = streams => {
+    observe('stream.' + (batch.mode || 'unavailable'), Date.now() - start);
+    return streams;
+  };
+  if (batch.complete) {
+    const previewAt = Date.now();
+    const early = await prepareStreams(batch, request, true);
+    if (early) {
+      inc('stream.early');
+      observe('discovery', previewAt - start);
+      onPartial?.();
+      return finish(early);
+    }
+    inc('stream.waited_for_more');
+    batch = await batch.complete;
+  }
+  observe('discovery', Date.now() - start);
+  return finish(await prepareStreams(batch, request, false));
+}
+
+async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, configToken }, preview) {
   if (!torrents.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first
@@ -62,6 +90,16 @@ export async function getStreams({ type, id, cfg, baseUrl, configToken, useDb = 
 
   const [, season, episode] = id.split(':');
   const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
+  if (preview) {
+    const cached = list.filter(t => t.cached === true && filesMap.get(t.infoHash)?.length);
+    const preferred = cfg.preferredLang?.[0];
+    // Leave room for better late matches. Treat 4K as sufficient when 8K
+    // leads the default resolution list. Do not trade a preferred dub for speed.
+    const top = cfg.resolutions[0];
+    const good = cached.some(t => (t.resolution === top || (top === '8k' && t.resolution === '4k')) &&
+      (!preferred || t.languages.includes(preferred)));
+    if (cached.length < 3 || !good) return null;
+  }
   const ctx = { baseUrl, contentId: id, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
   return list.map((t) => {
     const idx = pick.get(t.infoHash) || 0;

@@ -181,11 +181,13 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
   const started = Date.now();
   inc('stream.requests');
   try {
-    const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token });
+    let partial = false;
+    const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token,
+      onPartial: () => { partial = true; } });
     inc('stream.results', streams.length);
     inc('stream.cached_results', streams.filter(s => s.behaviorHints?.cached === true).length);
     if (!streams.length) inc('stream.empty');
-    res.set('cache-control', streams.length ? 'private, max-age=300' : 'private, no-store');
+    res.set('cache-control', streams.length && !partial ? 'private, max-age=300' : 'private, no-store');
     res.json({ streams });
   } catch (err) {
     inc('stream.errors');
