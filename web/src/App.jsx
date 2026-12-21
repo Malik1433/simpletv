@@ -141,13 +141,13 @@ function Unlock({ id, onUnlock }) {
       >
         <div className="field">
           <label className="label" htmlFor="unlock_pw">Edit password</label>
-          <SecretInput id="unlock_pw" autoComplete="current-password" ariaInvalid={Boolean(error)} value={password} onChange={(e) => setPassword(e.target.value)} />
+          <SecretInput id="unlock_pw" autoComplete="current-password" ariaInvalid={Boolean(error)} ariaDescribedBy={error ? 'unlock_err' : undefined} value={password} onChange={(e) => setPassword(e.target.value)} />
         </div>
-        {error && <p className="err" role="alert">{error}</p>}
+        {error && <p id="unlock_err" className="err" role="alert">{error}</p>}
         <button id="unlock-btn" type="submit" className="btn" disabled={!password || busy}>{busy ? 'Opening…' : 'Open settings'}</button>
       </form>
       <p className="hint" style={{ marginTop: '1rem' }}>
-        No password? <a href="#configure">Make a new install</a> instead.
+        No password? <a href="/configure">Make a new install</a> instead.
       </p>
     </div>
   );
@@ -205,6 +205,7 @@ function AccessGate({ me, onUnlockWithKey }) {
                 <SecretInput
                   id="gate_dc_key"
                   ariaInvalid={Boolean(error)}
+                  ariaDescribedBy={error ? 'gate_err' : undefined}
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
                   placeholder="dc_live_..."
@@ -215,7 +216,7 @@ function AccessGate({ me, onUnlockWithKey }) {
               </button>
             </div>
             <span className="hint">Your DebridCore API key comes from your <a href="#account">Account</a> page once subscribed. Questions? Read the <a href="#faq">FAQ</a>.</span>
-            {error && <p className="err" role="alert">{error}</p>}
+            {error && <p id="gate_err" className="err" role="alert">{error}</p>}
           </form>
         </div>
       </div>
@@ -254,7 +255,7 @@ function ConfigurePage({ toast }) {
 
   if (storedId && !unlocked) return <Unlock id={storedId} onUnlock={setUnlocked} />;
   if (!storedId && (info === null || me === null)) {
-    return <div className="card card-narrow"><p className="hint">Loading configurator…</p></div>;
+    return <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading configurator…</p></div>;
   }
   const hasActiveAccount = Boolean(me?.subscription?.active);
   if (!storedId && info?.subscriptionRequired && !hasActiveAccount && !keyUnlocked && !info?.accessCodeRequired) {
@@ -290,6 +291,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const [busy, setBusy] = useState(false);
   const [apiError, setApiError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
   const [langSearch, setLangSearch] = useState('');
   const [customized, setCustomized] = useState(() => Boolean(storedId && !initial.preset));
   const [activeTemplate, setActiveTemplate] = useState('titleTemplate');
@@ -677,9 +679,36 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     }
   };
 
+  const providerErr = submitted && !provider ? 'Select a debrid provider.' : '';
+  const providerKeyErr = submitted && !config.providerKey ? 'Paste your debrid provider API key.' : '';
+  const dcKeyErr = submitted && needsSubOrKey && !debridcoreKey.trim() ? 'Sign in or enter your DebridCore API key.' : '';
+  const accessCodeErr = submitted && !editing && info.accessCodeRequired && !accessCode.trim() ? 'Enter your access code.' : '';
+
   const submitForm = (e) => {
     e.preventDefault();
-    if (!ready || busy) return;
+    if (busy) return;
+    if (!ready) {
+      setSubmitted(true);
+      const targetId = !provider
+        ? 'provider'
+        : !config.providerKey
+          ? 'prov_api'
+          : editPwErr
+            ? 'edit_pw'
+            : (needsSubOrKey && !debridcoreKey.trim())
+              ? 'dc_key'
+              : (!editing && info.accessCodeRequired && !accessCode.trim())
+                ? 'access_code'
+                : reqRegexErr
+                  ? 'requireRegex'
+                  : excRegexErr
+                    ? 'excludeRegex'
+                    : addonsErr
+                      ? 'addons'
+                      : null;
+      if (targetId) document.getElementById(targetId)?.focus();
+      return;
+    }
     if (editing) saveChanges();
     else if (installUrl) window.location.href = installUrl;
     else createInstall();
@@ -688,20 +717,29 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   return (
     <div className="workspace">
       <div className="card">
-        <h1 className="card-title">{editing ? 'Edit your DebridCore install' : 'DebridCore Addon Configuration'}</h1>
-        <p className="card-sub">
-          {editing
-            ? 'Change your settings and save. Your existing Stremio install updates automatically.'
-            : 'Pick your debrid service, choose a quick preset, then install in Stremio.'}
-        </p>
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem', alignItems: 'flex-start' }}>
+          <div>
+            <h1 className="card-title">{editing ? 'Edit your DebridCore install' : 'DebridCore Addon Configuration'}</h1>
+            <p className="card-sub">
+              {editing
+                ? 'Change your settings and save. Your existing Stremio install updates automatically.'
+                : 'Pick your debrid service, choose a quick preset, then install in Stremio.'}
+            </p>
+          </div>
+          {editing && (
+            <a href="/configure" className="btn btn-ghost" style={{ width: 'auto' }}>New install</a>
+          )}
+        </div>
 
-        <form id="config-form" className="form" onSubmit={submitForm}>
+        <form id="config-form" className="form" noValidate onSubmit={submitForm}>
           <div className="field">
             <label className="label" htmlFor="provider">Provider</label>
             <select
               id="provider"
               name="provider"
               className={`select ${provider ? '' : 'placeholder'}`}
+              aria-invalid={Boolean(providerErr)}
+              aria-describedby={providerErr ? 'provider_err' : undefined}
               value={provider}
               onChange={(e) => setProvider(e.target.value)}
             >
@@ -710,16 +748,20 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 <option key={p.value} value={p.value}>{p.label}</option>
               ))}
             </select>
+            {providerErr && <p id="provider_err" className="err" role="alert">{providerErr}</p>}
           </div>
 
           <div className="field">
             <label className="label" htmlFor="prov_api">Provider API Key</label>
             <SecretInput
               id="prov_api"
+              ariaInvalid={Boolean(providerKeyErr)}
+              ariaDescribedBy={providerKeyErr ? 'prov_api_err' : undefined}
               placeholder={providerInfo ? `Paste your ${providerInfo.label} API key` : 'Paste your debrid API key'}
               value={providerKey}
               onChange={(e) => setProviderKey(e.target.value)}
             />
+            {providerKeyErr && <p id="prov_api_err" className="err" role="alert">{providerKeyErr}</p>}
             {providerInfo && (
               <span className="hint">
                 Get it from <a href={providerInfo.keyUrl} target="_blank" rel="noreferrer">{providerInfo.keyUrl.replace(/^https:\/\/(www\.)?/, '')}</a>
@@ -739,10 +781,13 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 <label className="label" htmlFor="dc_key">DebridCore API Key</label>
                 <SecretInput
                   id="dc_key"
+                  ariaInvalid={Boolean(dcKeyErr)}
+                  ariaDescribedBy={dcKeyErr ? 'dc_key_err' : undefined}
                   value={debridcoreKey}
                   onChange={(e) => setDebridcoreKey(e.target.value)}
                   placeholder="dc_live_..."
                 />
+                {dcKeyErr && <p id="dc_key_err" className="err" role="alert">{dcKeyErr}</p>}
                 <span className="hint">
                   Need a key? <a href="#account">Sign in or subscribe</a> (or <a href="#pricing">view plans</a>).
                 </span>
@@ -753,7 +798,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
           {!editing && info.accessCodeRequired && (
             <div className="field">
               <label className="label" htmlFor="access_code">Access code</label>
-              <input id="access_code" className="input" autoComplete="off" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} placeholder="Ask the person who runs this addon" />
+              <input id="access_code" className="input" autoComplete="off" aria-invalid={Boolean(accessCodeErr)} aria-describedby={accessCodeErr ? 'access_code_err' : undefined} value={accessCode} onChange={(e) => setAccessCode(e.target.value)} placeholder="Ask the person who runs this addon" />
+              {accessCodeErr && <p id="access_code_err" className="err" role="alert">{accessCodeErr}</p>}
             </div>
           )}
 
@@ -1017,7 +1063,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         const i = adv.sortOrder.indexOf(k);
                         return (
                           <li key={k} className="res-item">
-                            <Check id={`sort_${k}`} checked={i >= 0} onChange={toggleIn('sortOrder', k)}>{i >= 0 ? `#${i + 1} ` : ''}{SORT_LABELS[k]}</Check>
+                            <Check id={`sort_${k}`} checked={i >= 0} onChange={toggleIn('sortOrder', k)}>{SORT_LABELS[k]}</Check>
+                            <span className="rank">{i >= 0 ? `#${i + 1}` : ''}</span>
                             {i >= 0 && (
                               <>
                                 <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${k} up`} onClick={() => moveSort(i, -1)}>{Icon.arrowUp}</button>
@@ -1134,11 +1181,11 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
         {apiError && <p className="err" role="alert">{apiError}</p>}
 
         {editing ? (
-          <button id="save-btn" type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+          <button id="save-btn" type="submit" form="config-form" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
         ) : installUrl ? (
           <button id="install-btn" type="submit" form="config-form" className="btn">Install in Stremio</button>
         ) : (
-          <button id="create-btn" type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Creating…' : 'Create install link'}</button>
+          <button id="create-btn" type="submit" form="config-form" className="btn" disabled={busy}>{busy ? 'Creating…' : 'Create install link'}</button>
         )}
 
         {editing && (
@@ -1179,14 +1226,14 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
         {apiError && <p className="err" role="alert">{apiError}</p>}
         {!ready && blocker && <p className="hint" style={{ margin: 0, fontSize: '0.75rem' }}>{blocker}</p>}
         {editing ? (
-          <button type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+          <button type="submit" form="config-form" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>
         ) : installUrl ? (
           <div className="row" style={{ gap: '0.5rem' }}>
             <button type="submit" form="config-form" className="btn" style={{ flex: 1 }}>Install in Stremio</button>
             <button type="button" className="btn btn-ghost" onClick={() => document.getElementById('ready-box')?.scrollIntoView({ behavior: 'smooth' })}>Copy URLs ↓</button>
           </div>
         ) : (
-          <button type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Creating…' : 'Create install link'}</button>
+          <button type="submit" form="config-form" className="btn" disabled={busy}>{busy ? 'Creating…' : 'Create install link'}</button>
         )}
       </div>
     </div>
@@ -1197,6 +1244,21 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
 
 function Guide() {
   const origin = window.location.origin;
+  const [editUrl, setEditUrl] = useState('');
+  const [editErr, setEditErr] = useState('');
+
+  const openEditor = (e) => {
+    e.preventDefault();
+    setEditErr('');
+    const raw = editUrl.trim();
+    const match = raw.match(/\b(c_[A-Za-z0-9_-]+)\b/);
+    if (!match) {
+      setEditErr('Paste your DebridCore Install URL (containing /c_...) or install token.');
+      return;
+    }
+    window.location.assign(`/${match[1]}/configure`);
+  };
+
   return (
     <div className="card prose">
       <h1>Install guide</h1>
@@ -1206,8 +1268,26 @@ function Guide() {
         <li>Pick a <b>Quick setup</b> preset or fine-tune <b>Advanced settings</b>, then click <b>Create install link</b>.</li>
         <li>Click <b>Install in Stremio</b> — or click <b>Copy Install URL</b> and paste it in Stremio under <b>Addons → Add addon</b>.</li>
         <li>On Nuvio / Omni / Vidi paste the same URL. For Chillio use <b>Copy Chillio URL</b>.</li>
-        <li>To change settings later without reinstalling, set an <b>Edit password</b> and open <code>/{'<your-token>'}/configure</code> (the token from your Install URL).</li>
+        <li>To change settings later without reinstalling, set an <b>Edit password</b> and paste your Install URL below.</li>
       </ol>
+
+      <form className="field" onSubmit={openEditor} style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTopWidth: '1px' }}>
+        <label className="label" htmlFor="guide_edit_url">Edit an existing install</label>
+        <div className="row">
+          <input
+            id="guide_edit_url"
+            className="input"
+            aria-invalid={Boolean(editErr)}
+            aria-describedby={editErr ? 'guide_edit_err' : undefined}
+            placeholder="Paste your Install URL (e.g., https://.../c_.../manifest.json)"
+            value={editUrl}
+            onChange={(e) => { setEditUrl(e.target.value); setEditErr(''); }}
+          />
+          <button type="submit" className="btn btn-blue" style={{ width: 'auto' }}>Open editor</button>
+        </div>
+        {editErr && <p id="guide_edit_err" className="err" role="alert">{editErr}</p>}
+      </form>
+
       <details className="adv-group" style={{ marginTop: '1rem' }}>
         <summary>Self-hosting notes</summary>
         <div className="adv-group-body">
@@ -1234,6 +1314,18 @@ const FAQ_ITEMS = [
   {
     q: 'How do subscriptions & API keys work?',
     a: 'Your DebridCore subscription activates your dc_live_... API key. If your subscription expires, Stremio shows a renewal link in place of streams until you renew.',
+  },
+  {
+    q: 'How do Quick setup presets work?',
+    a: 'Presets apply curated language, resolution, quality, and size rules in one click. You can still fine-tune anything under Advanced settings or undo a preset if you had custom changes.',
+  },
+  {
+    q: 'How does backup debrid failover work?',
+    a: 'In Advanced settings → Backup debrid accounts, you can add up to two secondary providers. If a torrent is cached on a backup account when your primary misses, DebridCore uses the backup.',
+  },
+  {
+    q: 'What if I forget my edit password?',
+    a: 'Edit passwords are one-way hashed and cannot be recovered. Open Configure to create a fresh install link with your settings, then remove the old addon in Stremio.',
   },
   {
     q: 'Where are my settings and debrid key?',
@@ -1298,11 +1390,23 @@ function Pricing({ toast }) {
   const activePlan = me?.subscription?.active ? me.subscription.plan : '';
   const billingEnabled = billing?.billingEnabled === true;
 
-  const plans = [
+  const defaultPlans = [
     { id: 'monthly', name: 'Monthly', price: '$2.99', per: '/month', note: 'Billed monthly. Cancel anytime.' },
     { id: 'yearly', name: 'Yearly', price: '$9.99', per: '/year', featured: true, badge: 'Save 72%', note: '$0.83/month equivalent — best value.' },
     { id: 'lifetime', name: 'Lifetime', price: '$49.99', per: 'one-time', note: 'Single payment. Active forever.' },
   ];
+  const plans = defaultPlans.map((p) => {
+    const apiPlan = Array.isArray(billing?.plans)
+      ? billing.plans.find((bp) => bp.id === p.id)
+      : billing?.plans?.[p.id];
+    if (!apiPlan) return p;
+    return {
+      ...p,
+      name: apiPlan.name || p.name,
+      price: apiPlan.price || (apiPlan.amountCents ? `$${(apiPlan.amountCents / 100).toFixed(2)}` : p.price),
+      per: apiPlan.per || p.per,
+    };
+  });
 
   const subscribe = async (planId) => {
     setBusyPlan(planId);
@@ -1411,6 +1515,7 @@ function Account({ toast }) {
   const [inviteCode, setInviteCode] = useState('');
   const [pendingPlan, setPendingPlan] = useState(() => sessionStorage.getItem('dc_pending_plan') || '');
   const [error, setError] = useState('');
+  const [fieldErr, setFieldErr] = useState({ email: '', password: '' });
   const [keyError, setKeyError] = useState('');
   const [redeemError, setRedeemError] = useState('');
   const [notice, setNotice] = useState('');
@@ -1426,16 +1531,20 @@ function Account({ toast }) {
   const submitAuth = async (e) => {
     e.preventDefault();
     setError('');
+    setFieldErr({ email: '', password: '' });
     if (!email.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
-      setError('Enter a valid email address.');
+      setFieldErr({ email: 'Enter a valid email address.', password: '' });
+      document.getElementById('auth_email')?.focus();
       return;
     }
     if (!password) {
-      setError('Enter your password.');
+      setFieldErr({ email: '', password: 'Enter your password.' });
+      document.getElementById('auth_pw')?.focus();
       return;
     }
     if (mode === 'register' && password.length < 8) {
-      setError('Password must be at least 8 characters.');
+      setFieldErr({ email: '', password: 'Password must be at least 8 characters.' });
+      document.getElementById('auth_pw')?.focus();
       return;
     }
     setBusy(true);
@@ -1528,7 +1637,7 @@ function Account({ toast }) {
     window.location.hash = 'configure';
   };
 
-  if (loading) return <div className="card card-narrow"><p className="hint">Loading account…</p></div>;
+  if (loading) return <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading account…</p></div>;
 
   if (!me) {
     return (
@@ -1542,6 +1651,7 @@ function Account({ toast }) {
               e.preventDefault();
               setMode((m) => (m === 'login' ? 'register' : 'login'));
               setError('');
+              setFieldErr({ email: '', password: '' });
             }
           }}
         >
@@ -1550,7 +1660,7 @@ function Account({ toast }) {
             role="tab"
             aria-selected={mode === 'login'}
             className={`seg-btn${mode === 'login' ? ' active' : ''}`}
-            onClick={() => { setMode('login'); setError(''); }}
+            onClick={() => { setMode('login'); setError(''); setFieldErr({ email: '', password: '' }); }}
           >
             Sign in
           </button>
@@ -1559,7 +1669,7 @@ function Account({ toast }) {
             role="tab"
             aria-selected={mode === 'register'}
             className={`seg-btn${mode === 'register' ? ' active' : ''}`}
-            onClick={() => { setMode('register'); setError(''); }}
+            onClick={() => { setMode('register'); setError(''); setFieldErr({ email: '', password: '' }); }}
           >
             Create account
           </button>
@@ -1571,18 +1681,31 @@ function Account({ toast }) {
         <form className="form" noValidate onSubmit={submitAuth}>
           <div className="field">
             <label className="label" htmlFor="auth_email">Email</label>
-            <input id="auth_email" type="email" className="input" autoComplete="email" aria-invalid={Boolean(error)} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+            <input
+              id="auth_email"
+              type="email"
+              className="input"
+              autoComplete="email"
+              aria-invalid={Boolean(fieldErr.email)}
+              aria-describedby={fieldErr.email ? 'auth_email_err' : undefined}
+              value={email}
+              onChange={(e) => { setEmail(e.target.value); setFieldErr((f) => ({ ...f, email: '' })); }}
+              placeholder="you@example.com"
+            />
+            {fieldErr.email && <p id="auth_email_err" className="err" role="alert">{fieldErr.email}</p>}
           </div>
           <div className="field">
             <label className="label" htmlFor="auth_pw">Password</label>
             <SecretInput
               id="auth_pw"
               autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-              ariaInvalid={Boolean(error)}
+              ariaInvalid={Boolean(fieldErr.password)}
+              ariaDescribedBy={fieldErr.password ? 'auth_pw_err' : undefined}
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => { setPassword(e.target.value); setFieldErr((f) => ({ ...f, password: '' })); }}
               placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
             />
+            {fieldErr.password && <p id="auth_pw_err" className="err" role="alert">{fieldErr.password}</p>}
           </div>
           {error && <p className="err" role="alert">{error}</p>}
           <button id="auth-submit-btn" type="submit" className="btn" disabled={busy}>
@@ -1681,10 +1804,10 @@ function Account({ toast }) {
           <form className="field" onSubmit={redeem}>
             <label className="label" htmlFor="invite_code">Redeem invite or gift code</label>
             <div className="row">
-              <input id="invite_code" className="input" aria-invalid={Boolean(redeemError)} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
+              <input id="invite_code" className="input" aria-invalid={Boolean(redeemError)} aria-describedby={redeemError ? 'redeem_err' : undefined} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
               <button type="submit" className="btn" style={{ width: 'auto' }} disabled={!inviteCode.trim() || busy}>Redeem</button>
             </div>
-            {redeemError && <p className="err" role="alert">{redeemError}</p>}
+            {redeemError && <p id="redeem_err" className="err" role="alert">{redeemError}</p>}
           </form>
         </div>
       </div>
@@ -1828,9 +1951,9 @@ function Admin({ toast }) {
         <form className="form" onSubmit={(e) => { e.preventDefault(); load(secret); }}>
           <div className="field">
             <label className="label" htmlFor="admin_sec">Admin secret</label>
-            <SecretInput id="admin_sec" ariaInvalid={Boolean(error)} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Enter ADMIN_SECRET" />
+            <SecretInput id="admin_sec" ariaInvalid={Boolean(error)} ariaDescribedBy={error ? 'admin_sec_err' : undefined} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Enter ADMIN_SECRET" />
           </div>
-          {error && <p className="err" role="alert">{error}</p>}
+          {error && <p id="admin_sec_err" className="err" role="alert">{error}</p>}
           <button type="submit" className="btn" disabled={!secret || loading}>{loading ? 'Checking…' : 'Unlock admin'}</button>
         </form>
       </div>
@@ -2009,7 +2132,8 @@ const PAGES = { pricing: Pricing, account: Account, configure: ConfigurePage, gu
 export default function App() {
   const { isDark, toggle } = useTheme();
   const initialStored = useMemo(() => Boolean(storedIdFromLocation()), []);
-  const [page, setPage] = useState(() => (window.location.hash.slice(1) in PAGES ? window.location.hash.slice(1) : initialStored ? 'configure' : 'pricing'));
+  const hasExplicitHash = Boolean(window.location.hash.slice(1) in PAGES);
+  const [page, setPage] = useState(() => (hasExplicitHash ? window.location.hash.slice(1) : initialStored ? 'configure' : null));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [toastOn, setToastOn] = useState(false);
@@ -2017,16 +2141,15 @@ export default function App() {
   const menuBtnRef = useRef(null);
   const drawerRef = useRef(null);
 
-  // If no explicit hash and subscription is not required (or user already has active sub), default to configure unless on pricing.
   useEffect(() => {
-    if (window.location.hash || initialStored) return;
+    if (hasExplicitHash || initialStored) return;
     Promise.all([
       api('GET', '/info').catch(() => ({})),
       api('GET', '/auth/me').catch(() => ({})),
     ]).then(([inf, me]) => {
-      if (!inf?.subscriptionRequired || me?.subscription?.active) setPage('configure');
+      setPage(!inf?.subscriptionRequired || me?.subscription?.active ? 'configure' : 'pricing');
     });
-  }, [initialStored]);
+  }, [hasExplicitHash, initialStored]);
 
   useEffect(() => {
     const onHash = () => {
@@ -2058,6 +2181,7 @@ export default function App() {
   }, [drawerOpen]);
 
   useEffect(() => {
+    if (!page) return;
     document.title = {
       pricing: 'Plans & Pricing - DebridCore',
       account: 'Account - DebridCore',
@@ -2075,7 +2199,7 @@ export default function App() {
     timer.current = setTimeout(() => setToastOn(false), 2200);
   };
 
-  const Page = PAGES[page];
+  const Page = page ? PAGES[page] : null;
   const nav = [
     { id: 'pricing', label: 'Pricing', icon: Icon.card },
     { id: 'configure', label: 'Configure', icon: Icon.puzzle },
@@ -2083,6 +2207,14 @@ export default function App() {
     { id: 'guide', label: 'Install guide', icon: Icon.book },
     { id: 'faq', label: 'FAQ', icon: Icon.help },
   ];
+
+  const onNavClick = (id) => (e) => {
+    setDrawerOpen(false);
+    if (id === 'configure' && storedIdFromLocation()) {
+      e.preventDefault();
+      window.location.assign('/configure');
+    }
+  };
 
   return (
     <div className="shell">
@@ -2094,7 +2226,7 @@ export default function App() {
           </a>
           <nav className="nav" aria-label="Primary">
             {nav.map((n) => (
-              <a key={n.id} id={`nav-${n.id}`} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined}>
+              <a key={n.id} id={`nav-${n.id}`} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={onNavClick(n.id)}>
                 {n.icon}
                 {n.label}
               </a>
@@ -2104,8 +2236,8 @@ export default function App() {
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
           <div className="sidebar-foot">
-            <span>Encrypted</span>
-            <button id="theme-toggle" type="button" className="btn btn-ghost" aria-label="Toggle theme" onClick={toggle}>
+            <span>AES-256 encrypted</span>
+            <button id="theme-toggle" type="button" className="btn btn-ghost" aria-pressed={isDark} aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={toggle}>
               {isDark ? Icon.sun : Icon.moon}
             </button>
           </div>
@@ -2133,7 +2265,8 @@ export default function App() {
           <button
             type="button"
             className="btn btn-ghost"
-            aria-label="Toggle theme"
+            aria-pressed={isDark}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
             onClick={toggle}
           >
             {isDark ? Icon.sun : Icon.moon}
@@ -2143,7 +2276,7 @@ export default function App() {
         {drawerOpen && (
           <nav ref={drawerRef} className="mobile-drawer" aria-label="Mobile navigation">
             {nav.map((n) => (
-              <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={() => setDrawerOpen(false)}>
+              <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={onNavClick(n.id)}>
                 {n.icon}
                 {n.label}
               </a>
@@ -2158,7 +2291,9 @@ export default function App() {
         )}
 
         <main className="content">
-          <Page toast={toast} />
+          {Page ? <Page toast={toast} /> : (
+            <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading DebridCore…</p></div>
+          )}
         </main>
       </div>
 
