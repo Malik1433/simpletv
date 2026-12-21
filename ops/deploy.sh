@@ -153,8 +153,8 @@ recover=switching
 switch_image "$release"
 for attempt in {1..15}; do
   if get http://127.0.0.1:7000/health | jq -e '.ok==true and .db=="ok"' >/dev/null &&
-     get http://127.0.0.1:7000/manifest.json | jq -e '.id=="community.simpletv"' >/dev/null &&
-     get http://127.0.0.1:7000/configure | grep -qi 'SimpleTV' &&
+     get http://127.0.0.1:7000/manifest.json | jq -e '.id=="community.debridcore"' >/dev/null &&
+     get http://127.0.0.1:7000/configure | grep -qi 'DebridCore' &&
      [[ $(inspect '{{.Image}}') == "$(docker image inspect -f '{{.Id}}' "$release")" ]]; then
     echo "$sha" >"$state/active.tmp"
     mv "$state/active.tmp" "$state/active"

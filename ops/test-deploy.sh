@@ -20,8 +20,8 @@ case "${0##*/} $*" in
   curl*branches/main) echo '{"commit":{"sha":"'$sha'"}}';;
   curl*actions/*) echo '{"workflow_runs":[{"head_sha":"'$sha'","head_repository":{"full_name":"Malik1433/simpletv"},"head_branch":"main","event":"push","status":"completed","conclusion":"'$scenario'"}]}';;
   curl*/health) echo '{"ok":true,"db":"ok"}';;
-  curl*/manifest.json) echo '{"id":"community.simpletv"}';;
-  curl*/configure) [[ ! -e bad ]] && echo SimpleTV || echo wrong;;
+  curl*/manifest.json) echo '{"id":"community.debridcore"}';;
+  curl*/configure) [[ ! -e bad ]] && echo DebridCore || echo wrong;;
   git\ clone*) dest=${!#}; mkdir -p "$dest/ops"; cp deploy "$dest/ops/deploy.sh"; cp app/docker-compose.yml "$dest/";;
   git*rev-parse*) echo "$sha";;
   docker*working_dir*) echo "$fixture/app";;

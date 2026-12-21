@@ -151,7 +151,7 @@ def build(src, sha):
         const h=await (await get('/health')).json();
         const m=await (await get('/manifest.json')).json();
         const ui=await (await get('/configure')).text();
-        if(!h.ok||h.db!=='ok'||m.id!=='community.simpletv'||!ui.includes('SimpleTV'))process.exit(1);
+        if(!h.ok||h.db!=='ok'||m.id!=='community.debridcore'||!ui.includes('DebridCore'))process.exit(1);
         console.log('SQLite, health, manifest and UI passed on loopback');
         s.close();process.exit(0);
       });
@@ -175,8 +175,8 @@ def healthy():
         try:
             h=json.loads(fetch(LOCAL+'/health'))
             if (h.get('ok') and h.get('db')=='ok' and
-                json.loads(fetch(LOCAL+'/manifest.json'))['id']=='community.simpletv' and
-                b'SimpleTV' in fetch(LOCAL+'/configure')):
+                json.loads(fetch(LOCAL+'/manifest.json'))['id']=='community.debridcore' and
+                b'DebridCore' in fetch(LOCAL+'/configure')):
                 return True
         except (OSError,ValueError,KeyError):
             pass
