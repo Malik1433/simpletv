@@ -75,6 +75,13 @@ export const MIGRATIONS = [
   `
   ALTER TABLE stremid_hashes ADD COLUMN release_title TEXT;
   `,
+  // 4: compact public title and episode index. No provider data.
+  `
+  CREATE TABLE title_index (
+    content_key TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX title_age ON title_index(updated_at);
+  `,
 ];
 
 function migrate(db) {
@@ -149,6 +156,10 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
   const getScrape = db.prepare('SELECT scraped_at, found, hits FROM scrape_log WHERE strem_id = ?');
   const popular = db.prepare('SELECT strem_id, scraped_at, hits FROM scrape_log WHERE scraped_at < ? ORDER BY hits DESC LIMIT ?');
 
+  const readTitle = db.prepare('SELECT payload, updated_at FROM title_index WHERE content_key=?');
+  const writeTitle = db.prepare('INSERT OR REPLACE INTO title_index VALUES (?,?,?)');
+  const trimTitles = db.prepare('DELETE FROM title_index WHERE content_key IN (SELECT content_key FROM title_index ORDER BY updated_at DESC LIMIT -1 OFFSET 5000)');
+  let writes = 0;
   const insConfig = db.prepare('INSERT INTO configs (id, blob, edit_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
   const getConfig = db.prepare('SELECT id, blob, edit_hash, revoked, created_at, updated_at, last_used_at FROM configs WHERE id = ?');
   const updConfig = db.prepare('UPDATE configs SET blob = ?, updated_at = ? WHERE id = ? AND revoked = 0');
@@ -160,6 +171,19 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
     raw: db,
     version,
     close: () => db.close(),
+
+    titles: {
+      get(key) {
+        const row = readTitle.get(key);
+        return row && { meta: JSON.parse(row.payload), at: row.updated_at };
+      },
+      put(key, meta, at = Date.now()) {
+        const payload = JSON.stringify(meta);
+        if (Buffer.byteLength(payload) > 128 * 1024) return;
+        writeTitle.run(key, payload, at);
+        if (++writes % 64 === 0) trimTitles.run();
+      },
+    },
 
     torrents: {
       /** Save the torrents found for a Stremio id (shared by every user: public sources only). */

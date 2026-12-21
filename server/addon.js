@@ -2,6 +2,8 @@
 //   sources -> enrich (parse + files) -> dedupe -> filter -> sort -> limit -> format
 // Each stage lives in ./pipeline/ and can be tested and replaced on its own.
 
+import { accountTag } from './account-tag.js';
+import { invalidFile } from './unplayable.js';
 import { findTorrents } from './sources/index.js';
 import { getProvider, PROVIDER_SHORT } from './debrid.js';
 import { encodeConfig, accounts } from './config.js';
@@ -42,7 +44,7 @@ export async function getStreams(request) {
   };
   if (batch.complete) {
     const previewAt = Date.now();
-    const preview = await prepareStreams(batch, request, true);
+    const preview = await prepareStreams(batch, request, true, batch.libraryOnly);
     let early = preview?.good ? preview.streams : null;
     if (preview && !preview.good) {
       const final = await batch.waitForTail();
@@ -66,7 +68,7 @@ export async function getStreams(request) {
   return finish(await prepareStreams(batch, request, false));
 }
 
-async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, configToken }, preview) {
+async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, configToken }, preview, libraryOnly = false) {
   if (!torrents.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first
@@ -89,9 +91,15 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
   const cachedMap = new Map();
   const filesMap = new Map();
   const pick = new Map(); // hash -> account index
+  const tags = accts.map(a => accountTag(a.provider, a.providerKey));
   for (const h of hashes) {
-    let idx = checks.findIndex((c) => c.cachedMap.get(h) === true);
-    if (idx < 0) idx = 0;
+    const allowed = tags.map(tag => !invalidFile(tag, id, h));
+    let idx = checks.findIndex((c, i) => allowed[i] && c.cachedMap.get(h) === true);
+    if (idx < 0) idx = allowed.indexOf(true);
+    if (idx < 0) {
+      inc('stream.invalid_file_hidden');
+      continue;
+    }
     pick.set(h, idx);
     const c = checks[idx];
     cachedMap.set(h, c.cachedMap.has(h) ? c.cachedMap.get(h) : null);
@@ -99,7 +107,7 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
   }
 
   const [, season, episode] = id.split(':');
-  const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
+  const list = filterAndSort(torrents.filter(t => pick.has(t.infoHash)), cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
   let good = false;
   if (preview) {
     const cached = list.filter(t => t.cached === true && filesMap.get(t.infoHash)?.length);
@@ -109,7 +117,11 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
     const top = cfg.resolutions[0];
     good = cached.some(t => (t.resolution === top || (top === '8k' && t.resolution === '4k')) &&
       (!preferred || t.languages.includes(preferred)));
-    if (cached.length < 3) return null;
+    if (libraryOnly && cached.length && cached.length === list.length &&
+        (!cfg.langFirst || !preferred || cached.some(t => t.languages.includes(preferred)))) {
+      good = true;
+      inc('stream.verified_index');
+    } else if (cached.length < 3) return null;
     // Keep an explicit language-first choice, even when the last source is slow.
     if (!good && cfg.langFirst && preferred && !cached.some(t => t.languages.includes(preferred))) return null;
   }

@@ -16,7 +16,7 @@ import tpb from './tpb.js';
 import solidtorrents from './solidtorrents.js';
 import knaben from './knaben.js';
 import torrentscsv from './torrentscsv.js';
-import torboxSearch from './torbox-search.js';
+import torboxSearch, { torboxSearchMode } from './torbox-search.js';
 import addons from './addons.js';
 import torznab from './torznab.js';
 
@@ -114,7 +114,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const started = Date.now();
   if (!validContentId(type, id)) return { meta: null, torrents: [] };
   const [imdbId] = id.split(':');
-  const meta = await getMeta(type, imdbId);
+  const meta = await getMeta(type, imdbId, db);
   if (requireMetadata && !meta?.name) {
     inc('match.metadata_unavailable');
     return { meta, torrents: [] };
@@ -168,9 +168,14 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   });
   const complete = Promise.all([publicPromise, userPromise]).then(([pub, mine]) => combine(pub, mine));
   if (!force && previewMs > 0) {
-    const first = await within(complete, (fresh ? Math.min(350, previewMs) : previewMs) - (Date.now() - started));
+    // A complete public snapshot can be validated while the optional account library is pending.
+    const libraryOnly = fresh && user?.provider === 'torbox' && !user.addons?.length &&
+      torboxSearchMode() === 'library-fallback' && userSources.every(s => s === torboxSearch || s === addons);
+    const delay = fresh ? Math.min(libraryOnly ? 75 : 250, previewMs) : previewMs;
+    const first = await within(complete, delay - (Date.now() - started));
     if (first !== TIMED_OUT) return first;
     const early = combine([...snapshot, ...publicRows.rows.flat()], privateRows.rows.flat());
+    if (libraryOnly && early.torrents.length) return { ...early, complete, libraryOnly, waitForTail: () => complete };
     if (early.torrents.length >= 3) {
       // Only relax the wait for one lagging public task. Keep waiting for
       // private sources and let the shared job persist its complete result.
