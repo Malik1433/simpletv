@@ -42,7 +42,7 @@ export function formatStream(t, ctx) {
   const epPath = ctx.season ? `/${ctx.season}/${ctx.episode}` : '';
   const values = ctx.nameTemplate || ctx.titleTemplate ? templateValues(t, ctx) : null;
   return {
-    name: ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nSimpleTV${nameSuffix(t)}`,
+    name: ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nDebridCore${nameSuffix(t)}`,
     title: ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, trackLine || (langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '')]
       .filter(Boolean)
       .join('\n'),

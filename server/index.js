@@ -32,9 +32,9 @@ const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'
 
 function manifest(configured) {
   return {
-    id: 'community.simpletv',
+    id: 'community.debridcore',
     version: pkg.version,
-    name: 'SimpleTV',
+    name: 'DebridCore',
     description: 'Movies & series from public torrent indexes, streamed through your debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link).',
     logo: `${process.env.PUBLIC_URL || ''}/logo.svg`,
     resources: ['stream'],
@@ -323,7 +323,7 @@ if (fs.existsSync(WEB_DIST)) {
 
 // Listen only when run directly (`node server/index.js`), so tests can import the app.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  app.listen(PORT, () => log.info(`SimpleTV addon listening on http://localhost:${PORT}`));
+  app.listen(PORT, () => log.info(`DebridCore addon listening on http://localhost:${PORT}`));
   const db = getDbSafe();
   if (db && process.env.REFRESH !== 'off') startRefresher(db);
   if (!process.env.CONFIG_SECRET) log.warn('[config] CONFIG_SECRET is not set: install links depend on data/secret.key. On hosting that wipes the disk (e.g. Render free) set CONFIG_SECRET, or links stop working after a restart.');

@@ -22,7 +22,7 @@ const cfg = (o) => encodeConfig({ provider: 'torbox', providerKey: 'tb-key-route
 
 test('manifest: unconfigured asks for configuration, configured does not', async () => {
   const plain = await (await get('/manifest.json')).json();
-  assert.equal(plain.id, 'community.simpletv');
+  assert.equal(plain.id, 'community.debridcore');
   assert.deepEqual(plain.resources, ['stream']);
   assert.deepEqual(plain.types, ['movie', 'series']);
   assert.deepEqual(plain.idPrefixes, ['tt', 'kitsu']);

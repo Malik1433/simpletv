@@ -65,7 +65,7 @@ function Unlock({ id, onUnlock }) {
   const [busy, setBusy] = useState(false);
   return (
     <div className="card">
-      <h1 className="card-title">Edit your SimpleTV install</h1>
+      <h1 className="card-title">Edit your DebridCore install</h1>
       <p className="card-sub">Enter the edit password you chose when you created this install.</p>
       <form
         className="form"
@@ -326,7 +326,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
 
   return (
     <div className="card">
-      <h1 className="card-title">{editing ? 'Edit your SimpleTV install' : 'SimpleTV Addon Configuration'}</h1>
+      <h1 className="card-title">{editing ? 'Edit your DebridCore install' : 'DebridCore Addon Configuration'}</h1>
       <p className="card-sub">
         {editing
           ? 'Change your settings and save. The addon already installed in Stremio picks them up, no reinstall needed.'
@@ -730,7 +730,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.title = { configure: 'Addon - SimpleTV', guide: 'Install guide - SimpleTV', faq: 'FAQ - SimpleTV' }[page];
+    document.title = { configure: 'Addon - DebridCore', guide: 'Install guide - DebridCore', faq: 'FAQ - DebridCore' }[page];
   }, [page]);
 
   const toast = (msg) => {
@@ -753,8 +753,8 @@ export default function App() {
       <aside className="sidebar">
         <div className="sidebar-inner">
           <a href="#configure" className="brand">
-            <img src="/logo.svg" alt="SimpleTV logo" />
-            <span>SimpleTV</span>
+            <img src="/logo.svg" alt="DebridCore logo" />
+            <span>DebridCore</span>
           </a>
           <nav className="nav">
             {nav.map((n) => (
@@ -774,7 +774,7 @@ export default function App() {
         <header className="topbar">
           <a href="#configure" className="mobile-brand">
             <img src="/logo.svg" alt="" width="28" height="28" />
-            SimpleTV
+            DebridCore
           </a>
           <div className="spacer" />
           <button
