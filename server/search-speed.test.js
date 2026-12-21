@@ -1,0 +1,88 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mockFetch, quiet, hash } from './test/fetch-mock.js';
+import { findTorrents } from './sources/index.js';
+import { getStreams } from './addon.js';
+import { normalizeConfig } from './config.js';
+import { getDb, openDb } from './db.js';
+import { snapshot } from './metrics.js';
+
+const row = (n, lang = 'English', res = '2160p') => ({
+  infoHash: hash(n), title: 'Fixture.2024.' + res + '.' + lang + '.WEB-DL.G' + n + '.mkv',
+  size: 1e9, seeders: 10, source: 'Test',
+});
+const meta = () => ({ meta: { name: 'Fixture', year: 2024 } });
+
+test('overlapping previews share public work but isolate private results and persist only the complete public set', async t => {
+  const mock = mockFetch([[/cinemeta/, meta]]);
+  t.after(() => mock.restore());
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  let publicCalls = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const timer = setTimeout(release, 3000);
+  t.after(() => { clearTimeout(timer); release(); });
+  const sources = [
+    { id: 'public', tasks: ctx => {
+      assert.equal(ctx.user, null);
+      publicCalls++;
+      return [{ run: async () => [row('1'), row('2')] }, { run: async () => { await gate; return [row('3')]; } }];
+    } },
+    { id: 'private', perUser: true, tasks: ctx => [{ run: async () => [row(ctx.user.key)] }] },
+  ];
+  const id = 'tt7100011';
+  const ask = key => findTorrents('movie', id, { db, sources, user:{key}, previewMs: 20 });
+  const [a,b] = await Promise.all([ask('a'), ask('b')]);
+  const ids = batch => batch.torrents.map(r => r.infoHash[0]).sort().join('');
+  assert.equal(publicCalls, 1);
+  assert.equal(ids(a), '12a');
+  assert.equal(ids(b), '12b');
+  assert.equal(db.torrents.listForStremId(id).length, 0);
+  release();
+  assert.equal(ids(await a.complete), '123a');
+  assert.equal(ids(await b.complete), '123b');
+  assert.equal(ids({torrents: db.torrents.listForStremId(id)}), '123');
+});
+
+for (const scenario of ['ready', 'language', 'resolution', 'wrong-file', 'custom']) {
+  test('warm TorBox preview respects ' + scenario, async t => {
+    quiet(t);
+    const id = 'tt710002' + ['ready','language','resolution','wrong-file','custom'].indexOf(scenario);
+    const rows = ['1','2','3'].map(n => row(n, scenario === 'language' ? 'English' : 'German', scenario === 'resolution' ? '720p' : '2160p'));
+    const late = row('4','German');
+    const db = getDb();
+    db.torrents.saveForStremId(id, rows);
+    db.scrapes.record(id, rows.length);
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const timer = setTimeout(release, 2500);
+    t.after(() => { clearTimeout(timer); release(); });
+    const mock = mockFetch([
+      [/cinemeta/, meta],
+      [/search-api/, async () => {
+        await gate;
+        return { success: true, data: { torrents: [{ hash: late.infoHash, raw_title: late.title, size: late.size }] } };
+      }],
+      [/checkcached/, url => {
+        if (scenario !== 'ready') release();
+        return { data: [...rows,late].filter(r => url.includes(r.infoHash)).map(r => ({
+          hash: r.infoHash, files: [{ id: 1, name: scenario === 'wrong-file' && r !== late ? 'Cartoon.2024.mkv' : r.title, size: r.size }],
+        })) };
+      }],
+    ]);
+    t.after(() => mock.restore());
+    const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'fixture-' + scenario, disableUncached: true,
+      preferredLang: ['german'], sortOrder: scenario === 'custom' ? ['size'] : [] });
+    let partial = false;
+    if (scenario === 'custom') release();
+    const streams = await getStreams({ type: 'movie', id, cfg, baseUrl: 'https://test.invalid', onPartial: () => { partial = true; } });
+    release();
+    assert.equal(partial, scenario === 'ready');
+    assert.equal(streams.some(s => s.title.includes('G4.mkv')), !partial);
+    assert.ok(streams.every(s => s.behaviorHints.cached));
+    if (scenario === 'wrong-file') assert.equal(streams.length, 1);
+    if (partial) assert.equal(streams.length, 3);
+    assert.ok(snapshot().latencyMs['stream.warm']);
+  });
+}
