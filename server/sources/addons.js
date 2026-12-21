@@ -4,7 +4,7 @@
 // links are ignored except for explicitly enabled AIOStreams Instant TB results.
 // Per user: results are never written to the shared database.
 import { matchesTitle } from '../content-match.js';
-import { matchesEpisode } from '../parse.js';
+import { matchesEpisode, LANGUAGES, parseResolution } from '../parse.js';
 import { safeFetchJson } from '../ssrf.js';
 import { parseSizeText } from './util.js';
 
@@ -53,12 +53,17 @@ export function aioStreams(data, base, ctx) {
     if (u.origin !== AIO || u.username || u.password || !/\/playback\/.+/.test(u.pathname)) continue;
     const title = s.behaviorHints?.filename;
     if (typeof title !== 'string' || title.length > 300 || /[\/\\\r\n]/.test(title) ||
-        !/\.(mkv|mp4|webm|m4v|avi|mov|ts|m2ts)$/i.test(title) ||
+        !(/\.(mkv|mp4|webm|m4v|avi|mov|ts|m2ts)$/i.test(title) ||
+          (/\([\w-]{2,60}\)$/.test(title) && /\b(?:HEVC|AVC|x26[45])\b/i.test(title) && parseResolution(title) !== 'unknown')) ||
         !matchesTitle(title, ctx.meta, ctx.type)) continue;
     if (ctx.type === 'series' && !matchesEpisode(title, ctx.season, ctx.episode, {allowPack:false})) continue;
     const size = Number(s.behaviorHints.videoSize);
-    out.push({title, directUrl:u.href, source:'AIOStreams', scope:'user',
-      size:Number.isSafeInteger(size) && size > 0 ? size : 0});
+    const description = String(s.description || '').slice(0, 2048);
+    const audio = description.match(/^Languages:[ \t]*([^|\r\n]+)/im)?.[1] || '';
+    const audioLabels = audio.split(',').map(x => x.trim().toLowerCase()).filter(x => Object.hasOwn(LANGUAGES, x));
+    const listedSize = description.match(/^Size:[ \t]*([\d.]+\s*(?:GB|MB|TB))/im)?.[1];
+    out.push({title, audioLabels, listedResolution:parseResolution(s.name), directUrl:u.href, source:'AIOStreams', scope:'user',
+      size:Number.isSafeInteger(size) && size > 0 ? size : parseSizeText(listedSize)});
     if (out.length >= 100) break;
   }
   return out;
@@ -72,7 +77,8 @@ export default {
       label: `addon:${addonName(base)}`,
       run: async () => {
         const path = `/stream/${ctx.type}/${encodeURIComponent(ctx.id)}.json`;
-        const data = await safeFetchJson(base + path, { timeout: 4000 });
+        const aio = ctx.user.includeAioInstant && base.startsWith(AIO + '/stremio/');
+        const data = await safeFetchJson(base + path, { timeout: aio ? 8000 : 4000 });
         return [...parseAddonStreams(data, addonName(base)), ...aioStreams(data, base, ctx)];
       },
     })),
