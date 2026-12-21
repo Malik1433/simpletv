@@ -6,7 +6,7 @@ import {
 } from '../parse.js';
 import { detectHindi, detectUrdu } from '../lang.js';
 
-export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '' } = {}) {
+export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '', matchContent } = {}) {
   const out = [];
   for (let t of torrents) {
     let displayTitle = t.title;
@@ -15,7 +15,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
     if (filesMap && filesMap.has(t.infoHash)) {
       const files = filesMap.get(t.infoHash);
       // strict: a season pack without this episode is dropped instead of playing the wrong file.
-      const picked = pickFile(files, { season, episode, strict: true });
+      const picked = pickFile(files, { season, episode, strict: true, matchContent });
       if (!picked) continue; // fake/non-video torrent, or the episode is not inside
       t = { ...t, fileId: picked.id };
       isPack = files.length > 1;

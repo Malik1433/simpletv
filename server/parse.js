@@ -213,6 +213,11 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
   const n = clean(name);
   const s = Number(season);
   const e = Number(episode);
+  const explicitList = n.match(/\bS(\d{1,2})E(\d{1,3})((?:E\d{1,3})+)\b/i);
+  if (explicitList) return Number(explicitList[1]) === s &&
+    [Number(explicitList[2]), ...[...explicitList[3].matchAll(/E(\d{1,3})/gi)].map(m => Number(m[1]))].includes(e);
+  const bracketRange = n.match(/\bS(\d{1,2})\s*EP?\s*\(?(\d{1,3})\s*[-–]\s*(\d{1,3})\)?\b/i);
+  if (bracketRange) return Number(bracketRange[1]) === s && e >= Number(bracketRange[2]) && e <= Number(bracketRange[3]);
   const se =
     n.match(/\bS(\d{1,2})\s*[-–]?\s*E(\d{1,3})(?:\s*[-–]?\s*E?(\d{1,3}))?\b/i) ||
     n.match(/\bS(\d{1,2})\s*[-–]?\s*EP?\s*(\d{1,3})(?:\s*[-–]\s*(?:EP?\s*)?(\d{1,3}))?\b/i) ||
@@ -224,11 +229,11 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
     return ss === s && e >= e1 && e <= e2;
   }
   if (!allowPack) return false;
-  const pack = n.match(/\bS(?:eason)?[ -]?(\d{1,2})\b(?![ -]?E\d)/i);
-  if (pack) return Number(pack[1]) === s;
   const range = n.match(/\bS(\d{1,2})[ -]?-[ -]?S?(\d{1,2})\b/i);
   if (range) return s >= Number(range[1]) && s <= Number(range[2]);
-  return /\b(complete|all seasons)\b/i.test(n);
+  const pack = n.match(/\bS(?:eason)?[ -]?(\d{1,2})\b(?![ -]?E\d)/i);
+  if (pack) return Number(pack[1]) === s;
+  return /\b(?:all seasons|complete series)\b/i.test(n);
 }
 
 const VIDEO_EXT = /\.(mkv|mp4|avi|mov|wmv|m4v|ts|m2ts|webm|flv)$/i;
@@ -247,29 +252,22 @@ function episodeOnly(name) {
   return m ? Number(m[1]) : null;
 }
 
-export function pickFile(files, { season, episode, strict = false } = {}) {
-  const videos = files.filter((f) => isVideo(f.name || f.path));
+export function pickFile(files, { season, episode, strict = false, matchContent } = {}) {
+  const videos = files.filter((f) => isVideo(f.name || f.path) && (!matchContent || matchContent(f)));
   if (!videos.length) return null;
   let candidates = videos;
   if (season != null && episode != null) {
-    let matched = videos.filter((f) => matchesEpisode(f.path || f.name, season, episode, { allowPack: false }));
+    let matched = videos.filter((f) => matchesEpisode(String(f.path || f.name).split(/[\\/]/).pop(), season, episode, { allowPack: false }));
     // Packs often name files "E05", "Ep 05", "Episode 5" without the season.
     if (!matched.length) matched = videos.filter((f) => {
       const path = String(f.path || f.name).replace(/\\/g, '/');
       if (episodeOnly(path) !== Number(episode)) return false;
       const folder = path.split('/').slice(0, -1).reverse()
         .map((part) => clean(part).match(/\bS(?:eason)?[ -]?(\d{1,2})\b/i)).find(Boolean);
-      return !folder || Number(folder[1]) === Number(season);
+      return folder ? Number(folder[1]) === Number(season) : !matchContent;
     });
     if (matched.length) candidates = matched;
-    else if (strict && videos.length > 1) return null;
-    else if (strict && videos.length === 1) {
-      // One video: refuse it only if its name clearly says a different episode.
-      const only = videos[0];
-      const named = String(only.path || only.name).replace(/\\/g, '/');
-      if (episodeOnly(named) !== null) return null;
-      if (/\bS\d{1,2}\s*[-–]?\s*EP?\s*\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/i.test(clean(named))) return null;
-    }
+    else if (strict) return null;
   }
   return [...candidates].sort((a, b) => (b.size || 0) - (a.size || 0))[0] || null;
 }

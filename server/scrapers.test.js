@@ -71,7 +71,7 @@ test('movie: Torrentio size and seeders are read from its title line', async (t)
   assert.deepEqual(torrents, [{ infoHash: hash('e'), title: 'Film.2021.720p.mkv', size: 700 * 1024 ** 2, seeders: 12, source: 'Torrentio' }]);
 });
 
-test('series: keeps the right episode and season packs, trusts IMDb-keyed sources', async (t) => {
+test('series: keeps the right episode and season packs, validates IMDb-keyed sources', async (t) => {
   quiet(t);
   const mock = mockFetch([
     [/v3-cinemeta\.strem\.io\/meta\/series\/tt9000002\.json/, () => ({ meta: { name: 'Some Show' } })],
@@ -97,7 +97,7 @@ test('series: keeps the right episode and season packs, trusts IMDb-keyed source
   t.after(() => mock.restore());
 
   const { torrents } = await findTorrents('series', 'tt9000002:1:2');
-  assert.deepEqual(torrents.map((x) => x.infoHash).sort(), [hash('1'), hash('3'), hash('5'), hash('6')]);
+  assert.deepEqual(torrents.map((x) => x.infoHash).sort(), [hash('1'), hash('3'), hash('5')]);
   const zileanUrl = mock.urls(/zilean/)[0];
   assert.match(zileanUrl, /ImdbId=tt9000002&Season=1&Episode=2/);
   const tpbQueries = mock.urls(/apibay/).map((u) => decodeURIComponent(new URL(u).searchParams.get('q')));

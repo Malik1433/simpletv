@@ -35,6 +35,7 @@ export async function kitsuToImdb(id) {
   }
   const n = Number(ep);
   const v = (m.videos || []).find((x) => x.id === id || Number(x.episode) === n);
+  if (!v) return null;
   const season = Number(v?.imdbSeason ?? 1);
   const episode = Number(v?.imdbEpisode ?? n);
   const vImdb = /^tt\d+$/.test(v?.imdb_id || '') ? v.imdb_id : imdb;

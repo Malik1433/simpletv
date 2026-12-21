@@ -1,5 +1,5 @@
 // Helpers shared by source plugins.
-import { inc } from '../metrics.js';
+import { inc, observe } from '../metrics.js';
 import { log } from '../log.js';
 
 export const HOUR = 3600_000;
@@ -27,6 +27,7 @@ export const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^
 
 /** Run a source task; a failure is logged and counts as "no results". */
 export async function settle(label, run, sourceId = label) {
+  const started = Date.now();
   try {
     const out = await run();
     inc(`source.${sourceId}.ok`);
@@ -35,5 +36,7 @@ export async function settle(label, run, sourceId = label) {
     inc(`source.${sourceId}.fail`);
     log.warn(`[scraper:${label}] ${err.message}`);
     return [];
+  } finally {
+    observe(`source.${sourceId}`, Date.now() - started);
   }
 }

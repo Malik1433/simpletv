@@ -1,3 +1,5 @@
+import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
+import { getMeta } from './sources/meta.js';
 import { accountTag } from './account-tag.js';
 import express from 'express';
 import cors from 'cors';
@@ -22,7 +24,6 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
 const PORT = Number(process.env.PORT) || 7000;
-
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
 
 function manifest(configured) {
@@ -72,12 +73,12 @@ app.get('/health', (_req, res) => {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
     s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
   }
-  res.json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
+  res.set('cache-control', 'no-store').json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
 });
 
 app.get('/metrics', (req, res) => {
   if (accessPolicy().required && !checkAccessCode(req.query.code)) return res.status(403).json({ error: 'access code required' });
-  res.json(snapshot());
+  res.set('cache-control', 'no-store').json(snapshot());
 });
 
 app.get('/manifest.json', (req, res) => {
@@ -159,7 +160,7 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
   let { type } = req.params;
-  let id = decodeURIComponent(req.params.id);
+  let id = req.params.id;
   if (!['movie', 'series', 'anime'].includes(type)) return res.json({ streams: [] });
   if (isKitsuId(id)) {
     const mapped = await kitsuToImdb(id).catch(() => null);
@@ -168,16 +169,22 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
   } else if (type === 'anime' || !/^tt\d+/.test(id)) {
     return res.json({ streams: [] });
   }
+  if (!validContentId(type, id)) {
+    return res.set('cache-control','private, no-store').json({ streams: [] });
+  }
   const started = Date.now();
+  inc('stream.requests');
   try {
     const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token });
-    inc('stream.requests');
+    inc('stream.results', streams.length);
+    inc('stream.cached_results', streams.filter(s => s.behaviorHints?.cached === true).length);
     if (!streams.length) inc('stream.empty');
     res.set('cache-control', streams.length ? 'private, max-age=300' : 'private, no-store');
     res.json({ streams });
   } catch (err) {
     inc('stream.errors');
     log.error('[stream]', err);
+    res.set('cache-control', 'private, no-store');
     res.json({ streams: [] });
   } finally {
     observe('stream', Date.now() - started);
@@ -193,24 +200,45 @@ async function resolveHandler(req, res) {
   const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
-  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;
+  const contentId = req.query.id;
+  const type = season != null ? 'series' : 'movie';
+  if (contentId != null && (typeof contentId !== 'string' || !validContentId(type, contentId) ||
+      (type === 'series' && (Number(contentId.split(':')[1]) !== Number(season) || Number(contentId.split(':')[2]) !== Number(episode))))) {
+    return res.status(400).send('Invalid content identity');
+  }
+  if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
+
+  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', url).end();
   };
+  const started = Date.now();
+  inc('resolve.requests');
   const hit = resolveCache.get(cacheKey);
   if (hit && hit.exp > Date.now()) {
     inc('resolve.cache_hit');
+    inc('resolve.ok');
+    observe('resolve', Date.now() - started);
     return sendRedirect(hit.url);
   }
 
-  const started = Date.now();
   try {
+    let matchContent;
+    if (contentId) {
+      const meta = await getMeta(type, contentId.split(':')[0]);
+      if (!meta?.name) return res.status(503).set('cache-control','private, no-store').send('Content metadata temporarily unavailable');
+      if (!episodeAvailable(meta, contentId)) {
+        inc('match.unavailable_episode');
+        return res.status(404).set('cache-control','private, no-store').send('Episode unavailable');
+      }
+      matchContent = f => fileMatchesContent(f, meta, type);
+    }
     let p = resolveInFlight.get(cacheKey);
     if (!p) {
       const provider = getProvider(cfg.provider, cfg.providerKey);
       p = provider
-        .resolve(h, season ? { season, episode, clientIp } : { clientIp })
+        .resolve(h, { season, episode, clientIp, matchContent })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);

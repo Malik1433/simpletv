@@ -41,7 +41,7 @@ export function formatStream(t, ctx) {
     title: ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '']
       .filter(Boolean)
       .join('\n'),
-    url: `${ctx.baseUrl}/resolve/${ctx.encodedConfig}/${t.infoHash}${epPath}`,
+    url: `${ctx.baseUrl}/resolve/${ctx.encodedConfig}/${t.infoHash}${epPath}${ctx.contentId ? `?id=${encodeURIComponent(ctx.contentId)}` : ''}`,
     behaviorHints: {
       bingeGroup: `simpletv-${t.infoHash}`,
       videoSize: t.size || undefined,

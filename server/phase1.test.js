@@ -38,7 +38,7 @@ test('pickFile strict: never plays a different episode', () => {
   assert.equal(pickFile(pack, { season: 1, episode: 3, strict: true }), null, 'missing episode -> null');
   assert.equal(pickFile(pack, { season: 1, episode: 3 }).name, 'Show.S01E01.mkv', 'non-strict keeps old fallback');
   assert.equal(pickFile([{ name: 'Show.S01E05.mkv', size: GB }], { season: 1, episode: 6, strict: true }), null);
-  assert.equal(pickFile([{ name: 'episode.mkv', size: GB }], { season: 1, episode: 6, strict: true }).name, 'episode.mkv');
+  assert.equal(pickFile([{ name: 'episode.mkv', size: GB }], { season: 1, episode: 6, strict: true }), null);
   assert.equal(pickFile([{ name: 'sample.mkv' }, { name: 'a.txt' }], { strict: true }), null);
 });
 
@@ -52,7 +52,7 @@ test('dedupe keeps one copy per release: cached first, then seeders', () => {
   assert.deepEqual(dedupe([a, d]).map((t) => t.infoHash), [hash('d')]);
 });
 
-test('mergeResults drops other-year movies from untrusted sources only', () => {
+test('mergeResults drops other-year movies from all sources', () => {
   const ctx = { type: 'movie', name: 'Dune', year: '2021' };
   const out = mergeResults(
     [
@@ -63,7 +63,7 @@ test('mergeResults drops other-year movies from untrusted sources only', () => {
     ],
     ctx,
   );
-  assert.deepEqual(out.map((t) => t.infoHash).sort(), [hash('a'), hash('c'), hash('d')]);
+  assert.deepEqual(out.map((t) => t.infoHash).sort(), [hash('a'), hash('d')]);
 });
 
 test('torbox-search: only for TorBox users, sends the key as Bearer and episode params', async (t) => {

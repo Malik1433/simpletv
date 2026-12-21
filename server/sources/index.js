@@ -2,10 +2,12 @@
 // Every task's run() resolves to torrents shaped { infoHash, title, size, seeders, source }.
 // A new source is one file in this folder plus one line in SOURCES.
 
-import { matchesEpisode, parseYears } from '../parse.js';
+import { matchesEpisode } from '../parse.js';
+import { episodeAvailable, matchesTitle, validContentId } from '../content-match.js';
+import { inc } from '../metrics.js';
 import { log } from '../log.js';
 import { getMeta } from './meta.js';
-import { settle, titleVariants, norm } from './util.js';
+import { settle, titleVariants } from './util.js';
 import torrentio from './torrentio.js';
 import zilean from './zilean.js';
 import yts from './yts.js';
@@ -21,10 +23,6 @@ import torznab from './torznab.js';
 export { getMeta };
 
 export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torznab, torboxSearch, addons];
-
-// Sources matched by IMDb id: their titles are trusted without a title/episode check.
-const TRUSTED = new Set(['YTS', 'Torrentio', 'Zilean', 'TorBox']);
-const trusted = (t) => TRUSTED.has(t.source) || t.byId === true;
 
 /** Everything a source needs to build its queries for one Stremio id. */
 export function buildContext(type, id, meta, user = null) {
@@ -44,26 +42,6 @@ export function buildContext(type, id, meta, user = null) {
   return ctx;
 }
 
-function looksLikeTitle(release, name, source) {
-  if (TRUSTED.has(source)) return true;
-  const r = norm(release);
-  return titleVariants(name).some((v) => {
-    const words = norm(v).split(' ').filter((w) => w.length > 1 || /^\d+$/.test(w));
-    if (!words.length) return true;
-    const hit = words.filter((w) => r.includes(w)).length;
-    return hit / words.length >= 0.75;
-  });
-}
-
-/** A title-searched movie release that names a different year (remake, sequel, other film). */
-function wrongYear(title, ctx) {
-  const want = Number(ctx.year);
-  if (!want) return false;
-  const inName = new Set(parseYears(ctx.name));
-  const years = parseYears(title).filter((y) => !inName.has(y));
-  return years.length > 0 && !years.some((y) => Math.abs(y - want) <= 1);
-}
-
 const JUNK_EXT = /\.(exe|msi|bat|cmd|scr|vbs|ps1|apk|dmg|iso|zip|rar|7z)\b/i;
 
 /** Keep valid, on-topic torrents and merge duplicates (most seeders wins). */
@@ -72,9 +50,15 @@ export function mergeResults(all, ctx) {
   for (const t of all) {
     if (!/^[a-f0-9]{40}$/.test(t.infoHash)) continue;
     if (JUNK_EXT.test(t.title)) continue;
-    if (ctx.type === 'series' && !trusted(t) && !matchesEpisode(t.title, ctx.season, ctx.episode)) continue;
-    if (ctx.type === 'movie' && ctx.name && !trusted(t) && !looksLikeTitle(t.title, ctx.name, t.source)) continue;
-    if (ctx.type === 'movie' && !trusted(t) && wrongYear(t.title, ctx)) continue;
+    const metadata = ctx.meta || { name: ctx.name, year: ctx.year };
+    if (ctx.name && !matchesTitle(t.title, metadata, ctx.type)) {
+      inc('match.rejected_title');
+      continue;
+    }
+    if (ctx.type === 'series' && !matchesEpisode(t.title, ctx.season, ctx.episode)) {
+      inc('match.rejected_episode');
+      continue;
+    }
     const prev = byHash.get(t.infoHash);
     if (!prev || t.seeders > prev.seeders) byHash.set(t.infoHash, t);
   }
@@ -101,9 +85,18 @@ const inFlight = new Map(); // stremId -> live scrape promise (one per id at a t
  * background and refreshes the snapshot. Per-user sources (TorBox Search)
  * always run live and are never saved.
  */
-export async function findTorrents(type, id, { sources = SOURCES, user = null, db = null, budgetMs = 3000, freshMs = 20 * 60_000, force = false } = {}) {
+export async function findTorrents(type, id, { sources = SOURCES, user = null, db = null, budgetMs = 3000, freshMs = 20 * 60_000, force = false, requireMetadata = false } = {}) {
+  if (!validContentId(type, id)) return { meta: null, torrents: [] };
   const [imdbId] = id.split(':');
   const meta = await getMeta(type, imdbId);
+  if (requireMetadata && !meta?.name) {
+    inc('match.metadata_unavailable');
+    return { meta, torrents: [] };
+  }
+  if (type === 'series' && !episodeAvailable(meta, id)) {
+    inc('match.unavailable_episode');
+    return { meta, torrents: [] };
+  }
   const ctx = buildContext(type, id, meta, user);
   const publicSources = sources.filter((s) => !s.perUser);
   const userSources = sources.filter((s) => s.perUser);
@@ -114,7 +107,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     publicResults = await runTasks(publicSources, ctx);
   } else {
     const log_ = db.scrapes.get(id);
-    const snapshot = db.torrents.listForStremId(id, { maxAgeMs: 7 * 24 * 3600_000 });
+    const snapshot = mergeResults(db.torrents.listForStremId(id, { maxAgeMs: 7 * 24 * 3600_000 }), ctx);
     // An empty scrape is never "fresh": a source outage must not hide links for 20 minutes.
     const fresh = !force && log_ && log_.found > 0 && snapshot.length > 0 && log_.scrapedAt && Date.now() - log_.scrapedAt < freshMs;
     if (fresh) {

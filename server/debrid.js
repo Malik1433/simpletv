@@ -60,7 +60,8 @@ const realdebrid = (key) => {
       const files = selected.map((f, i) => ({ idx: i, name: f.path.split('/').pop(), path: f.path, size: f.bytes }));
       const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
-      const link = info.links[file.idx] || info.links[0];
+      const link = info.links[file.idx];
+      if (!link) throw new NoVideoError('Selected file has no matching download link.');
       const un = await post('/unrestrict/link', { link });
       return un.download;
     },

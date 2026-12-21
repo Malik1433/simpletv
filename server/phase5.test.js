@@ -56,9 +56,9 @@ test('a torrent cached only on the backup account plays from it (?p=1)', async (
   const a = streams.find((s) => s.url.includes(hash('a')));
   const b = streams.find((s) => s.url.includes(hash('b')));
   assert.match(a.name, /^\[PM ⚡\]/);
-  assert.ok(a.url.endsWith(`${hash('a')}?p=1`));
+  assert.ok(a.url.endsWith(`${hash('a')}?id=tt9500001&p=1`));
   assert.match(b.name, /^\[RD\]/);
-  assert.ok(!b.url.includes('?p='));
+  assert.ok(!b.url.includes('&p='));
 });
 
 test('resolve uses the account chosen by ?p and falls back to the primary for a bad index', async (t) => {

@@ -15,7 +15,7 @@ export function observe(name, ms) {
   if (arr.length > 500) arr.shift();
 }
 
-const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : null);
+const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] : null);
 
 export function snapshot() {
   const latency = {};
