@@ -70,6 +70,11 @@ export const MIGRATIONS = [
     revoked      INTEGER NOT NULL DEFAULT 0
   );
   `,
+  // 3: one pack can advertise a different filename for each episode.
+  // Existing links still use the global title until that ID is refreshed.
+  `
+  ALTER TABLE stremid_hashes ADD COLUMN release_title TEXT;
+  `,
 ];
 
 function migrate(db) {
@@ -122,10 +127,10 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       title = excluded.title, size = MAX(torrents.size, excluded.size),
       seeders = excluded.seeders, source = excluded.source, updated_at = excluded.updated_at`);
   const link = db.prepare(`
-    INSERT INTO stremid_hashes (strem_id, info_hash, updated_at) VALUES (?, ?, ?)
-    ON CONFLICT(strem_id, info_hash) DO UPDATE SET updated_at = excluded.updated_at`);
+    INSERT INTO stremid_hashes (strem_id, info_hash, updated_at, release_title) VALUES (?, ?, ?, ?)
+    ON CONFLICT(strem_id, info_hash) DO UPDATE SET updated_at = excluded.updated_at, release_title = excluded.release_title`);
   const listByStremId = db.prepare(`
-    SELECT t.info_hash, t.title, t.size, t.seeders, t.source, s.updated_at
+    SELECT t.info_hash, COALESCE(s.release_title, t.title) AS title, t.size, t.seeders, t.source, s.updated_at
     FROM stremid_hashes s JOIN torrents t ON t.info_hash = s.info_hash
     WHERE s.strem_id = ? AND s.updated_at >= ?`);
   const delFiles = db.prepare('DELETE FROM torrent_files WHERE info_hash = ?');
@@ -162,7 +167,7 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
         transaction(db, () => {
           for (const t of torrents) {
             upsertTorrent.run(t.infoHash, t.title || '', t.size || 0, t.seeders || 0, t.source || '', now, now);
-            link.run(stremId, t.infoHash, now);
+            link.run(stremId, t.infoHash, now, t.title || '');
           }
         });
       },
