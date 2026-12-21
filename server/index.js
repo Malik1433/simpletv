@@ -1,3 +1,4 @@
+import { torboxSearchMode } from './sources/torbox-search.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
 import { getMeta } from './sources/meta.js';
 import { accountTag } from './account-tag.js';
@@ -74,6 +75,11 @@ app.get('/health', (_req, res) => {
       const errors = sources['torbox-search'].errors ??= {};
       errors[name.split('.').at(-1)] = count;
     }
+  }
+  if (sources['torbox-search']) {
+    sources['torbox-search'].mode = torboxSearchMode();
+    sources['torbox-search'].globalDnsFailures = snap.counters['torbox_search.global_dns_failures'] || 0;
+    sources['torbox-search'].libraryOk = snap.counters['torbox_search.library_ok'] || 0;
   }
   for (const s of Object.values(sources)) {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
@@ -217,7 +223,7 @@ async function resolveHandler(req, res) {
   }
   if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
 
-  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
+  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', url).end();
@@ -247,7 +253,7 @@ async function resolveHandler(req, res) {
     if (!p) {
       const provider = getProvider(cfg.provider, cfg.providerKey);
       p = provider
-        .resolve(h, { season, episode, clientIp, matchContent })
+        .resolve(h, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);

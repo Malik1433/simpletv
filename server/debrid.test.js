@@ -114,6 +114,7 @@ test('TorBox resolve adds an unknown torrent and reports "not ready" until it fi
   });
   const create = mock.calls.find((c) => /createtorrent/.test(c.url));
   assert.equal(create.init.method, 'POST');
+  assert.equal(create.init.body.get('add_only_if_cached'), 'false');
   assert.equal(create.init.body.get('magnet'), `magnet:?xt=urn:btih:${hash('d')}`);
 });
 

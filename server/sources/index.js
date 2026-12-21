@@ -30,6 +30,15 @@ export function buildContext(type, id, meta, user = null) {
   const name = meta?.name || '';
   const year = meta?.year ? String(meta.year).slice(0, 4) : '';
   const variants = name ? titleVariants(name) : [];
+  if (type === 'movie' && name) {
+    const aliases = [meta.originalTitle, ...(Array.isArray(meta.aliases) ? meta.aliases : [])];
+    for (const alias of aliases) {
+      if (variants.length >= 3) break;
+      if (typeof alias !== 'string' || alias.length > 120 || !alias.trim()) continue;
+      const v = titleVariants(alias)[0];
+      if (v && !variants.some(n => n.toLowerCase() === v.toLowerCase())) variants.push(v);
+    }
+  }
   const ctx = { type, id, imdbId, season, episode, meta, name, year, variants, movieQueries: [], user };
   if (type === 'movie') {
     ctx.movieQueries = variants.map((v) => (year ? `${v} ${year}` : v));

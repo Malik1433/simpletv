@@ -97,3 +97,38 @@ test('Best quality preset prioritizes remux then video and audio tags while clas
   assert.equal(order(cfg), '43210');
   assert.equal(order(normalizeConfig({})), '01234');
 });
+
+test('DNS outage uses scoped TorBox library results, then rechecks global search', async t => {
+  const {torboxSearchMode} = await import('./sources/torbox-search.js');
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const mock = mockFetch([
+    [/search-api/, () => {
+      if (mock.calls.length === 1) throw new Error('fetch failed', {cause:{code:'ENOTFOUND'}});
+      return ok;
+    }],
+    [/^https:\/\/api\.torbox\.app\/v1\/api\/downloads\/search\?/, (url, init) => {
+      const row = {hash:hash('c'),name:'Show.S01E02.1080p',download_type:'torrent',size:10};
+      return {success:true,data:init.headers.authorization==='Bearer user-a' ? [
+        row, {...row,hash:hash('d'),name:'Show.S01E03'}, {...row,name:'Unrelated.S01E02'},
+        {...row,download_type:'webdl'}, {...row,hash:'invalid'},
+      ] : []};
+    }],
+  ]);
+  t.after(()=>mock.restore());
+  const run = key => search.tasks({type:'series', name:'Show', imdbId:'tt1000011', season:1, episode:2,
+    user:{provider:'torbox',key}})[0].run();
+  const first = await run('user-a');
+  assert.equal(first.length,1);
+  assert.equal(first[0].scope,'user');
+  assert.equal(torboxSearchMode(),'library-fallback');
+  assert.deepEqual(await run('user-b'),[]);
+  assert.equal(mock.calls.length,3);
+  const qs=new URL(mock.calls[1].url).searchParams;
+  assert.equal(qs.get('query'),'Show');
+  assert.equal(qs.get('cached'),'true');
+  now += 901000;
+  await run('user-a');
+  assert.equal(torboxSearchMode(),'global');
+  assert.match(mock.calls.at(-1).url,/search-api/);
+});

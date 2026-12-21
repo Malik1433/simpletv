@@ -5,6 +5,8 @@ import { accountTag } from '../account-tag.js';
 // Response shape: { success, data: { torrents: [{ hash, raw_title, title, size, last_known_seeders, cached }] } }
 
 import { fetchJson } from '../http.js';
+import { matchesTitle } from '../content-match.js';
+import { matchesEpisode } from '../parse.js';
 import { inc } from '../metrics.js';
 import { createLimiter } from '../ratelimit.js';
 
@@ -57,10 +59,51 @@ function search(ctx) {
   return task;
 }
 
+// Only a DNS failure activates account-library search. This is a separate
+// service from global IMDb search. Never retry auth or rate failures there.
+let retryGlobalAt = 0;
+export function torboxSearchMode() {
+  return Date.now() < retryGlobalAt ? 'library-fallback' : 'global';
+}
+
+async function library(ctx) {
+  const query = String(ctx.name || '').trim().split(/\s+/).slice(0,10).join(' ').slice(0,200);
+  if (!query) return [];
+  inc('torbox_search.library_attempts');
+  const qs = new URLSearchParams({ query, type: 'torrent', cached: 'true', limit: '50', files: 'false' });
+  const result = await fetchJson('https://api.torbox.app/v1/api/downloads/search?' + qs, {
+    headers: { authorization: 'Bearer ' + ctx.user.key }, timeout: 1500,
+  });
+  if (result?.success === false) throw Object.assign(new Error(), {code:'PROVIDER_ERROR'});
+  const rows = result?.data;
+  if (!Array.isArray(rows)) throw Object.assign(new Error(), {code:'INVALID_RESPONSE'});
+  const found = rows
+    .filter(t => t?.download_type === 'torrent' && /^[a-f0-9]{40}$/i.test(t.hash) &&
+      matchesTitle(t.name, ctx.meta || {name: ctx.name}, ctx.type) &&
+      (ctx.type !== 'series' || matchesEpisode(t.name,ctx.season,ctx.episode)))
+    .map(t => ({infoHash:t.hash.toLowerCase(), title:t.name, size:Number(t.size)||0,
+      seeders:0, source:'TorBox Library', scope:'user'}));
+  inc('torbox_search.library_ok');
+  return found;
+}
+
 async function request(ctx) {
   const key = ctx.user.key;
   const tag = accountTag('torbox', key);
   await limiter.acquire(tag, { message: 'TorBox search limit reached' });
+  if (torboxSearchMode() === 'library-fallback') return library(ctx);
+  try {
+    return await globalSearch(ctx);
+  } catch (err) {
+    if (reason(err) !== 'dns' || !ctx.name) throw err;
+    inc('torbox_search.global_dns_failures');
+    retryGlobalAt = Date.now() + 15 * 60_000;
+    return library(ctx);
+  }
+}
+
+async function globalSearch(ctx) {
+  const key = ctx.user.key;
   const qs = new URLSearchParams({ check_cache: 'true', check_owned: 'false', metadata: 'false' });
   if (ctx.type === 'series') {
     qs.set('season', String(Number(ctx.season)));
