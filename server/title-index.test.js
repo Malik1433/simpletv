@@ -83,3 +83,34 @@ test('verified warm file can precede slow library but missing file waits for rec
   assert.ok(next[0].url.includes(hash('b')));
   assert.equal(db.torrents.listForStremId(id).length,1);
 });
+
+test('movie metadata fallback requires matching IMDb, type and year, and never handles series', async t => {
+  let backup={imdb_id:'tt833301',type:'movie',name:'Example',releaseInfo:'1928'};
+  const mock=mockFetch([
+    [/v3-cinemeta/,()=>{throw Error('offline');}],
+    [/cinemeta-live/,()=>({meta:backup})],
+  ]);
+  t.after(()=>mock.restore());
+  const m=await getMeta('movie','tt833301');
+  assert.equal(m.year,'1928');
+  assert.equal(await getMeta('movie','tt833302'),null);
+  backup={...backup,imdb_id:'tt833303',type:'series'};
+  assert.equal(await getMeta('movie','tt833303'),null);
+  backup={...backup,imdb_id:'tt833304',type:'movie',releaseInfo:undefined};
+  assert.equal(await getMeta('movie','tt833304'),null);
+  assert.equal(await getMeta('series','tt833305'),null);
+  assert.equal(mock.urls(/cinemeta-live/).length,4);
+});
+
+test('slow movie lookup accepts a verified alternate response without waiting for the primary',async t=>{
+  let finish;
+  const gate=new Promise(resolve=>{finish=resolve;});
+  const timer=setTimeout(finish,2000);
+  t.after(()=>{clearTimeout(timer);finish();});
+  const mock=mockFetch([
+    [/v3-cinemeta/,async()=>{await gate;return {meta:{name:'Primary'}};}],
+    [/cinemeta-live/,()=>({meta:{name:'Alternate',imdb_id:'tt833306',type:'movie',year:1928}})],
+  ]);
+  t.after(()=>mock.restore());
+  assert.equal((await getMeta('movie','tt833306')).name,'Alternate');
+});
