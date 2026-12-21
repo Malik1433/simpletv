@@ -147,6 +147,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
   const [provider, setProvider] = useState(initial.provider || '');
   const [providerKey, setProviderKey] = useState(initial.providerKey || '');
   const [showKey, setShowKey] = useState(false);
+  const [includeAioInstant, setIncludeAioInstant] = useState(initial.includeAioInstant === true);
   const [verifyTracks, setVerifyTracks] = useState(initial.verifyTracks === true);
   const [disableUncached, setDisableUncached] = useState(Boolean(initial.disableUncached));
   const [langFirst, setLangFirst] = useState(Boolean(initial.langFirst));
@@ -285,6 +286,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       providerKey: providerKey.trim(),
       disableUncached,
       verifyTracks,
+      includeAioInstant: provider === 'torbox' && includeAioInstant,
       maxSize,
       maxReturnPerQuality: maxReturn,
       resolutions: resOrder.filter((r) => resOn[r]),
@@ -308,7 +310,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       extraProviders: extras.filter((e) => e.provider && e.providerKey.trim()).map((e) => ({ provider: e.provider, providerKey: e.providerKey.trim() })),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, verifyTracks, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
+    [provider, providerKey, disableUncached, verifyTracks, includeAioInstant, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
   );
 
   // Inline client validation
@@ -751,6 +753,15 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
                   <div className="field-tight">
                     <label className="label" htmlFor="addons">Extra Stremio addons (one HTTPS URL per line, max 5)</label>
                     <textarea id="addons" className="input textarea" rows={3} aria-invalid={Boolean(addonsErr)} placeholder="https://example-addon.com/…/manifest.json" value={adv.addons} onChange={(e) => setA('addons')(e.target.value)} />
+                    {provider === 'torbox' && (
+                      <>
+                        <div className="row">
+                          <Switch id="aioInstant" checked={includeAioInstant} onChange={setIncludeAioInstant} />
+                          <label className="label" htmlFor="aioInstant">Include AIOStreams Instant TB links</label>
+                        </div>
+                        <p className="hint">Requires a saved configuration and your AIOStreams ElfHosted manifest above. Anyone with your install link can use these private playback links. AIOStreams reports availability.</p>
+                      </>
+                    )}
                     {addonsErr && <p className="err" role="alert">{addonsErr}</p>}
                   </div>
                 </div>

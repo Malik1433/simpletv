@@ -85,3 +85,15 @@ test('v2 database upgrades in place and shared pack labels remain episode-specif
   assert.equal(after.torrents.listForStremId('tt1:1:10')[0].title, 'From S01E10');
   after.close();
 });
+
+test('warm audio labels stay scoped to the episode and clear on refresh', () => {
+  const db = openDb(':memory:');
+  const row = {infoHash:hash('c'),title:'Show S01'};
+  db.torrents.saveForStremId('tt1:1:1',[{...row,audioLabels:['Hindi','German']}]);
+  db.torrents.saveForStremId('tt1:1:2',[row]);
+  assert.deepEqual(db.torrents.listForStremId('tt1:1:1')[0].audioLabels,['Hindi','German']);
+  assert.equal(db.torrents.listForStremId('tt1:1:2')[0].audioLabels,undefined);
+  db.torrents.saveForStremId('tt1:1:1',[row]);
+  assert.equal(db.torrents.listForStremId('tt1:1:1')[0].audioLabels,undefined);
+  db.close();
+});

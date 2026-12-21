@@ -32,8 +32,8 @@ test('getStreams builds Debridio-style stream objects for TorBox', async (t) => 
   assert.deepEqual(streams, [
     {
       name: '[TB ⚡] \nDebridCore 4k DV|HDR10+',
-      title: `${BIG}\n⚡ 📺 4k 💾 8.00 GB  \n🌐 🇬🇧|🇮🇳 · Hindi Dual`,
-      url: `https://addon.test/resolve/${encoded}/${hash('a')}?id=tt9100001`,
+      title: `${BIG}\n⚡ 📺 4k 💾 8.00 GB  \n🌐 🇬🇧|🇮🇳|English, Hindi · Hindi Dual`,
+      url: `https://addon.test/playback/${encoded}/${hash('a')}?id=tt9100001`,
       behaviorHints: { bingeGroup: `simpletv-${hash('a')}`, videoSize: 8 * 1024 ** 3, filename: BIG, cached: true },
     },
     {
@@ -89,4 +89,24 @@ test('filterAndSort: size cap, uncached hiding and per-resolution cap', () => {
   const cached = new Map([[hash('3'), false]]);
   // '1' too big, '3' uncached, then one per resolution. Unknown cache state (null) is kept.
   assert.deepEqual(filterAndSort(list, cfg, cached).map((x) => x.infoHash[0]), ['2', '4']);
+});
+
+test('TV gets explicit audio claims even for generic filenames, never Hindi from an India flag alone', async t => {
+  quiet(t);
+  const mock = mockFetch([
+    [/cinemeta/, () => ({meta:{name:"The Devil's Hour"}})],
+    [/torrentio.*tt9800055/, () => ({streams:['🇩🇪 🇮🇳','Audio: Hindi + English','Subtitles: German 🇩🇪'].map((title,i)=>({
+      infoHash:hash(String(i+1)),title,behaviorHints:{filename:'The.Devils.Hour.S01E01.1080p.MULTI.'+i+'.mkv'},
+    }))})],
+    [/checkcached/, () => ({data:['1','2','3'].map(n=>({hash:hash(n)}))})],
+  ]);
+  t.after(() => mock.restore());
+  const cfg = decodeConfig(encodeConfig({provider:'torbox',providerKey:'flag-test',preferredLang:['hindi','german']}));
+  const streams = await getStreams({type:'series',id:'tt9800055:1:1',cfg,baseUrl:'https://addon.test',useDb:false});
+  assert.equal(streams.length,3);
+  assert.match(streams[0].title,/Hindi/);
+  assert.match(streams[1].title,/German/);
+  assert.doesNotMatch(streams[1].title,/Hindi/);
+  assert.doesNotMatch(streams[2].title,/German|Hindi/);
+  assert.ok(streams.every(s=>s.url.includes('/playback/') && s.behaviorHints.cached));
 });

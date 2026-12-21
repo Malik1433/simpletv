@@ -56,3 +56,13 @@ test('file tags override misleading release languages in ranking and on screen',
   assert.match(stream.title,/Audio tags: english, 1 unknown · Subtitles: german/);
   assert.doesNotMatch(stream.title,/🇩🇪|🇮🇳/);
 });
+
+test('single episode audio labels use the selected filename, never another folder or a guessed MULTI language', () => {
+  const languages = (name, tracks) => enrich([{title:'Show.S01E01.MULTI',infoHash:'a'}], {
+    season:1, episode:1, filesMap:new Map([['a',[{path:'German/'+name,id:0,tracks}]]]),
+  })[0].languages.slice().sort();
+  assert.deepEqual(languages('Show.S01E01.Hindi.English.mkv'), ['english','hindi']);
+  assert.deepEqual(languages('Show.S01E01.Deutsch.mkv'), ['german']);
+  assert.deepEqual(languages('Show.S01E01.MULTI.mkv'), []);
+  assert.deepEqual(languages('Show.S01E01.Hindi.mkv',{audio:['english']}), ['english']);
+});

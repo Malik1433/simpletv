@@ -69,7 +69,9 @@ export function mergeResults(all, ctx) {
       continue;
     }
     const prev = byHash.get(t.infoHash);
-    if (!prev || t.seeders > prev.seeders) byHash.set(t.infoHash, t);
+    const best = !prev || t.seeders > prev.seeders ? t : prev;
+    const labels = best.audioLabels || prev?.audioLabels || t.audioLabels;
+    byHash.set(t.infoHash, labels && !best.audioLabels ? { ...best, audioLabels: labels } : best);
   }
   return [...byHash.values()];
 }
@@ -164,6 +166,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     publicPromise = snapshot.length && !force ? within(job.complete, budgetMs) : job.complete;
   }
   const combine = (pub, mine) => ({
+    ...(user?.includeAioInstant ? { direct: mine.filter(t => t.directUrl && t.source === 'AIOStreams') } : {}),
     meta, mode, torrents: mergeResults([...(pub === TIMED_OUT || !pub.length ? snapshot : pub), ...mine], ctx),
   });
   // The shared public job still owns persistence. A deadline must never

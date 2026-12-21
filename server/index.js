@@ -202,7 +202,7 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
       res.set('x-simpletv-partial', '1');
       if (!streams.length) res.set('retry-after', '2');
     }
-    res.set('cache-control', streams.length && !partial && !resolved.cfg.verifyTracks ? 'private, max-age=300' : 'private, no-store');
+    res.set('cache-control', streams.length && !partial && !resolved.cfg.includeAioInstant && !resolved.cfg.verifyTracks ? 'private, max-age=300' : 'private, no-store');
     const payload = JSON.stringify({ streams });
     res.vary('Accept-Encoding');
     if (payload.length >= 2048 && req.get('accept-encoding') && req.acceptsEncodings('gzip','identity') === 'gzip') {
@@ -222,13 +222,17 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
   }
 });
 
-async function resolveHandler(req, res) {
+async function resolveHandler(req, res, cachedOnly) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
   if (!resolved || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
   // ?p=N picks a backup debrid account (0 = primary) chosen when the list was built.
   const acct = accounts(resolved.cfg)[Number(req.query.p) || 0] || accounts(resolved.cfg)[0];
   const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
+  if (cachedOnly) {
+    if (acct.provider !== 'torbox' || !req.query.id) return res.status(400).send('Invalid playback request');
+    cfg.disableUncached = true;
+  }
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
   const contentId = req.query.id;
@@ -291,7 +295,7 @@ async function resolveHandler(req, res) {
     }
     if (err.code === 'NOT_READY') {
       inc('resolve.not_ready');
-      return res.status(503).type('text').send(err.message);
+      return res.status(503).set('retry-after','2').set('cache-control','private, no-store').type('text').send(err.message);
     }
     if (err.code === 'RATE_LIMITED') {
       inc('resolve.rate_limited');
@@ -306,8 +310,12 @@ async function resolveHandler(req, res) {
   }
 }
 const resolveLimit = ipLimit({ name: 'resolve', capacity: 30, perMs: 60_000 });
-app.get('/resolve/:config/:hash', resolveLimit, resolveHandler);
-app.get('/resolve/:config/:hash/:season/:episode', resolveLimit, resolveHandler);
+const playCached = (req, res) => resolveHandler(req, res, true);
+const resolveLink = (req, res) => resolveHandler(req, res, false);
+app.get('/playback/:config/:hash', resolveLimit, playCached);
+app.get('/playback/:config/:hash/:season/:episode', resolveLimit, playCached);
+app.get('/resolve/:config/:hash', resolveLimit, resolveLink);
+app.get('/resolve/:config/:hash/:season/:episode', resolveLimit, resolveLink);
 
 // Configure UI (React build). /configure and /:config/configure both open it;
 // the client reads an existing config from the URL to pre-fill the form.

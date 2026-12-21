@@ -104,7 +104,7 @@ test('TorBox resolve adds an unknown torrent and reports "not ready" until it fi
   const mock = mockFetch([
     [/torrents\/mylist\?bypass_cache=false/, () => ({ data: [] })],
     [/torrents\/createtorrent/, () => ({ data: { torrent_id: 9 } })],
-    [/torrents\/mylist\?id=9/, () => ({ data: { id: 9, download_finished: false, files: [] } })],
+    [/torrents\/myitem\?id=9/, () => ({ data: { id: 9, download_finished: false, files: [] } })],
   ]);
   t.after(() => mock.restore());
   await assert.rejects(getProvider('torbox', 'tb-key-notready-4').resolve(hash('d'), {}), (err) => {
@@ -169,4 +169,23 @@ test('Debrid-Link resolve reports "not ready" while the file is still downloadin
   ]);
   t.after(() => mock.restore());
   await assert.rejects(getProvider('debridlink', 'dlkey').resolve(hash('2'), {}), NotReadyError);
+});
+
+test('TorBox refreshes stale list data without creating duplicates and rejects unrelated items', async t => {
+  const h = hash('e');
+  let reads = 0;
+  const mock = mockFetch([
+    [/mylist/, () => ({data:[{id:7,hash:h,download_finished:false}]})],
+    [/myitem\?id=7&bypass_cache=true&files=true/, () => ({data:{
+      id:7, hash: ++reads > 2 ? hash('f') : h, download_finished:true,
+      files:reads === 1 ? [] : [{id:8,name:'Example.mkv',size:2000}],
+    }})],
+    [/requestdl/, () => ({data:'https://cdn.example/test'})],
+  ]);
+  t.after(() => mock.restore());
+  assert.equal(await getProvider('torbox','stale-list').resolve(h,{disableUncached:true}),'https://cdn.example/test');
+  assert.equal(reads,2);
+  await assert.rejects(getProvider('torbox','different-item').resolve(h,{disableUncached:true}), /identity mismatch/);
+  assert.equal(mock.urls(/createtorrent/).length,0);
+  assert.equal(mock.urls(/requestdl/).length,1);
 });

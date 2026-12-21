@@ -10,6 +10,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
   const out = [];
   for (let t of torrents) {
     let tracks;
+    let selectedName;
     let displayTitle = t.title;
     let size = t.size;
     let isPack = false;
@@ -19,12 +20,16 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       const picked = pickFile(files, { season, episode, strict: true, matchContent });
       if (!picked) continue; // fake/non-video torrent, or the episode is not inside
       tracks = picked.tracks;
+      selectedName = String(picked.path || picked.name || '').split(/[\\/]/).pop();
       t = { ...t, fileId: picked.id };
       isPack = files.length > 1;
       if (isPack || !displayTitle) displayTitle = picked.name || displayTitle;
       if (picked.size) size = picked.size;
     }
     const metaText = isPack ? `${t.title} ${displayTitle}` : t.title;
+    // A single video may specify audio that the release title omits.
+    const languageText = [metaText, selectedName !== displayTitle && selectedName,
+      ...(t.audioLabels || [])].filter(Boolean).join('\n');
     out.push({
       ...t,
       displayTitle: cleanDisplayTitle(displayTitle),
@@ -33,10 +38,10 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       resolution: parseResolution(metaText),
       quality: parseQuality(metaText),
       tracks,
-      languages: tracks ? tracks.audio : parseLanguages(metaText),
-      audioLabel: tracks ? null : parseAudioLabel(metaText),
-      hindi: detectHindi(tracks ? tracks.audio.join(' ') : metaText, { originCountry }),
-      urdu: detectUrdu(tracks ? tracks.audio.join(' ') : metaText, { originCountry }),
+      languages: tracks ? tracks.audio : parseLanguages(languageText),
+      audioLabel: tracks ? null : parseAudioLabel(languageText),
+      hindi: detectHindi(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),
+      urdu: detectUrdu(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),
       tags: parseTags(metaText),
       encode: parseEncode(metaText),
       audio: parseAudio(metaText),

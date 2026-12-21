@@ -1,8 +1,10 @@
 // Extra Stremio addons the user adds (e.g. a private Torrentio or Comet
 // instance). Their torrent streams (infoHash) join the pipeline and are
 // resolved through the user's own debrid like any other torrent. Direct
-// links from those addons are ignored: SimpleTV only plays what it can check.
+// links are ignored except for explicitly enabled AIOStreams Instant TB results.
 // Per user: results are never written to the shared database.
+import { matchesTitle } from '../content-match.js';
+import { matchesEpisode } from '../parse.js';
 import { safeFetchJson } from '../ssrf.js';
 import { parseSizeText } from './util.js';
 
@@ -35,6 +37,33 @@ export function parseAddonStreams(data, label) {
     });
 }
 
+const AIO = 'https://aiostreams.elfhosted.com';
+
+// Never request playback here. Keep provider URLs out of shared discovery,
+// torrent checks, logs and storage. The player receives the original URL.
+export function aioStreams(data, base, ctx) {
+  if (!ctx.user?.includeAioInstant || ctx.user.provider !== 'torbox' ||
+      !base.startsWith(AIO + '/stremio/') || !ctx.meta?.name || !Array.isArray(data?.streams)) return [];
+  const out = [];
+  for (const s of data.streams) {
+    if (typeof s?.url !== 'string' || !s.url.startsWith(AIO + '/') || s.url.length > 8192 ||
+        !/\(Instant TB\)/i.test(s.name) || /uncached|not cached|⏳/i.test(s.name)) continue;
+    let u;
+    try { u = new URL(s.url); } catch { continue; }
+    if (u.origin !== AIO || u.username || u.password || !/\/playback\/.+/.test(u.pathname)) continue;
+    const title = s.behaviorHints?.filename;
+    if (typeof title !== 'string' || title.length > 300 || /[\/\\\r\n]/.test(title) ||
+        !/\.(mkv|mp4|webm|m4v|avi|mov|ts|m2ts)$/i.test(title) ||
+        !matchesTitle(title, ctx.meta, ctx.type)) continue;
+    if (ctx.type === 'series' && !matchesEpisode(title, ctx.season, ctx.episode, {allowPack:false})) continue;
+    const size = Number(s.behaviorHints.videoSize);
+    out.push({title, directUrl:u.href, source:'AIOStreams', scope:'user',
+      size:Number.isSafeInteger(size) && size > 0 ? size : 0});
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
 export default {
   id: 'addons',
   perUser: true,
@@ -43,7 +72,8 @@ export default {
       label: `addon:${addonName(base)}`,
       run: async () => {
         const path = `/stream/${ctx.type}/${encodeURIComponent(ctx.id)}.json`;
-        return parseAddonStreams(await safeFetchJson(base + path, { timeout: 4000 }), addonName(base));
+        const data = await safeFetchJson(base + path, { timeout: 4000 });
+        return [...parseAddonStreams(data, addonName(base)), ...aioStreams(data, base, ctx)];
       },
     })),
 };
