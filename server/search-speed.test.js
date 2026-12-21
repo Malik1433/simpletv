@@ -125,3 +125,26 @@ test('one late public result cannot block three verified files and is saved for 
   assert.match(later[0].title, /2160p/);
   assert.equal(getDb().torrents.listForStremId(id).length, 4);
 });
+
+test('late-only public matches stay pending, then become available without storing an empty snapshot', async t => {
+  const id = 'tt7100059';
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const mock = mockFetch([[/cinemeta/, meta]]);
+  t.after(() => mock.restore());
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const timer = setTimeout(release, 4000);
+  t.after(() => {clearTimeout(timer);release();});
+  const sources = [{id:'slow', tasks:()=>[{run:async()=>{await gate; return [row('7')];}}]}];
+  const options = {db, sources, user:{provider:'torbox'}, previewMs:100};
+  const first = await findTorrents('movie',id,options);
+  assert.equal(first.partial,true);
+  assert.equal(first.torrents.length,0);
+  assert.equal(db.scrapes.get(id),null);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  const later = await findTorrents('movie',id,options);
+  assert.equal(later.mode,'warm');
+  assert.equal(later.torrents[0].infoHash,hash('7'));
+});
