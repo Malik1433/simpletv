@@ -84,6 +84,57 @@ export const MIGRATIONS = [
   `,
   // 5: public audio claims belong to the requested episode, not the entire pack.
   'ALTER TABLE stremid_hashes ADD COLUMN audio_labels TEXT;',
+  // 6: user accounts, sessions, subscriptions, API keys, payment webhooks, invite codes.
+  `
+  CREATE TABLE users (
+    id            TEXT PRIMARY KEY,
+    email         TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user',
+    created_at    INTEGER NOT NULL
+  );
+  CREATE TABLE sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX sessions_user ON sessions(user_id);
+  CREATE TABLE subscriptions (
+    user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    plan            TEXT NOT NULL,
+    status          TEXT NOT NULL,
+    expires_at      INTEGER,
+    provider        TEXT,
+    customer_id     TEXT,
+    external_sub_id TEXT,
+    updated_at      INTEGER NOT NULL
+  );
+  CREATE TABLE api_keys (
+    id         TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key_hash   TEXT UNIQUE NOT NULL,
+    key_prefix TEXT NOT NULL,
+    revoked    INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX api_keys_user ON api_keys(user_id);
+  CREATE TABLE payment_events (
+    event_id   TEXT PRIMARY KEY,
+    provider   TEXT NOT NULL,
+    user_id    TEXT,
+    payload    TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE invite_codes (
+    code       TEXT PRIMARY KEY,
+    plan       TEXT NOT NULL,
+    days       INTEGER,
+    max_uses   INTEGER NOT NULL DEFAULT 1,
+    uses       INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 function migrate(db) {
@@ -281,6 +332,103 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       /** Most requested ids whose last scrape is older than staleMs (for background refresh). */
       stalePopular({ staleMs, limit = 20, now = Date.now() }) {
         return popular.all(now - staleMs, limit).map((r) => ({ stremId: r.strem_id, scrapedAt: r.scraped_at, hits: r.hits }));
+      },
+    },
+
+    users: {
+      create(id, email, passwordHash, role = 'user', now = Date.now()) {
+        db.prepare('INSERT INTO users (id, email, password_hash, role, created_at) VALUES (?, ?, ?, ?, ?)').run(id, email.toLowerCase(), passwordHash, role, now);
+      },
+      getByEmail(email) {
+        return db.prepare('SELECT id, email, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE email = ?').get(email.toLowerCase()) || null;
+      },
+      getById(id) {
+        return db.prepare('SELECT id, email, role, created_at AS createdAt FROM users WHERE id = ?').get(id) || null;
+      },
+      listWithSubs(limit = 100) {
+        return db.prepare(`
+          SELECT u.id, u.email, u.role, u.created_at AS createdAt,
+                 s.plan, s.status, s.expires_at AS expiresAt, s.provider, s.updated_at AS subUpdatedAt,
+                 (SELECT key_prefix FROM api_keys k WHERE k.user_id = u.id AND k.revoked = 0 ORDER BY k.created_at DESC LIMIT 1) AS keyPrefix
+          FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id
+          ORDER BY u.created_at DESC LIMIT ?
+        `).all(limit);
+      },
+    },
+
+    sessions: {
+      create(tokenHash, userId, expiresAt, now = Date.now()) {
+        db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)').run(tokenHash, userId, expiresAt, now);
+      },
+      get(tokenHash, now = Date.now()) {
+        return db.prepare('SELECT s.user_id AS userId, s.expires_at AS expiresAt, u.email, u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?').get(tokenHash, now) || null;
+      },
+      remove(tokenHash) {
+        db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      },
+    },
+
+    subscriptions: {
+      get(userId) {
+        return db.prepare('SELECT user_id AS userId, plan, status, expires_at AS expiresAt, provider, customer_id AS customerId, external_sub_id AS externalSubId, updated_at AS updatedAt FROM subscriptions WHERE user_id = ?').get(userId) || null;
+      },
+      upsert({ userId, plan, status, expiresAt = null, provider = 'manual', customerId = null, externalSubId = null, now = Date.now() }) {
+        db.prepare(`
+          INSERT INTO subscriptions (user_id, plan, status, expires_at, provider, customer_id, external_sub_id, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET
+            plan = excluded.plan, status = excluded.status, expires_at = excluded.expires_at,
+            provider = COALESCE(excluded.provider, subscriptions.provider),
+            customer_id = COALESCE(excluded.customer_id, subscriptions.customer_id),
+            external_sub_id = COALESCE(excluded.external_sub_id, subscriptions.external_sub_id),
+            updated_at = excluded.updated_at
+        `).run(userId, plan, status, expiresAt, provider, customerId, externalSubId, now);
+      },
+    },
+
+    apiKeys: {
+      rotate(id, userId, keyHash, keyPrefix, now = Date.now()) {
+        return transaction(db, () => {
+          db.prepare('UPDATE api_keys SET revoked = 1 WHERE user_id = ? AND revoked = 0').run(userId);
+          db.prepare('INSERT INTO api_keys (id, user_id, key_hash, key_prefix, revoked, created_at) VALUES (?, ?, ?, ?, 0, ?)').run(id, userId, keyHash, keyPrefix, now);
+        });
+      },
+      getActiveForUser(userId) {
+        return db.prepare('SELECT id, key_prefix AS keyPrefix, created_at AS createdAt FROM api_keys WHERE user_id = ? AND revoked = 0 ORDER BY created_at DESC LIMIT 1').get(userId) || null;
+      },
+      lookup(keyHash) {
+        return db.prepare(`
+          SELECT k.id, k.user_id AS userId, k.revoked, s.plan, s.status, s.expires_at AS expiresAt
+          FROM api_keys k LEFT JOIN subscriptions s ON s.user_id = k.user_id
+          WHERE k.key_hash = ?
+        `).get(keyHash) || null;
+      },
+    },
+
+    paymentEvents: {
+      recordOnce(eventId, provider, userId, payload, now = Date.now()) {
+        const res = db.prepare('INSERT OR IGNORE INTO payment_events (event_id, provider, user_id, payload, created_at) VALUES (?, ?, ?, ?, ?)').run(eventId, provider, userId || null, payload ? JSON.stringify(payload) : null, now);
+        return res.changes > 0;
+      },
+      listRecent(limit = 30) {
+        return db.prepare('SELECT event_id AS eventId, provider, user_id AS userId, created_at AS createdAt FROM payment_events ORDER BY created_at DESC LIMIT ?').all(limit);
+      },
+    },
+
+    invites: {
+      create(code, plan, days = 365, maxUses = 1, now = Date.now()) {
+        db.prepare('INSERT INTO invite_codes (code, plan, days, max_uses, uses, created_at) VALUES (?, ?, ?, ?, 0, ?)').run(code, plan, days, maxUses, now);
+      },
+      redeem(code) {
+        return transaction(db, () => {
+          const row = db.prepare('SELECT code, plan, days, max_uses AS maxUses, uses FROM invite_codes WHERE code = ?').get(code);
+          if (!row || row.uses >= row.maxUses) return null;
+          db.prepare('UPDATE invite_codes SET uses = uses + 1 WHERE code = ?').run(code);
+          return row;
+        });
+      },
+      list(limit = 50) {
+        return db.prepare('SELECT code, plan, days, max_uses AS maxUses, uses, created_at AS createdAt FROM invite_codes ORDER BY created_at DESC LIMIT ?').all(limit);
       },
     },
   };

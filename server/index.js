@@ -15,7 +15,7 @@ import { isKitsuId, kitsuToImdb } from './kitsu.js';
 import { renderPreview } from './pipeline/preview.js';
 import { getStreams } from './addon.js';
 import { getProvider, NotReadyError } from './debrid.js';
-import { getDbSafe } from './db.js';
+import { getDb, getDbSafe } from './db.js';
 import { startRefresher } from './refresher.js';
 import { log } from './log.js';
 import { inc, observe, snapshot } from './metrics.js';
@@ -24,6 +24,12 @@ import { maskKey } from './secure-config.js';
 import {
   resolveConfig, accessPolicy, checkAccessCode, createStoredConfig, readForEdit, updateStoredConfig, revokeStoredConfig, ConfigError,
 } from './config-store.js';
+import {
+  PLANS, AuthError, subscriptionRequired, formatSubscription, sessionCookieHeader,
+  registerUser, loginUser, getSessionUser, logoutUser, rotateApiKey, verifyApiKey, isUserActive,
+  redeemInvite, checkAdminSecret, adminGrant, adminCreateInvite,
+  checkoutCapabilities, createCheckout, handleStripeWebhook, handleLemonWebhook,
+} from './billing.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
@@ -108,14 +114,138 @@ app.get('/:config/manifest.json', (req, res) => {
   res.json(m);
 });
 
-// ---------------- stored configs API (used by the configure page) ----------------
+// ---------------- payment webhooks (raw body required for HMAC signature verification) ----------------
+app.post('/api/billing/stripe/webhook', express.raw({ type: 'application/json', limit: '256kb' }), (req, res) => {
+  try {
+    const out = handleStripeWebhook(req.body.toString('utf8'), req.headers['stripe-signature']);
+    res.json(out);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/billing/lemonsqueezy/webhook', express.raw({ type: 'application/json', limit: '256kb' }), (req, res) => {
+  try {
+    const out = handleLemonWebhook(req.body.toString('utf8'), req.headers['x-signature']);
+    res.json(out);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
+// ---------------- stored configs, auth, billing & admin API ----------------
 const api = express.Router();
 api.use(express.json({ limit: '32kb' }));
-api.use(ipLimit({ name: 'api', capacity: 20, perMs: 60_000 }));
+api.use(ipLimit({ name: 'api', capacity: 30, perMs: 60_000 }));
+
+const isHttps = (req) => req.protocol === 'https' || req.get('x-forwarded-proto') === 'https';
 
 api.get('/info', (_req, res) => {
   const { required, legacyAllowed } = accessPolicy();
-  res.json({ version: pkg.version, accessCodeRequired: required, legacyConfigAllowed: legacyAllowed });
+  res.json({
+    version: pkg.version,
+    accessCodeRequired: required,
+    legacyConfigAllowed: legacyAllowed,
+    subscriptionRequired: subscriptionRequired(),
+    gateways: checkoutCapabilities(),
+  });
+});
+
+api.get('/billing/plans', (_req, res) => {
+  res.json({ plans: Object.values(PLANS), gateways: checkoutCapabilities() });
+});
+
+api.post('/auth/register', (req, res) => {
+  const { email, password } = req.body || {};
+  const { user, token, apiKey } = registerUser(email, password);
+  res.set('Set-Cookie', sessionCookieHeader(token, { secure: isHttps(req) }));
+  res.status(201).json({
+    user,
+    subscription: formatSubscription(null),
+    apiKey,
+    apiKeyPrefix: `${apiKey.slice(0, 12)}...${apiKey.slice(-4)}`,
+  });
+});
+
+api.post('/auth/login', (req, res) => {
+  const { email, password } = req.body || {};
+  const { user, token } = loginUser(email, password);
+  const db = getDb();
+  const sub = formatSubscription(db.subscriptions.get(user.id));
+  const key = db.apiKeys.getActiveForUser(user.id);
+  res.set('Set-Cookie', sessionCookieHeader(token, { secure: isHttps(req) }));
+  res.json({ user, subscription: sub, apiKeyPrefix: key?.keyPrefix || null });
+});
+
+api.post('/auth/logout', (req, res) => {
+  logoutUser(req);
+  res.set('Set-Cookie', sessionCookieHeader('', { maxAgeSec: 0, secure: isHttps(req) }));
+  res.status(204).end();
+});
+
+api.get('/auth/me', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) return res.json({ user: null });
+  const db = getDb();
+  const sub = formatSubscription(db.subscriptions.get(session.userId));
+  const key = db.apiKeys.getActiveForUser(session.userId);
+  res.json({
+    user: { id: session.userId, email: session.email, role: session.role },
+    subscription: sub,
+    apiKeyPrefix: key?.keyPrefix || null,
+  });
+});
+
+api.post('/account/rotate-key', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  const apiKey = rotateApiKey(session.userId);
+  res.json({ apiKey, apiKeyPrefix: `${apiKey.slice(0, 12)}...${apiKey.slice(-4)}` });
+});
+
+api.post('/account/redeem', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  const subscription = redeemInvite(session.userId, req.body?.code);
+  res.json({ subscription });
+});
+
+api.post('/billing/checkout', async (req, res, next) => {
+  try {
+    const session = getSessionUser(req);
+    if (!session) throw new AuthError('Sign in first to subscribe.', 401);
+    const out = await createCheckout({
+      user: { id: session.userId, email: session.email },
+      planId: req.body?.plan,
+      gateway: req.body?.gateway,
+      origin: baseUrl(req),
+    });
+    res.json(out);
+  } catch (err) {
+    next(err);
+  }
+});
+
+api.get('/admin/overview', (req, res) => {
+  checkAdminSecret(req);
+  const db = getDb();
+  res.json({
+    users: db.users.listWithSubs(100),
+    invites: db.invites.list(50),
+    events: db.paymentEvents.listRecent(30),
+  });
+});
+
+api.post('/admin/grant', (req, res) => {
+  checkAdminSecret(req);
+  const subscription = adminGrant(req.body || {});
+  res.json({ subscription });
+});
+
+api.post('/admin/invites', (req, res) => {
+  checkAdminSecret(req);
+  const invite = adminCreateInvite(req.body || {});
+  res.status(201).json({ invite });
 });
 
 api.post('/preview', (req, res) => {
@@ -124,8 +254,25 @@ api.post('/preview', (req, res) => {
 });
 
 api.post('/config', (req, res) => {
-  const { config, editPassword, accessCode } = req.body || {};
-  const { id, token } = createStoredConfig(config || {}, { editPassword, accessCode });
+  const { config, editPassword, accessCode, debridcoreKey } = req.body || {};
+  let ownerUserId = null;
+
+  if (debridcoreKey) {
+    const v = verifyApiKey(debridcoreKey);
+    if (!v.valid) throw new ConfigError(v.reason, 403);
+    if (subscriptionRequired() && !v.active) throw new ConfigError(v.reason, 403);
+    ownerUserId = v.userId;
+  } else if (subscriptionRequired()) {
+    const session = getSessionUser(req);
+    const subOk = session && isUserActive(session.userId);
+    if (subOk) {
+      ownerUserId = session.userId;
+    } else if (!accessCode || !accessPolicy().required || !checkAccessCode(accessCode)) {
+      throw new ConfigError('Active DebridCore subscription or API key required. Sign in at Account & Plans.', 403);
+    }
+  }
+
+  const { id, token } = createStoredConfig(config || {}, { editPassword, accessCode, ownerUserId });
   inc('config.created');
   res.status(201).json({ id, token, manifestUrl: `${baseUrl(req)}/${token}/manifest.json` });
 });
@@ -154,7 +301,7 @@ api.delete('/config/:id', (req, res) => {
 });
 
 api.use((err, _req, res, _next) => {
-  if (err instanceof ConfigError) return res.status(err.status).json({ error: err.message });
+  if (err instanceof ConfigError || err instanceof AuthError) return res.status(err.status).json({ error: err.message });
   if (err?.type === 'entity.parse.failed' || err?.type === 'entity.too.large') return res.status(400).json({ error: 'Bad request body' });
   log.error('[api]', err);
   res.status(500).json({ error: 'Server error' });
@@ -175,6 +322,15 @@ function getClientIp(req) {
 app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
+  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+    return res.set('cache-control', 'private, no-store').json({
+      streams: [{
+        name: 'DebridCore\n[Expired]',
+        title: `Subscription expired — renew at ${baseUrl(req)}/#account`,
+        externalUrl: `${baseUrl(req)}/#account`,
+      }],
+    });
+  }
   let { type } = req.params;
   let id = req.params.id;
   if (!['movie', 'series', 'anime'].includes(type)) return res.json({ streams: [] });

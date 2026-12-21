@@ -70,6 +70,8 @@ const Icon = {
   help: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10" /><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01" /></svg>,
   github: <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-6 0-1.2.5-2.3 1.2-3.1-.1-.4-.5-1.6.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0C17.3 4.7 18.3 5 18.3 5c.7 1.6.2 2.8.1 3.2.8.8 1.2 1.9 1.2 3.1 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5Z" /></svg>,
   eye: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>,
+  user: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>,
+  card: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="14" x="2" y="5" rx="2" /><line x1="2" x2="22" y1="10" y2="10" /></svg>,
 };
 
 /* ------------------------------ configure form ----------------------------- */
@@ -115,9 +117,11 @@ function Unlock({ id, onUnlock }) {
 function ConfigurePage({ toast }) {
   const storedId = useMemo(() => storedIdFromLocation(), []);
   const [info, setInfo] = useState(null);
+  const [me, setMe] = useState(null);
   const [unlocked, setUnlocked] = useState(null);
   useEffect(() => {
     api('GET', '/info').then(setInfo).catch(() => setInfo({}));
+    api('GET', '/auth/me').then(setMe).catch(() => setMe({}));
   }, []);
   if (storedId && !unlocked) return <Unlock id={storedId} onUnlock={setUnlocked} />;
   return (
@@ -125,6 +129,7 @@ function ConfigurePage({ toast }) {
       key={unlocked ? 'edit' : 'new'}
       toast={toast}
       info={info || {}}
+      me={me || {}}
       storedId={unlocked ? storedId : null}
       editPassword={unlocked?.editPassword || ''}
       initial={unlocked?.config || configFromLocation() || {}}
@@ -132,9 +137,10 @@ function ConfigurePage({ toast }) {
   );
 }
 
-function Configure({ toast, info, storedId, editPassword: unlockedPassword, initial }) {
+function Configure({ toast, info, me, storedId, editPassword: unlockedPassword, initial }) {
   const editing = Boolean(storedId);
   const [accessCode, setAccessCode] = useState('');
+  const [debridcoreKey, setDebridcoreKey] = useState('');
   const [editPassword, setEditPassword] = useState('');
   const [install, setInstall] = useState(null); // { sig, url }
   const [busy, setBusy] = useState(false);
@@ -324,10 +330,15 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       ? 'Each addon URL must start with https://'
       : '';
 
+  const hasActiveAccount = Boolean(me?.subscription?.active);
+  const needsSubOrKey = Boolean(!editing && info.subscriptionRequired && !hasActiveAccount && !info.accessCodeRequired);
   const noResolutions = config.resolutions.length === 0;
   const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions);
-  const ready = Boolean(provider && config.providerKey && !hasFieldErrors && (editing || !info.accessCodeRequired || accessCode.trim()));
-  const sig = JSON.stringify([config, accessCode, editPassword]);
+  const ready = Boolean(
+    provider && config.providerKey && !hasFieldErrors
+    && (editing || hasActiveAccount || debridcoreKey.trim() || (!needsSubOrKey && (!info.accessCodeRequired || accessCode.trim()))),
+  );
+  const sig = JSON.stringify([config, accessCode, debridcoreKey, editPassword]);
   const httpsUrl = install && install.sig === sig ? install.url : '';
   const installUrl = httpsUrl ? httpsUrl.replace(/^https?:\/\//, 'stremio://') : '';
 
@@ -335,7 +346,12 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
     setBusy(true);
     setApiError('');
     try {
-      const { manifestUrl } = await api('POST', '/config', { config, accessCode: accessCode.trim(), editPassword: editPassword || undefined });
+      const { manifestUrl } = await api('POST', '/config', {
+        config,
+        accessCode: accessCode.trim(),
+        debridcoreKey: debridcoreKey.trim() || undefined,
+        editPassword: editPassword || undefined,
+      });
       setInstall({ sig, url: manifestUrl });
       toast('Install link ready');
     } catch (err) {
@@ -446,6 +462,31 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
             )}
             {editing && <span className="hint">Leave the key as it is to keep your saved key.</span>}
           </div>
+
+          {!editing && info.subscriptionRequired && (
+            hasActiveAccount ? (
+              <div className="row-between" style={{ padding: '0.6rem 0.75rem', borderWidth: '1px', borderRadius: 'calc(var(--radius) - 2px)' }}>
+                <span className="hint" style={{ margin: 0 }}>Signed in as <b>{me.user?.email}</b></span>
+                <span className="badge badge-ok">Active · {me.subscription?.plan}</span>
+              </div>
+            ) : (
+              <div className="field">
+                <label className="label" htmlFor="dc_key">DebridCore API Key</label>
+                <input
+                  id="dc_key"
+                  className="input"
+                  autoComplete="off"
+                  spellCheck="false"
+                  value={debridcoreKey}
+                  onChange={(e) => setDebridcoreKey(e.target.value)}
+                  placeholder="dc_live_..."
+                />
+                <span className="hint">
+                  Need a key? <a href="#account">Sign in or subscribe</a> (or <a href="#pricing">view plans</a>).
+                </span>
+              </div>
+            )
+          )}
 
           {!editing && info.accessCodeRequired && (
             <div className="field">
@@ -874,7 +915,445 @@ function Faq() {
   );
 }
 
-const PAGES = { configure: ConfigurePage, guide: Guide, faq: Faq };
+function Pricing({ toast }) {
+  const [busyPlan, setBusyPlan] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const plans = [
+    {
+      id: 'monthly', name: 'Monthly', price: '$2.99', per: '/month',
+      features: ['All 5 debrid providers', 'Hindi, Urdu & custom presets', 'Encrypted install links', 'Stremio, Nuvio, Omni & Chillio'],
+    },
+    {
+      id: 'yearly', name: 'Yearly', price: '$9.99', per: '/year', featured: true, badge: 'Best value',
+      features: ['Everything in Monthly', 'Save 72% vs monthly billing', 'Backup debrid failover', 'Priority scraper & cache updates'],
+    },
+    {
+      id: 'lifetime', name: 'Lifetime', price: '$49.99', per: 'one-time',
+      features: ['Never expires, no renewals', 'All future DebridCore addons', 'Custom stream text templates', 'Direct API key access'],
+    },
+  ];
+
+  const subscribe = async (planId) => {
+    setBusyPlan(planId);
+    setNotice('');
+    try {
+      const me = await api('GET', '/auth/me');
+      if (!me?.user) {
+        window.location.hash = 'account';
+        toast('Sign in or create an account first');
+        return;
+      }
+      const res = await api('POST', '/billing/checkout', { plan: planId });
+      if (res.url) {
+        window.location.href = res.url;
+      } else {
+        setNotice(res.message || 'Redeem an invite code in Account or contact admin to activate.');
+      }
+    } catch (err) {
+      setNotice(err.message);
+    } finally {
+      setBusyPlan('');
+    }
+  };
+
+  return (
+    <div className="page-wide">
+      <section className="hero">
+        <h1>Fast, filtered debrid streams for Stremio, Nuvio &amp; Chillio</h1>
+        <p>Connect your existing Real-Debrid, TorBox, AllDebrid, Premiumize, or Debrid-Link account. Filter out cams, rank Hindi/Urdu/4K releases first, and keep your API keys encrypted.</p>
+        <div className="hero-actions">
+          <a href="#account" className="btn">Get started</a>
+          <a href="#configure" className="btn btn-ghost">Configure addon</a>
+        </div>
+      </section>
+
+      {notice && <div className="notice" role="status">{notice}</div>}
+
+      <section className="pricing-grid" aria-label="Subscription plans">
+        {plans.map((p) => (
+          <div key={p.id} className={`plan${p.featured ? ' plan-featured' : ''}`}>
+            <div className="plan-head">
+              <h2 className="plan-name">{p.name}</h2>
+              {p.badge && <span className="badge badge-blue">{p.badge}</span>}
+            </div>
+            <div className="plan-price">{p.price} <span>{p.per}</span></div>
+            <ul className="plan-list">
+              {p.features.map((f) => <li key={f}>{f}</li>)}
+            </ul>
+            <button
+              id={`plan-${p.id}-btn`}
+              type="button"
+              className={`btn${p.featured ? ' btn-blue' : ''}`}
+              disabled={busyPlan === p.id}
+              onClick={() => subscribe(p.id)}
+            >
+              {busyPlan === p.id ? 'Opening…' : `Choose ${p.name}`}
+            </button>
+          </div>
+        ))}
+      </section>
+
+      <div className="card">
+        <span className="label">Important notice</span>
+        <p className="hint" style={{ margin: '0.4rem 0 0' }}>
+          DebridCore is not a debrid provider or IPTV service and hosts no media. You must bring your own active debrid account (Real-Debrid, TorBox, AllDebrid, Premiumize, or Debrid-Link).
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function Account({ toast }) {
+  const [loading, setLoading] = useState(true);
+  const [me, setMe] = useState(null);
+  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [rawKey, setRawKey] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const loadMe = () => {
+    setLoading(true);
+    api('GET', '/auth/me')
+      .then((d) => setMe(d?.user ? d : null))
+      .catch(() => setMe(null))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => { loadMe(); }, []);
+
+  const submitAuth = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const data = await api('POST', mode === 'register' ? '/auth/register' : '/auth/login', { email, password });
+      setMe(data);
+      if (data.apiKey) setRawKey(data.apiKey);
+      toast(mode === 'register' ? 'Account created' : 'Signed in');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rotateKey = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const data = await api('POST', '/account/rotate-key', {});
+      setRawKey(data.apiKey);
+      setMe((m) => (m ? { ...m, apiKeyPrefix: data.apiKeyPrefix } : m));
+      toast('New API key generated');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const redeem = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const { subscription } = await api('POST', '/account/redeem', { code: inviteCode });
+      setMe((m) => (m ? { ...m, subscription } : m));
+      setInviteCode('');
+      toast('Subscription activated');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const logout = async () => {
+    await api('POST', '/auth/logout', {}).catch(() => {});
+    setMe(null);
+    setRawKey('');
+    toast('Signed out');
+  };
+
+  const copyKey = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('API key copied');
+    } catch {
+      toast('Copy failed — select manually');
+    }
+  };
+
+  if (loading) return <div className="card card-narrow"><p className="hint">Loading account…</p></div>;
+
+  if (!me) {
+    return (
+      <div className="card card-narrow">
+        <h1 className="card-title">{mode === 'register' ? 'Create your DebridCore account' : 'Sign in to DebridCore'}</h1>
+        <p className="card-sub">Manage your subscription and DebridCore API key.</p>
+        <form className="form" onSubmit={submitAuth}>
+          <div className="field">
+            <label className="label" htmlFor="auth_email">Email</label>
+            <input id="auth_email" type="email" className="input" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          </div>
+          <div className="field">
+            <label className="label" htmlFor="auth_pw">Password</label>
+            <input id="auth_pw" type="password" className="input" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" />
+          </div>
+          {error && <p className="err" role="alert">{error}</p>}
+          <button id="auth-submit-btn" type="submit" className="btn" disabled={busy}>
+            {busy ? 'Please wait…' : mode === 'register' ? 'Create account' : 'Sign in'}
+          </button>
+        </form>
+        <p className="hint" style={{ marginTop: '1rem' }}>
+          {mode === 'register' ? (
+            <>Already have an account? <button type="button" className="btn-ghost" style={{ border: 0, padding: 0, textDecoration: 'underline' }} onClick={() => { setMode('login'); setError(''); }}>Sign in</button></>
+          ) : (
+            <>New here? <button type="button" className="btn-ghost" style={{ border: 0, padding: 0, textDecoration: 'underline' }} onClick={() => { setMode('register'); setError(''); }}>Create an account</button></>
+          )}
+        </p>
+      </div>
+    );
+  }
+
+  const sub = me.subscription || {};
+  return (
+    <div className="page-wide">
+      <div className="card">
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
+          <div>
+            <h1 className="card-title" style={{ marginBottom: '0.2rem' }}>Account</h1>
+            <p className="hint" style={{ margin: 0 }}>{me.user.email}</p>
+          </div>
+          <button type="button" className="btn btn-ghost" onClick={logout}>Sign out</button>
+        </div>
+
+        <div className="form">
+          <div className="field">
+            <div className="row-between">
+              <span className="label label-lg">Subscription</span>
+              <span className={`badge ${sub.active ? 'badge-ok' : ''}`}>
+                {sub.active ? `Active · ${sub.plan}` : 'Inactive'}
+              </span>
+            </div>
+            <p className="hint" style={{ margin: 0 }}>
+              {sub.active
+                ? sub.expiresAt ? `Valid until ${new Date(sub.expiresAt).toLocaleDateString()}` : 'Lifetime access — never expires.'
+                : 'No active subscription yet. Choose a plan or redeem an invite code below.'}
+            </p>
+            {!sub.active && (
+              <div className="hero-actions">
+                <a href="#pricing" className="btn btn-blue">View plans</a>
+              </div>
+            )}
+          </div>
+
+          <div className="field">
+            <span className="label label-lg">DebridCore API Key</span>
+            <p className="hint" style={{ margin: 0 }}>Use this key in Configure (or AIOStreams). Rotating invalidates your previous key immediately.</p>
+            {rawKey ? (
+              <div className="key-box">
+                <code>{rawKey}</code>
+                <button type="button" className="btn btn-ghost" onClick={() => copyKey(rawKey)}>Copy</button>
+              </div>
+            ) : (
+              <div className="key-box">
+                <code>{me.apiKeyPrefix || 'No active key'}</code>
+              </div>
+            )}
+            <div className="hero-actions">
+              <button id="rotate-key-btn" type="button" className="btn btn-ghost" disabled={busy} onClick={rotateKey}>Rotate API key</button>
+              <a href="#configure" className="btn">Configure addon</a>
+            </div>
+          </div>
+
+          <form className="field" onSubmit={redeem}>
+            <label className="label" htmlFor="invite_code">Redeem invite or gift code</label>
+            <div className="row">
+              <input id="invite_code" className="input" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
+              <button type="submit" className="btn" style={{ width: 'auto' }} disabled={!inviteCode.trim() || busy}>Redeem</button>
+            </div>
+          </form>
+
+          {error && <p className="err" role="alert">{error}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Admin({ toast }) {
+  const [secret, setSecret] = useState(() => sessionStorage.getItem('dc_admin_secret') || '');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [grantEmail, setGrantEmail] = useState('');
+  const [grantPlan, setGrantPlan] = useState('yearly');
+  const [grantStatus, setGrantStatus] = useState('active');
+  const [grantDays, setGrantDays] = useState('365');
+  const [invPlan, setInvPlan] = useState('yearly');
+  const [invDays, setInvDays] = useState('365');
+  const [invUses, setInvUses] = useState('1');
+
+  const load = async (sec = secret) => {
+    setError('');
+    try {
+      const res = await fetch('/api/admin/overview', { headers: { 'x-admin-secret': sec } });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      sessionStorage.setItem('dc_admin_secret', sec);
+      setData(json);
+    } catch (err) {
+      setError(err.message);
+      setData(null);
+    }
+  };
+
+  useEffect(() => {
+    if (secret) load(secret);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const grant = async (e) => {
+    e.preventDefault();
+    setError('');
+    try {
+      const res = await fetch('/api/admin/grant', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ email: grantEmail, plan: grantPlan, status: grantStatus, days: Number(grantDays) || 365 }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      toast(`Updated ${grantEmail}`);
+      setGrantEmail('');
+      load();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const makeInvite = async (e) => {
+    e.preventDefault();
+    setError('');
+    try {
+      const res = await fetch('/api/admin/invites', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ plan: invPlan, days: Number(invDays) || 365, maxUses: Number(invUses) || 1 }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      toast(`Invite created: ${json.invite.code}`);
+      load();
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  if (!data) {
+    return (
+      <div className="card card-narrow">
+        <h1 className="card-title">Admin</h1>
+        <p className="card-sub">Enter your server ADMIN_SECRET to manage subscribers and invite codes.</p>
+        <form className="form" onSubmit={(e) => { e.preventDefault(); load(secret); }}>
+          <div className="field">
+            <label className="label" htmlFor="admin_sec">Admin secret</label>
+            <input id="admin_sec" type="password" className="input" value={secret} onChange={(e) => setSecret(e.target.value)} />
+          </div>
+          {error && <p className="err" role="alert">{error}</p>}
+          <button type="submit" className="btn" disabled={!secret}>Unlock admin</button>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page-wide">
+      <div className="card">
+        <div className="row-between" style={{ marginBottom: '1rem' }}>
+          <h1 className="card-title" style={{ margin: 0 }}>Admin Panel</h1>
+          <button type="button" className="btn btn-ghost" onClick={() => load()}>Refresh</button>
+        </div>
+        {error && <p className="err" role="alert">{error}</p>}
+
+        <div className="grid-2" style={{ gap: '1.25rem', marginBottom: '1.5rem' }}>
+          <form className="form" onSubmit={grant}>
+            <span className="label label-lg">Grant / Update Subscription</span>
+            <input className="input" type="email" required placeholder="User email" value={grantEmail} onChange={(e) => setGrantEmail(e.target.value)} />
+            <div className="grid-2">
+              <select className="select" value={grantPlan} onChange={(e) => setGrantPlan(e.target.value)}>
+                <option value="monthly">Monthly</option>
+                <option value="yearly">Yearly</option>
+                <option value="lifetime">Lifetime</option>
+              </select>
+              <select className="select" value={grantStatus} onChange={(e) => setGrantStatus(e.target.value)}>
+                <option value="active">Active</option>
+                <option value="expired">Expired</option>
+              </select>
+            </div>
+            <input className="input" type="number" min="1" placeholder="Days (ignored for lifetime)" value={grantDays} onChange={(e) => setGrantDays(e.target.value)} />
+            <button type="submit" className="btn">Save subscription</button>
+          </form>
+
+          <form className="form" onSubmit={makeInvite}>
+            <span className="label label-lg">Generate Invite Code</span>
+            <select className="select" value={invPlan} onChange={(e) => setInvPlan(e.target.value)}>
+              <option value="monthly">Monthly</option>
+              <option value="yearly">Yearly</option>
+              <option value="lifetime">Lifetime</option>
+            </select>
+            <div className="grid-2">
+              <input className="input" type="number" min="1" placeholder="Days" value={invDays} onChange={(e) => setInvDays(e.target.value)} />
+              <input className="input" type="number" min="1" placeholder="Max uses" value={invUses} onChange={(e) => setInvUses(e.target.value)} />
+            </div>
+            <button type="submit" className="btn btn-blue">Create invite code</button>
+          </form>
+        </div>
+
+        <span className="label label-lg">Users ({data.users.length})</span>
+        <div className="table-wrap" style={{ margin: '0.5rem 0 1.5rem' }}>
+          <table className="tbl">
+            <thead><tr><th>Email</th><th>Plan</th><th>Status</th><th>Expires</th><th>API Key</th></tr></thead>
+            <tbody>
+              {data.users.map((u) => (
+                <tr key={u.id}>
+                  <td>{u.email}</td>
+                  <td>{u.plan || '—'}</td>
+                  <td>{u.status || 'inactive'}</td>
+                  <td>{u.expiresAt ? new Date(u.expiresAt).toLocaleDateString() : u.plan === 'lifetime' ? 'Never' : '—'}</td>
+                  <td><code>{u.keyPrefix || '—'}</code></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <span className="label label-lg">Invite Codes ({data.invites.length})</span>
+        <div className="table-wrap" style={{ marginTop: '0.5rem' }}>
+          <table className="tbl">
+            <thead><tr><th>Code</th><th>Plan</th><th>Days</th><th>Uses</th></tr></thead>
+            <tbody>
+              {data.invites.map((i) => (
+                <tr key={i.code}>
+                  <td><code>{i.code}</code></td>
+                  <td>{i.plan}</td>
+                  <td>{i.days ?? 'Lifetime'}</td>
+                  <td>{i.uses} / {i.maxUses}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const PAGES = { pricing: Pricing, account: Account, configure: ConfigurePage, guide: Guide, faq: Faq, admin: Admin };
 
 export default function App() {
   const { isDark, toggle } = useTheme();
@@ -890,7 +1369,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    document.title = { configure: 'Addon - DebridCore', guide: 'Install guide - DebridCore', faq: 'FAQ - DebridCore' }[page];
+    document.title = {
+      pricing: 'Plans & Pricing - DebridCore',
+      account: 'Account - DebridCore',
+      configure: 'Addon - DebridCore',
+      guide: 'Install guide - DebridCore',
+      faq: 'FAQ - DebridCore',
+      admin: 'Admin - DebridCore',
+    }[page];
   }, [page]);
 
   const toast = (msg) => {
@@ -903,6 +1389,8 @@ export default function App() {
   const Page = PAGES[page];
   const nav = [
     { id: 'configure', label: 'Configure', icon: Icon.puzzle },
+    { id: 'pricing', label: 'Pricing', icon: Icon.card },
+    { id: 'account', label: 'Account', icon: Icon.user },
     { id: 'guide', label: 'Install guide', icon: Icon.book },
     { id: 'faq', label: 'FAQ', icon: Icon.help },
   ];
@@ -925,7 +1413,9 @@ export default function App() {
             <div className="nav-sep" />
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
-          <div className="sidebar-foot">Self-hosted · your API key is stored encrypted</div>
+          <div className="sidebar-foot">
+            Self-hosted · encrypted keys · <a href="#admin" style={{ textDecoration: 'underline' }}>Admin</a>
+          </div>
         </div>
       </aside>
 

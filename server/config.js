@@ -108,6 +108,7 @@ export function normalizeConfig(raw = {}) {
     addons: (Array.isArray(raw.addons) ? raw.addons : []).map(addonBase).filter(Boolean).slice(0, MAX_ADDONS),
     // Backup debrid accounts (Phase 5): a torrent cached on any of them plays from there.
     extraProviders: normalizeExtras(raw.extraProviders, provider),
+    ...(raw.ownerUserId && /^u_[A-Za-z0-9_-]{8,32}$/.test(raw.ownerUserId) ? { ownerUserId: raw.ownerUserId } : {}),
   };
 }
 

@@ -110,9 +110,9 @@ export function resolveConfig(token) {
   return cfg ? { cfg, token, stored: false } : null;
 }
 
-export function createStoredConfig(raw, { editPassword, accessCode } = {}) {
-  if (!checkAccessCode(accessCode)) throw new ConfigError('Wrong access code', 403);
-  const cfg = normalizeConfig(raw);
+export function createStoredConfig(raw, { editPassword, accessCode, ownerUserId } = {}) {
+  if (!ownerUserId && !checkAccessCode(accessCode)) throw new ConfigError('Wrong access code', 403);
+  const cfg = normalizeConfig({ ...raw, ...(ownerUserId ? { ownerUserId } : {}) });
   if (!isUsable(cfg)) throw new ConfigError('Pick a provider and enter its API key');
   validate(cfg);
   if (editPassword && String(editPassword).length < 6) throw new ConfigError('Edit password must be at least 6 characters');
@@ -153,6 +153,7 @@ export function readForEdit(id, editPassword) {
 export function updateStoredConfig(id, raw, editPassword) {
   const hit = authorize(id, editPassword);
   const next = { ...raw };
+  if (hit.raw.ownerUserId) next.ownerUserId = hit.raw.ownerUserId;
   if (!next.providerKey || isMasked(next.providerKey)) next.providerKey = hit.raw.providerKey;
   if (Array.isArray(next.extraProviders)) {
     const old = Array.isArray(hit.raw.extraProviders) ? hit.raw.extraProviders : [];
