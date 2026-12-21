@@ -68,6 +68,34 @@ class Release(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 r.green('b'*40)
 
+    def test_reviewed_overlay_only(self):
+        live=r.LIVE
+        (live/'.simpletv-release').write_text(r.OVERLAY_BASE)
+        (live/'release/server').mkdir(parents=True)
+        (live/'release/server/config.js').write_text('unchanged')
+        (live/'.fingerprint').write_text(r.fingerprint(live/'release'))
+        (live/'server').mkdir()
+        entry=live/'server/index.js'
+        entry.write_text(r.LAUNCHER)
+        r.verify_source()
+        entry.write_text('other app')
+        with self.assertRaisesRegex(RuntimeError,'Unrecognized application'):
+            r.verify_source()
+        with patch.dict(r.OVERLAY,{'server/index.js':r.hashlib.sha256(entry.read_bytes()).hexdigest()}):
+            local=live/'server/config.js'
+            local.write_text('unchanged')
+            r.verify_source()
+            local.write_text('user edit')
+            with self.assertRaisesRegex(RuntimeError,'Review local source'):
+                r.verify_source()
+            local.unlink()
+            local.symlink_to(entry)
+            with self.assertRaisesRegex(RuntimeError,'Linked source'):
+                r.verify_source()
+            (live/'.simpletv-release').write_text('a'*40)
+            with self.assertRaisesRegex(RuntimeError,'Launcher changed'):
+                r.verify_source()
+
     def test_changed_release(self):
         (r.LIVE/'.simpletv-release').touch()
         (r.LIVE/'release').mkdir()

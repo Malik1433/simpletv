@@ -100,12 +100,58 @@ def fingerprint(tree):
         h.update(str(path.relative_to(tree)).encode()+b'\0'+value+b'\0')
     return h.hexdigest()
 
+# A single known installation has the DebridCore source tree overlaid on
+# the PM2 launcher. Its original 6500e218 release remains fingerprinted.
+# Only the reviewed rebrand and UI changes from 0eac0ba0 may differ.
+OVERLAY_BASE = '6500e2182e2419f1f0c8eaef1774ad19d44ba682'
+OVERLAY = {
+    'server/index.js': 'ada750beaa59b4d9dc698b4dd0215ae11b07ae1dee3d8f78cbd727a6514c67e3',
+    'server/pipeline/format.js': '5c457cc032ef58dec55db677f3d0205e03a8abe34d94d6668e7f3d65ae0f902d',
+    'server/routes.test.js': 'c6bb6d38dc3987bcf7d3ab78a7608b9f6c9b88bf04587b9ac973b4f9c3954ae6',
+    'server/streams.test.js': '837d998a33d2213d03619cdcb569757f9b88f96320eb2eb73df5a26744ed31d4',
+    'web/index.html': '801b22b48bee960d7c468b25b93a27375a4bc1a052a6fffe7e180a6bfd33bdd0',
+    'web/src/App.jsx': '6ead253e6678afd3e2658638f71e782534e94a275ae413f3634dcd96f901c3fc',
+    'web/src/index.css': '89ba0a78d8e0ac1bfbdf183b9a58780838d86060e6def647ccb6882e3e11d3a0',
+}
+
+def verify_overlay():
+    require((LIVE/'.simpletv-release').read_text().strip()==OVERLAY_BASE, 'Launcher changed')
+    entry=LIVE/'server/index.js'
+    require(entry.is_file() and not entry.is_symlink() and
+            hashlib.sha256(entry.read_bytes()).hexdigest()==OVERLAY['server/index.js'],
+            'Unrecognized application entry point')
+    for folder in ('server','web','web/src','web/public'):
+        require(not (LIVE/folder).is_symlink(), 'Linked source folder: '+folder)
+    paths=[LIVE/name for name in ('package.json','package-lock.json')]
+    for folder in ('server','web/src','web/public'):
+        paths.extend((LIVE/folder).rglob('*'))
+    if (LIVE/'web').is_dir():
+        paths.extend((LIVE/'web').glob('*'))
+    for path in paths:
+        name=path.relative_to(LIVE).as_posix()
+        if name in ('web/node_modules','web/dist'):
+            continue
+        require(not path.is_symlink(), 'Linked source: '+name)
+        if path.is_dir() or not path.exists():
+            continue
+        require(path.is_file(), 'Unexpected source type: '+name)
+        old=LIVE/'release'/name
+        content=path.read_bytes()
+        if old.is_file() and not old.is_symlink() and old.read_bytes()==content:
+            continue
+        require(hashlib.sha256(content).hexdigest()==OVERLAY.get(name),
+                'Review local source before deployment: '+name)
+    print('Verified DebridCore overlay. The original directory is retained on switch.')
+
 def verify_source():
     # Compare every tracked live file byte-for-byte, including unstaged edits.
     managed = (LIVE/'.simpletv-release').exists()
     if managed:
         require(fingerprint(LIVE/'release')==(LIVE/'.fingerprint').read_text(),'Release files changed')
-        require((LIVE/'server/index.js').read_text()==LAUNCHER,'Launcher changed')
+        entry=LIVE/'server/index.js'
+        require(not (LIVE/'server').is_symlink() and not entry.is_symlink(), 'Linked launcher')
+        if entry.read_text()!=LAUNCHER:
+            verify_overlay()
         return
     require(run('git','rev-parse','HEAD',cwd=LIVE)==BASE,'Unexpected live revision')
     require(not run('git','ls-files','--others','--exclude-standard',cwd=LIVE),'Review untracked files')
