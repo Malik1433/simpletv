@@ -42,7 +42,17 @@ export async function getStreams(request) {
   };
   if (batch.complete) {
     const previewAt = Date.now();
-    const early = await prepareStreams(batch, request, true);
+    const preview = await prepareStreams(batch, request, true);
+    let early = preview?.good ? preview.streams : null;
+    if (preview && !preview.good) {
+      const final = await batch.waitForTail();
+      if (final) {
+        batch = final;
+      } else {
+        inc('stream.public_tail');
+        early = preview.streams;
+      }
+    }
     if (early) {
       inc('stream.early');
       observe('discovery', previewAt - start);
@@ -50,7 +60,7 @@ export async function getStreams(request) {
       return finish(early);
     }
     inc('stream.waited_for_more');
-    batch = await batch.complete;
+    if (batch.complete) batch = await batch.complete;
   }
   observe('discovery', Date.now() - start);
   return finish(await prepareStreams(batch, request, false));
@@ -90,21 +100,25 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
 
   const [, season, episode] = id.split(':');
   const list = filterAndSort(torrents, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
+  let good = false;
   if (preview) {
     const cached = list.filter(t => t.cached === true && filesMap.get(t.infoHash)?.length);
     const preferred = cfg.preferredLang?.[0];
     // Leave room for better late matches. Treat 4K as sufficient when 8K
     // leads the default resolution list. Do not trade a preferred dub for speed.
     const top = cfg.resolutions[0];
-    const good = cached.some(t => (t.resolution === top || (top === '8k' && t.resolution === '4k')) &&
+    good = cached.some(t => (t.resolution === top || (top === '8k' && t.resolution === '4k')) &&
       (!preferred || t.languages.includes(preferred)));
-    if (cached.length < 3 || !good) return null;
+    if (cached.length < 3) return null;
+    // Keep an explicit language-first choice, even when the last source is slow.
+    if (!good && cfg.langFirst && preferred && !cached.some(t => t.languages.includes(preferred))) return null;
   }
   const ctx = { baseUrl, contentId: id, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
-  return list.map((t) => {
+  const streams = list.map((t) => {
     const idx = pick.get(t.infoHash) || 0;
     if (!idx) return formatStream(t, ctx);
     const s = formatStream(t, { ...ctx, providerShort: PROVIDER_SHORT[accts[idx].provider] });
     return { ...s, url: `${s.url}&p=${idx}` };
   });
+  return preview ? { streams, good } : streams;
 }

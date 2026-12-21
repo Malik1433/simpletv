@@ -65,11 +65,13 @@ export function mergeResults(all, ctx) {
   return [...byHash.values()];
 }
 
-async function runTasks(sources, ctx, ready) {
+async function runTasks(sources, ctx, progress) {
   const tasks = sources.flatMap((s) => s.tasks(ctx).map((t) => ({ ...t, sourceId: s.id })));
+  progress.pending = tasks.length;
   return (await Promise.all(tasks.map(async (t) => {
     const rows = await settle(t.label, t.run, t.sourceId);
-    if (ready && Array.isArray(rows)) ready.push(rows);
+    progress.pending--;
+    if (Array.isArray(rows)) progress.rows.push(rows);
     return rows;
   }))).flat();
 }
@@ -116,7 +118,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const publicSources = sources.filter((s) => !s.perUser);
   const userSources = sources.filter((s) => s.perUser);
   // Private rows belong only to this request. A shared job has public inputs only.
-  const privateRows = [];
+  const privateRows = { rows: [], pending: 0 };
   const userPromise = runTasks(userSources, ctx, privateRows);
   const record = db?.scrapes.get(id);
   const snapshot = db ? mergeResults(db.torrents.listForStremId(id, { maxAgeMs: 7 * 24 * 3600_000 }), ctx) : [];
@@ -124,7 +126,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const mode = fresh ? 'warm' : snapshot.length ? 'stale' : 'cold';
   inc('discovery.' + mode);
   let publicPromise;
-  let publicRows = [];
+  let publicRows = { rows: [], pending: 0 };
   if (fresh) {
     db.scrapes.hit(id);
     publicPromise = Promise.resolve(snapshot);
@@ -159,8 +161,18 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   if (!force && previewMs > 0) {
     const first = await within(complete, (fresh ? Math.min(350, previewMs) : previewMs) - (Date.now() - started));
     if (first !== TIMED_OUT) return first;
-    const early = combine([...snapshot, ...publicRows.flat()], privateRows.flat());
-    if (early.torrents.length >= 3) return { ...early, complete };
+    const early = combine([...snapshot, ...publicRows.rows.flat()], privateRows.rows.flat());
+    if (early.torrents.length >= 3) {
+      // Only relax the wait for one lagging public task. Keep waiting for
+      // private sources and let the shared job persist its complete result.
+      const lastPublic = !fresh && privateRows.pending === 0 && publicRows.pending === 1;
+      const waitForTail = async () => {
+        if (!lastPublic) return complete;
+        const final = await within(complete, 1350 - (Date.now() - started));
+        return final === TIMED_OUT ? null : final;
+      };
+      return { ...early, complete, waitForTail };
+    }
   }
   return complete;
 }

@@ -184,6 +184,7 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
     let partial = false;
     const streams = await getStreams({ type, id, cfg: resolved.cfg, baseUrl: baseUrl(req), configToken: resolved.token,
       onPartial: () => { partial = true; } });
+    res.set('server-timing', 'stream;dur=' + (Date.now() - started));
     inc('stream.results', streams.length);
     inc('stream.cached_results', streams.filter(s => s.behaviorHints?.cached === true).length);
     if (!streams.length) inc('stream.empty');
