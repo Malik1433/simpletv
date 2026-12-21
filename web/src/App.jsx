@@ -926,9 +926,8 @@ export default function App() {
           </a>
           <nav className="mobile-nav" aria-label="Mobile navigation">
             {nav.map((n) => (
-              <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''}>{n.label}</a>
+              <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''}>{n.id === 'guide' ? 'Guide' : n.label}</a>
             ))}
-            <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">GitHub</a>
           </nav>
           <div className="spacer" />
           <button
