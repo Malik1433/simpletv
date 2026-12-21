@@ -76,6 +76,39 @@ const Icon = {
   close: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>,
 };
 
+function SecretInput({ id, value, onChange, placeholder, autoComplete = 'off', minLength, required, disabled, ariaInvalid, ariaDescribedBy, ariaLabel }) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="input-wrap">
+      <input
+        id={id}
+        className="input"
+        type={show ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        spellCheck="false"
+        minLength={minLength}
+        required={required}
+        disabled={disabled}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
+        aria-label={ariaLabel}
+        placeholder={placeholder}
+        value={value}
+        onChange={onChange}
+      />
+      <button
+        type="button"
+        className="icon-btn peek"
+        aria-label={show ? 'Hide value' : 'Show value'}
+        disabled={disabled}
+        onClick={() => setShow((s) => !s)}
+      >
+        {Icon.eye}
+      </button>
+    </div>
+  );
+}
+
 /* ------------------------------ configure form ----------------------------- */
 
 function Unlock({ id, onUnlock }) {
@@ -104,7 +137,7 @@ function Unlock({ id, onUnlock }) {
       >
         <div className="field">
           <label className="label" htmlFor="unlock_pw">Edit password</label>
-          <input id="unlock_pw" className="input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <SecretInput id="unlock_pw" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
         </div>
         {error && <p className="err" role="alert">{error}</p>}
         <button id="unlock-btn" type="submit" className="btn" disabled={!password || busy}>{busy ? 'Opening…' : 'Open settings'}</button>
@@ -128,6 +161,7 @@ function AccessGate({ me, onUnlockWithKey }) {
     setError('');
     try {
       await api('POST', '/account/verify-key', { debridcoreKey: key.trim() });
+      sessionStorage.setItem('dc_unlocked_key', key.trim());
       onUnlockWithKey(key.trim());
     } catch (err) {
       setError(err.message);
@@ -137,47 +171,66 @@ function AccessGate({ me, onUnlockWithKey }) {
   };
 
   return (
-    <div className="card card-narrow">
-      <h1 className="card-title">{signedIn ? 'Active subscription required' : 'Sign in to configure DebridCore'}</h1>
-      <p className="card-sub">
-        {signedIn
-          ? `Signed in as ${me.user.email}, but your subscription is inactive. Choose a plan or redeem an invite code to unlock the configurator.`
-          : 'Create an account or sign in with an active subscription to generate your Stremio addon link.'}
-      </p>
-      <div className="form">
-        <div className="hero-actions" style={{ marginTop: 0 }}>
-          {signedIn ? (
-            <>
-              <a href="#pricing" className="btn btn-blue">Choose a plan</a>
-              <a href="#account" className="btn btn-ghost">Redeem invite code</a>
-            </>
-          ) : (
-            <>
-              <a href="#account" className="btn">Sign in / Create account</a>
-              <a href="#pricing" className="btn btn-ghost">View plans</a>
-            </>
-          )}
-        </div>
-
-        <form className="field" onSubmit={verifyKey} style={{ borderTopWidth: '1px', paddingTop: '1rem' }}>
-          <label className="label" htmlFor="gate_dc_key">Or unlock with a DebridCore API Key</label>
-          <div className="row">
-            <input
-              id="gate_dc_key"
-              className="input"
-              autoComplete="off"
-              spellCheck="false"
-              value={key}
-              onChange={(e) => setKey(e.target.value)}
-              placeholder="dc_live_..."
-            />
-            <button id="gate-unlock-btn" type="submit" className="btn btn-ghost" style={{ width: 'auto' }} disabled={!key.trim() || busy}>
-              {busy ? 'Checking…' : 'Unlock'}
-            </button>
+    <div className="workspace">
+      <div className="card">
+        <h1 className="card-title">{signedIn ? 'Active subscription required' : 'Sign in to configure DebridCore'}</h1>
+        <p className="card-sub">
+          {signedIn
+            ? `Signed in as ${me.user.email}, but your subscription is inactive. Choose a plan or redeem an invite code to unlock the configurator.`
+            : 'Create an account or sign in with an active subscription to generate your encrypted Stremio addon link.'}
+        </p>
+        <div className="form">
+          <div className="hero-actions" style={{ marginTop: 0 }}>
+            {signedIn ? (
+              <>
+                <a href="#pricing" className="btn btn-blue">Choose a plan</a>
+                <a href="#account" className="btn btn-ghost">Redeem invite code</a>
+              </>
+            ) : (
+              <>
+                <a href="#account" className="btn">Sign in / Create account</a>
+                <a href="#pricing" className="btn btn-ghost">View plans</a>
+              </>
+            )}
           </div>
-          {error && <p className="err" role="alert">{error}</p>}
-        </form>
+
+          <form className="field" onSubmit={verifyKey} style={{ borderTopWidth: '1px', paddingTop: '1rem' }}>
+            <label className="label" htmlFor="gate_dc_key">Or unlock with a DebridCore API Key</label>
+            <div className="row">
+              <div style={{ flex: 1 }}>
+                <SecretInput
+                  id="gate_dc_key"
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                  placeholder="dc_live_..."
+                />
+              </div>
+              <button id="gate-unlock-btn" type="submit" className="btn btn-ghost" style={{ width: 'auto' }} disabled={!key.trim() || busy}>
+                {busy ? 'Checking…' : 'Unlock'}
+              </button>
+            </div>
+            <span className="hint">Your DebridCore API key comes from your <a href="#account">Account</a> page once subscribed.</span>
+            {error && <p className="err" role="alert">{error}</p>}
+          </form>
+        </div>
       </div>
+
+      <aside className="card summary-panel" aria-label="What is included">
+        <span className="label label-lg">What you get in Configure</span>
+        <ul className="summary-list">
+          <li className="summary-row"><span className="summary-k">Debrid providers</span><span className="summary-v">RD, TorBox, AD, PM, DL</span></li>
+          <li className="summary-row"><span className="summary-k">Quick presets</span><span className="summary-v">Hindi, Urdu, Instant, 4K</span></li>
+          <li className="summary-row"><span className="summary-k">Clients</span><span className="summary-v">Stremio, Nuvio, Chillio</span></li>
+          <li className="summary-row"><span className="summary-k">Key security</span><span className="summary-v">AES-256 encrypted</span></li>
+        </ul>
+        <div className="preview">
+          <span className="label">Sample Stremio output</span>
+          <div className="preview-row">
+            <pre className="preview-name">{'DebridCore\n[TB ⚡] 4K'}</pre>
+            <pre className="preview-title">{'Movie.2025.2160p.WEB-DL.HEVC\n💾 8.4 GB  👤 142\n🇮🇳 Hindi · 🇬🇧 English'}</pre>
+          </div>
+        </div>
+      </aside>
     </div>
   );
 }
@@ -187,7 +240,7 @@ function ConfigurePage({ toast }) {
   const [info, setInfo] = useState(null);
   const [me, setMe] = useState(null);
   const [unlocked, setUnlocked] = useState(null);
-  const [keyUnlocked, setKeyUnlocked] = useState('');
+  const [keyUnlocked, setKeyUnlocked] = useState(() => sessionStorage.getItem('dc_unlocked_key') || '');
 
   useEffect(() => {
     api('GET', '/info').then(setInfo).catch(() => setInfo({}));
@@ -203,6 +256,11 @@ function ConfigurePage({ toast }) {
     return <AccessGate me={me} onUnlockWithKey={setKeyUnlocked} />;
   }
 
+  let draft = null;
+  if (!storedId) {
+    try { draft = JSON.parse(sessionStorage.getItem('dc_draft_cfg') || 'null'); } catch { draft = null; }
+  }
+
   return (
     <Configure
       key={unlocked ? 'edit' : keyUnlocked || 'new'}
@@ -213,7 +271,7 @@ function ConfigurePage({ toast }) {
       storedId={unlocked ? storedId : null}
       editPassword={unlocked?.editPassword || ''}
       initialManifestUrl={unlocked?.manifestUrl || ''}
-      initial={unlocked?.config || configFromLocation() || {}}
+      initial={unlocked?.config || configFromLocation() || draft || {}}
     />
   );
 }
@@ -229,11 +287,12 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [langSearch, setLangSearch] = useState('');
   const [customized, setCustomized] = useState(() => Boolean(storedId && !initial.preset));
-  const activeTemplate = useRef('titleTemplate');
+  const [activeTemplate, setActiveTemplate] = useState('titleTemplate');
+  const nameTplRef = useRef(null);
+  const titleTplRef = useRef(null);
 
   const [provider, setProvider] = useState(initial.provider || '');
   const [providerKey, setProviderKey] = useState(initial.providerKey || '');
-  const [showKey, setShowKey] = useState(false);
   const [includeAioInstant, setIncludeAioInstant] = useState(initial.includeAioInstant === true);
   const [verifyTracks, setVerifyTracks] = useState(initial.verifyTracks === true);
   const [disableUncached, setDisableUncached] = useState(Boolean(initial.disableUncached));
@@ -275,18 +334,16 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     addons: (initial.addons || []).join('\n'),
   }));
   const [extras, setExtras] = useState(() => [0, 1].map((i) => ({ provider: initial.extraProviders?.[i]?.provider || '', providerKey: initial.extraProviders?.[i]?.providerKey || '' })));
+  const [preset, setPreset] = useState(initial.preset && presetById(initial.preset) ? initial.preset : '');
+  const [presetUndo, setPresetUndo] = useState(null);
+  const [advanced, setAdvanced] = useState(Boolean(storedId) && !initial.preset);
+
   const setExtra = (i, k) => (v) => setExtras((list) => list.map((e, j) => (j === i ? { ...e, [k]: v } : e)));
   const setA = (k) => (v) => {
+    setPresetUndo(null);
     setCustomized(true);
     setAdv((s) => ({ ...s, [k]: v }));
   };
-
-  // Auto-reset delete confirmation after 5s.
-  useEffect(() => {
-    if (!confirmDelete) return undefined;
-    const t = setTimeout(() => setConfirmDelete(false), 5000);
-    return () => clearTimeout(t);
-  }, [confirmDelete]);
 
   // Live preview of the stream text templates.
   const [preview, setPreview] = useState(null);
@@ -301,6 +358,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   }, [adv.nameTemplate, adv.titleTemplate]);
 
   const toggleIn = (k, item) => (on) => {
+    setPresetUndo(null);
     setCustomized(true);
     setAdv((s) => ({ ...s, [k]: on ? [...s[k], item] : s[k].filter((x) => x !== item) }));
   };
@@ -313,12 +371,33 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       return { ...s, sortOrder: next };
     });
 
-  const [preset, setPreset] = useState(initial.preset && presetById(initial.preset) ? initial.preset : '');
-  const [advanced, setAdvanced] = useState(Boolean(storedId) && !initial.preset);
-
   const applyPreset = (id) => {
     const p = presetById(id);
     if (!p) return;
+    const hasCustomWork = customized || Boolean(preset) || Boolean(
+      adv.includeKeywords || adv.excludeKeywords || adv.requireRegex || adv.excludeRegex
+      || adv.minSeeders || adv.minSize || adv.excludeEncodes.length || adv.excludeTags.length
+      || adv.nameTemplate || adv.titleTemplate || adv.addons,
+    );
+    if (hasCustomWork) {
+      setPresetUndo({
+        preset,
+        customized,
+        adv,
+        disableUncached,
+        langFirst,
+        hideLineAudio,
+        maxSize,
+        maxReturn,
+        resOrder,
+        resOn,
+        excluded,
+        langs,
+        langPriority,
+      });
+    } else {
+      setPresetUndo(null);
+    }
     const s = p.settings;
     setPreset(id);
     setCustomized(false);
@@ -348,8 +427,27 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     setLangPriority(s.preferredLang);
   };
 
+  const undoPreset = () => {
+    if (!presetUndo) return;
+    setPreset(presetUndo.preset);
+    setCustomized(presetUndo.customized);
+    setAdv(presetUndo.adv);
+    setDisableUncached(presetUndo.disableUncached);
+    setLangFirst(presetUndo.langFirst);
+    setHideLineAudio(presetUndo.hideLineAudio);
+    setMaxSize(presetUndo.maxSize);
+    setMaxReturn(presetUndo.maxReturn);
+    setResOrder(presetUndo.resOrder);
+    setResOn(presetUndo.resOn);
+    setExcluded(presetUndo.excluded);
+    setLangs(presetUndo.langs);
+    setLangPriority(presetUndo.langPriority);
+    setPresetUndo(null);
+  };
+
   const custom = (setter) => (v) => {
     setPreset('');
+    setPresetUndo(null);
     setCustomized(true);
     setter(v);
   };
@@ -364,12 +462,25 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     next.splice(to, 0, item);
     setResOrder(next);
     setPreset('');
+    setPresetUndo(null);
     setCustomized(true);
   };
 
   const insertToken = (field) => {
-    const key = activeTemplate.current;
-    setA(key)((adv[key] || '') + `{${field}}`);
+    const key = activeTemplate;
+    const el = key === 'nameTemplate' ? nameTplRef.current : titleTplRef.current;
+    const cur = adv[key] || '';
+    const token = `{${field}}`;
+    const start = el && typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+    const end = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : cur.length;
+    const next = cur.slice(0, start) + token + cur.slice(end);
+    setA(key)(next);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      const pos = start + token.length;
+      el.setSelectionRange(pos, pos);
+    });
   };
 
   const selectedLangs = [...langPriority.filter((l) => langs[l]), ...Object.keys(langs).filter((l) => langs[l] && !langPriority.includes(l))];
@@ -441,6 +552,18 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const needsSubOrKey = Boolean(!editing && info.subscriptionRequired && !hasActiveAccount && !info.accessCodeRequired);
   const noResolutions = config.resolutions.length === 0;
   const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions);
+  useEffect(() => {
+    if (noResolutions || reqRegexErr || excRegexErr || addonsErr) setAdvanced(true);
+  }, [noResolutions, reqRegexErr, excRegexErr, addonsErr]);
+
+  useEffect(() => {
+    if (editing) return;
+    try {
+      const { providerKey: _pk, extraProviders: _ep, ...safeDraft } = config;
+      sessionStorage.setItem('dc_draft_cfg', JSON.stringify(safeDraft));
+    } catch { /* ignore storage quota */ }
+  }, [editing, config]);
+
   const ready = Boolean(
     provider && config.providerKey && !hasFieldErrors
     && (editing || hasActiveAccount || debridcoreKey.trim() || (!needsSubOrKey && (!info.accessCodeRequired || accessCode.trim()))),
@@ -456,6 +579,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
 
   const sig = JSON.stringify([config, accessCode, debridcoreKey, editPassword]);
   const httpsUrl = install && (install.sig === sig || (editing && install.sig === 'initial')) ? install.url : '';
+  const hasStaleInstall = Boolean(install?.url && !editing && install.sig !== sig);
   const installUrl = httpsUrl && !editing ? httpsUrl.replace(/^https?:\/\//, 'stremio://') : '';
 
   const createInstall = async () => {
@@ -549,28 +673,12 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
 
           <div className="field">
             <label className="label" htmlFor="prov_api">Provider API Key</label>
-            <div className="input-wrap">
-              <input
-                id="prov_api"
-                name="prov_api"
-                className="input"
-                type={showKey ? 'text' : 'password'}
-                autoComplete="off"
-                spellCheck="false"
-                placeholder={providerInfo ? `Paste your ${providerInfo.label} API key` : 'Paste your debrid API key'}
-                value={providerKey}
-                onChange={(e) => setProviderKey(e.target.value)}
-              />
-              <button
-                type="button"
-                className="icon-btn peek"
-                aria-label={showKey ? 'Hide API key' : 'Show API key'}
-                onClick={() => setShowKey((s) => !s)}
-                style={{ minHeight: '2rem', minWidth: '2rem' }}
-              >
-                {Icon.eye}
-              </button>
-            </div>
+            <SecretInput
+              id="prov_api"
+              placeholder={providerInfo ? `Paste your ${providerInfo.label} API key` : 'Paste your debrid API key'}
+              value={providerKey}
+              onChange={(e) => setProviderKey(e.target.value)}
+            />
             {providerInfo && (
               <span className="hint">
                 Get it from <a href={providerInfo.keyUrl} target="_blank" rel="noreferrer">{providerInfo.keyUrl.replace(/^https:\/\/(www\.)?/, '')}</a>
@@ -611,26 +719,6 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
             </div>
           )}
 
-          {!editing && (
-            <div className="field">
-              <label className="label" htmlFor="edit_pw">Edit password (optional)</label>
-              <input
-                id="edit_pw"
-                className="input"
-                type="password"
-                autoComplete="new-password"
-                aria-invalid={Boolean(editPwErr)}
-                aria-describedby={editPwErr ? 'edit_pw_err' : undefined}
-                value={editPassword}
-                onChange={(e) => setEditPassword(e.target.value)}
-                placeholder="At least 6 characters"
-              />
-              {editPwErr
-                ? <p id="edit_pw_err" className="err" role="alert">{editPwErr}</p>
-                : <span className="hint">Set one to edit settings later without reinstalling. Your API key is stored encrypted and never appears in the install link.</span>}
-            </div>
-          )}
-
           <div className="field-tight">
             <span className="label label-lg">Quick setup</span>
             <span className="hint">Pick one and you are done, or fine-tune below.</span>
@@ -650,10 +738,35 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </button>
               ))}
             </div>
-            <span className="hint">
-              {preset ? `Preset: ${presetById(preset)?.label}` : customized ? 'Custom settings' : 'Default settings'}
-            </span>
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span className="hint">
+                {preset ? `Preset: ${presetById(preset)?.label}` : customized ? 'Custom settings' : 'Default settings'}
+              </span>
+              {presetUndo && (
+                <span className="hint">
+                  Preset applied — <button type="button" className="link-btn" onClick={undoPreset}>Undo</button>
+                </span>
+              )}
+            </div>
           </div>
+
+          {!editing && (
+            <div className="field">
+              <label className="label" htmlFor="edit_pw">Edit password (optional)</label>
+              <SecretInput
+                id="edit_pw"
+                autoComplete="new-password"
+                ariaInvalid={Boolean(editPwErr)}
+                ariaDescribedBy={editPwErr ? 'edit_pw_err' : undefined}
+                value={editPassword}
+                onChange={(e) => setEditPassword(e.target.value)}
+                placeholder="At least 6 characters"
+              />
+              {editPwErr
+                ? <p id="edit_pw_err" className="err" role="alert">{editPwErr}</p>
+                : <span className="hint">Set one to edit settings later without reinstalling. Your API key is stored encrypted and never appears in the install link.</span>}
+            </div>
+          )}
 
           {disableUncached && provider && !CACHE_CHECK_PROVIDERS.has(provider) && (
             <div className="notice" role="status">
@@ -703,7 +816,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group">
+              <details className="adv-group" open={noResolutions || undefined}>
                 <summary>Resolutions &amp; Languages</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
@@ -804,7 +917,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group">
+              <details className="adv-group" open={Boolean(reqRegexErr || excRegexErr) || undefined}>
                 <summary>Filters &amp; Sorting</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
@@ -818,12 +931,12 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                   <div className="field-tight">
                     <label className="label" htmlFor="requireRegex">Must match regex (optional)</label>
                     <input id="requireRegex" className="input" aria-invalid={Boolean(reqRegexErr)} placeholder="e.g. \b(org|original)\b" value={adv.requireRegex} onChange={(e) => setA('requireRegex')(e.target.value)} />
-                    {reqRegexErr && <p className="err" role="alert">{reqRegexErr}</p>}
+                    {reqRegexErr && <p className="err" role="alert">{reqRegexErr} Example: <code>\b(org|original)\b</code></p>}
                   </div>
                   <div className="field-tight">
                     <label className="label" htmlFor="excludeRegex">Must not match regex (optional)</label>
                     <input id="excludeRegex" className="input" aria-invalid={Boolean(excRegexErr)} placeholder="e.g. \b(hc|hardsub)\b" value={adv.excludeRegex} onChange={(e) => setA('excludeRegex')(e.target.value)} />
-                    {excRegexErr && <p className="err" role="alert">{excRegexErr}</p>}
+                    {excRegexErr && <p className="err" role="alert">{excRegexErr} Example: <code>\b(hc|hardsub)\b</code></p>}
                   </div>
                   <div className="grid-2">
                     <div className="field-tight">
@@ -873,15 +986,15 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group">
+              <details className="adv-group" open={Boolean(addonsErr) || undefined}>
                 <summary>Stream Text, Backup Debrid &amp; Addons</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
                     <label className="label" htmlFor="nameTemplate">Name template (left column in Stremio)</label>
-                    <input id="nameTemplate" className="input" placeholder="{provider}{cached} {res}" value={adv.nameTemplate} onFocus={() => { activeTemplate.current = 'nameTemplate'; }} onChange={(e) => setA('nameTemplate')(e.target.value)} />
+                    <input ref={nameTplRef} id="nameTemplate" className="input" placeholder="{provider}{cached} {res}" value={adv.nameTemplate} onFocus={() => setActiveTemplate('nameTemplate')} onChange={(e) => setA('nameTemplate')(e.target.value)} />
                     <label className="label" htmlFor="titleTemplate">Description template</label>
-                    <textarea id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onFocus={() => { activeTemplate.current = 'titleTemplate'; }} onChange={(e) => setA('titleTemplate')(e.target.value)} />
-                    <span className="hint">Click a field to insert it into the focused template:</span>
+                    <textarea ref={titleTplRef} id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onFocus={() => setActiveTemplate('titleTemplate')} onChange={(e) => setA('titleTemplate')(e.target.value)} />
+                    <span className="hint">Inserting into: <b>{activeTemplate === 'nameTemplate' ? 'Name template' : 'Description template'}</b>. Click a field to insert at cursor:</span>
                     <div className="chips">
                       {TEMPLATE_FIELDS.map((f) => (
                         <button key={f} type="button" className="chip" onClick={() => insertToken(f)}>{`{${f}}`}</button>
@@ -911,7 +1024,14 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                             <option key={p.value} value={p.value}>{p.label}</option>
                           ))}
                         </select>
-                        <input id={`extra_key_${i}`} className="input" type="password" autoComplete="off" spellCheck="false" aria-label={`Backup account ${i + 1} API key`} placeholder="API key" disabled={!e.provider} value={e.providerKey} onChange={(ev) => setExtra(i, 'providerKey')(ev.target.value)} />
+                        <SecretInput
+                          id={`extra_key_${i}`}
+                          ariaLabel={`Backup account ${i + 1} API key`}
+                          placeholder="API key"
+                          disabled={!e.provider}
+                          value={e.providerKey}
+                          onChange={(ev) => setExtra(i, 'providerKey')(ev.target.value)}
+                        />
                       </div>
                     ))}
                   </div>
@@ -923,9 +1043,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                       <>
                         <div className="row">
                           <Switch id="aioInstant" checked={includeAioInstant} onChange={setIncludeAioInstant} />
-                          <label className="label" htmlFor="aioInstant">Include AIOStreams Instant TB links</label>
+                          <label className="label" htmlFor="aioInstant">Include AIOStreams Instant TorBox links</label>
                         </div>
-                        <p className="hint">Requires a saved configuration and your AIOStreams ElfHosted manifest above. Anyone with your install link can use these private playback links. AIOStreams reports availability.</p>
+                        <p className="hint">For users with an AIOStreams ElfHosted manifest above: merges instant-cached TorBox links. Anyone with your install link can use these private playback links.</p>
                       </>
                     )}
                     {addonsErr && <p className="err" role="alert">{addonsErr}</p>}
@@ -986,21 +1106,39 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
           </div>
         )}
 
-        {httpsUrl && (
-          <div className="ready-box">
-            <span className="label">Ready to install</span>
-            <button id="copy-install-btn" type="button" className="btn btn-blue" onClick={() => copy(httpsUrl, 'Install URL copied to clipboard')}>
+        {(httpsUrl || hasStaleInstall) && (
+          <div className="ready-box" style={hasStaleInstall ? { opacity: 0.72 } : undefined}>
+            <div className="row-between">
+              <span className="label">{hasStaleInstall ? 'Previous install link (outdated)' : 'Ready to install'}</span>
+              {hasStaleInstall && <span className="badge">Settings changed</span>}
+            </div>
+            {hasStaleInstall && (
+              <span className="hint" style={{ margin: 0 }}>Click <b>Create install link</b> above to generate a link with your updated settings.</span>
+            )}
+            <button id="copy-install-btn" type="button" className="btn btn-blue" disabled={hasStaleInstall} onClick={() => copy(httpsUrl || install.url, 'Install URL copied to clipboard')}>
               Copy Install URL
             </button>
-            <button id="copy-chillio-btn" type="button" className="btn btn-green" onClick={() => copy(httpsUrl.replace('/manifest.json', '/manifest'), 'Chillio URL copied to clipboard')}>
+            <button id="copy-chillio-btn" type="button" className="btn btn-green" disabled={hasStaleInstall} onClick={() => copy((httpsUrl || install.url).replace('/manifest.json', '/manifest'), 'Chillio URL copied to clipboard')}>
               Copy Chillio URL
             </button>
+            <span className="hint" style={{ margin: 0 }}>Use Install URL for Stremio, Nuvio, Omni, or Vidi; use Chillio URL for the Chillio app.</span>
             <div className="url-box" title="Manifest URL">
-              <code>{httpsUrl}</code>
+              <code>{httpsUrl || install.url}</code>
             </div>
           </div>
         )}
       </aside>
+
+      <div className="mobile-cta">
+        {!ready && blocker && <p className="hint" style={{ margin: 0, fontSize: '0.75rem' }}>{blocker}</p>}
+        {editing ? (
+          <button type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Saving…' : 'Save changes'}</button>
+        ) : installUrl ? (
+          <button type="submit" form="config-form" className="btn">Install in Stremio</button>
+        ) : (
+          <button type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Creating…' : 'Create install link'}</button>
+        )}
+      </div>
     </div>
   );
 }
@@ -1020,28 +1158,68 @@ function Guide() {
         <li>On Nuvio / Omni / Vidi paste the same URL. For Chillio use <b>Copy Chillio URL</b>.</li>
         <li>To change settings later without reinstalling, set an <b>Edit password</b> and open <code>/{'<your-token>'}/configure</code>.</li>
       </ol>
-      <h2>Self-hosting</h2>
-      <p>This addon is running at <code>{origin}</code>. Stremio requires HTTPS for remote addons, so deploy behind a TLS proxy (Nginx, Caddy, Render, Railway, or Fly.io).</p>
+      <details className="adv-group" style={{ marginTop: '1rem' }}>
+        <summary>Self-hosting notes</summary>
+        <div className="adv-group-body">
+          <p style={{ margin: 0 }}>This addon is running at <code>{origin}</code>. Stremio requires HTTPS for remote addons, so deploy behind a TLS proxy (Nginx, Caddy, Render, Railway, or Fly.io).</p>
+        </div>
+      </details>
     </div>
   );
 }
 
+const FAQ_ITEMS = [
+  {
+    q: 'What does ⚡ / ⏳ mean?',
+    a: '⚡ = cached on your debrid (instant). ⏳ = not cached. No icon = the provider does not offer a cache-check API (Real-Debrid, AllDebrid, Debrid-Link), so playback is attempted and may need to download first.',
+  },
+  {
+    q: 'Cached streams only',
+    a: 'Hides streams the provider reports as not cached. Only TorBox and Premiumize can report this reliably.',
+  },
+  {
+    q: 'Where do streams come from?',
+    a: 'Public torrent indexes and Torrentio (YTS, EZTV, The Pirate Bay, Knaben, SolidTorrents, Torrents-CSV, Zilean).',
+  },
+  {
+    q: 'How do subscriptions & API keys work?',
+    a: 'Your DebridCore subscription activates your dc_live_... API key. If your subscription expires, Stremio shows a renewal link in place of streams until you renew.',
+  },
+  {
+    q: 'Where are my settings and debrid key?',
+    a: 'Stored encrypted on this server. Your install link grants access to your addon — keep it private. Set an edit password to update settings later; delete the install to remove them.',
+  },
+  {
+    q: 'A stream says “not cached yet”',
+    a: 'The torrent was added to your debrid account. Wait for it to finish there, then play again.',
+  },
+];
+
 function Faq() {
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const items = FAQ_ITEMS.filter((item) => !q || item.q.toLowerCase().includes(q) || item.a.toLowerCase().includes(q));
   return (
     <div className="card prose">
       <h1>FAQ</h1>
-      <h2>What does ⚡ / ⏳ mean?</h2>
-      <p>⚡ = cached on your debrid (instant). ⏳ = not cached. No icon = the provider doesn't offer a cache-check API (Real-Debrid, AllDebrid, Debrid-Link), so playback is attempted and may need to download first.</p>
-      <h2>Cached streams only</h2>
-      <p>Hides streams the provider reports as not cached. Only TorBox and Premiumize can report this reliably.</p>
-      <h2>Where do streams come from?</h2>
-      <p>Public torrent indexes and Torrentio (YTS, EZTV, The Pirate Bay, Knaben, SolidTorrents, Torrents-CSV, Zilean).</p>
-      <h2>How do subscriptions &amp; API keys work?</h2>
-      <p>Your DebridCore subscription activates your <code>dc_live_...</code> API key. If your subscription expires, Stremio shows a renewal link in place of streams until you renew.</p>
-      <h2>Where are my settings and debrid key?</h2>
-      <p>Stored encrypted on this server. Your install link grants access to your addon — keep it private. Set an edit password to update settings later; delete the install to remove them.</p>
-      <h2>A stream says “not cached yet”</h2>
-      <p>The torrent was added to your debrid account. Wait for it to finish there, then play again.</p>
+      <div className="field" style={{ marginBottom: '1rem' }}>
+        <input
+          type="search"
+          className="input"
+          aria-label="Search FAQ"
+          placeholder="Search questions (e.g., cache, API key, Chillio)…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
+      {items.length === 0 ? (
+        <p className="hint">No matching questions. Clear the search box to see all answers.</p>
+      ) : items.map((item) => (
+        <div key={item.q}>
+          <h2>{item.q}</h2>
+          <p>{item.a}</p>
+        </div>
+      ))}
     </div>
   );
 }
@@ -1056,18 +1234,21 @@ const SHARED_FEATURES = [
 function Pricing({ toast }) {
   const [busyPlan, setBusyPlan] = useState('');
   const [notice, setNotice] = useState('');
-  const [me, setMe] = useState(null);
+  const [me, setMe] = useState(undefined);
+  const [billing, setBilling] = useState(null);
 
   useEffect(() => {
     api('GET', '/auth/me').then(setMe).catch(() => setMe(null));
+    api('GET', '/billing/plans').then(setBilling).catch(() => setBilling({ billingEnabled: false }));
   }, []);
 
   const activePlan = me?.subscription?.active ? me.subscription.plan : '';
+  const billingEnabled = billing?.billingEnabled === true;
 
   const plans = [
-    { id: 'monthly', name: 'Monthly', price: '$2.99', per: '/month', note: 'Flexible month-to-month access.' },
-    { id: 'yearly', name: 'Yearly', price: '$9.99', per: '/year', featured: true, badge: 'Save 72%', note: 'Best value for regular streaming.' },
-    { id: 'lifetime', name: 'Lifetime', price: '$49.99', per: 'one-time', note: 'Pay once, active forever.' },
+    { id: 'monthly', name: 'Monthly', price: '$2.99', per: '/month', note: 'Billed monthly. Cancel anytime.' },
+    { id: 'yearly', name: 'Yearly', price: '$9.99', per: '/year', featured: true, badge: 'Save 72%', note: '$0.83/month equivalent — best value.' },
+    { id: 'lifetime', name: 'Lifetime', price: '$49.99', per: 'one-time', note: 'Single payment. Active forever.' },
   ];
 
   const subscribe = async (planId) => {
@@ -1100,11 +1281,18 @@ function Pricing({ toast }) {
         <h1>Fast, filtered debrid streams for Stremio, Nuvio &amp; Chillio</h1>
         <p>Connect your existing Real-Debrid, TorBox, AllDebrid, Premiumize, or Debrid-Link account. Filter out cams, rank Hindi/Urdu/4K releases first, and keep your API keys encrypted.</p>
         <div className="hero-actions">
-          <a href={me?.user ? '#configure' : '#account'} className="btn">{me?.user ? 'Open configurator' : 'Get started'}</a>
+          <a href={me?.user ? '#configure' : '#account'} className="btn">
+            {me === undefined ? 'Get started' : me?.user ? 'Open configurator' : 'Get started'}
+          </a>
           <a href="#guide" className="btn btn-ghost">How it works</a>
         </div>
       </section>
 
+      {billing && !billingEnabled && (
+        <div className="notice" role="status">
+          Activation is currently via <b>invite or gift code</b>. Sign in on <a href="#account">Account</a> to redeem your code.
+        </div>
+      )}
       {notice && <div className="notice" role="status">{notice}</div>}
 
       <section className="pricing-grid" aria-label="Subscription plans">
@@ -1128,7 +1316,7 @@ function Pricing({ toast }) {
                 disabled={busyPlan === p.id || isCurrent}
                 onClick={() => subscribe(p.id)}
               >
-                {isCurrent ? 'Active' : busyPlan === p.id ? 'Opening…' : `Choose ${p.name}`}
+                {isCurrent ? 'Active' : busyPlan === p.id ? 'Opening…' : billingEnabled ? `Choose ${p.name}` : `Activate ${p.name}`}
               </button>
             </div>
           );
@@ -1166,12 +1354,6 @@ function Account({ toast }) {
       .catch(() => setMe(null))
       .finally(() => setLoading(false));
   }, []);
-
-  useEffect(() => {
-    if (!confirmRotate) return undefined;
-    const t = setTimeout(() => setConfirmRotate(false), 5000);
-    return () => clearTimeout(t);
-  }, [confirmRotate]);
 
   const submitAuth = async (e) => {
     e.preventDefault();
@@ -1258,11 +1440,39 @@ function Account({ toast }) {
     }
   };
 
+  const copyKeyAndConfigure = async () => {
+    if (!rawKey) return;
+    sessionStorage.setItem('dc_unlocked_key', rawKey);
+    try { await navigator.clipboard.writeText(rawKey); } catch { /* ignore */ }
+    toast('Key copied & applied to Configure');
+    window.location.hash = 'configure';
+  };
+
   if (loading) return <div className="card card-narrow"><p className="hint">Loading account…</p></div>;
 
   if (!me) {
     return (
       <div className="card card-narrow">
+        <div className="seg" role="tablist" aria-label="Authentication mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'login'}
+            className={`seg-btn${mode === 'login' ? ' active' : ''}`}
+            onClick={() => { setMode('login'); setError(''); }}
+          >
+            Sign in
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'register'}
+            className={`seg-btn${mode === 'register' ? ' active' : ''}`}
+            onClick={() => { setMode('register'); setError(''); }}
+          >
+            Create account
+          </button>
+        </div>
         <h1 className="card-title">{mode === 'register' ? 'Create your DebridCore account' : 'Sign in to DebridCore'}</h1>
         <p className="card-sub">
           {pendingPlan ? `Sign in or register to continue with the ${pendingPlan} plan.` : 'Manage your subscription and DebridCore API key.'}
@@ -1275,7 +1485,17 @@ function Account({ toast }) {
           <div className="field">
             <label className="label" htmlFor="auth_pw">Password</label>
             <div className="input-wrap">
-              <input id="auth_pw" type={showPw ? 'text' : 'password'} className="input" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 8 characters" />
+              <input
+                id="auth_pw"
+                type={showPw ? 'text' : 'password'}
+                className="input"
+                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                minLength={mode === 'register' ? 8 : undefined}
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
+              />
               <button type="button" className="icon-btn peek" aria-label={showPw ? 'Hide password' : 'Show password'} onClick={() => setShowPw((s) => !s)} style={{ minHeight: '2rem', minWidth: '2rem' }}>
                 {Icon.eye}
               </button>
@@ -1286,13 +1506,11 @@ function Account({ toast }) {
             {busy ? 'Please wait…' : mode === 'register' ? 'Create account' : 'Sign in'}
           </button>
         </form>
-        <p className="hint" style={{ marginTop: '0.75rem' }}>
-          {mode === 'register' ? (
-            <>Already have an account? <button type="button" className="link-btn" onClick={() => { setMode('login'); setError(''); }}>Sign in</button></>
-          ) : (
-            <>New here? <button type="button" className="link-btn" onClick={() => { setMode('register'); setError(''); }}>Create an account</button></>
-          )}
-        </p>
+        {mode === 'login' && (
+          <p className="hint" style={{ marginTop: '0.75rem' }}>
+            Forgot your password? Contact your server admin to reset account access.
+          </p>
+        )}
       </div>
     );
   }
@@ -1367,7 +1585,11 @@ function Account({ toast }) {
               {confirmRotate && (
                 <button type="button" className="btn btn-ghost" onClick={() => setConfirmRotate(false)}>Cancel</button>
               )}
-              <a href="#configure" className="btn">Configure addon</a>
+              {rawKey ? (
+                <button type="button" className="btn" onClick={copyKeyAndConfigure}>Copy key &amp; open Configure</button>
+              ) : (
+                <a href="#configure" className="btn">Configure addon</a>
+              )}
             </div>
           </div>
 
@@ -1392,6 +1614,10 @@ function Admin({ toast }) {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [grantError, setGrantError] = useState('');
+  const [invError, setInvError] = useState('');
+  const [userSearch, setUserSearch] = useState('');
+  const [inviteSearch, setInviteSearch] = useState('');
   const [grantEmail, setGrantEmail] = useState('');
   const [grantPlan, setGrantPlan] = useState('yearly');
   const [grantStatus, setGrantStatus] = useState('active');
@@ -1424,18 +1650,39 @@ function Admin({ toast }) {
 
   const grant = async (e) => {
     e.preventDefault();
-    setError('');
+    setGrantError('');
     setBusy(true);
     try {
       const res = await fetch('/api/admin/grant', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
-        body: JSON.stringify({ email: grantEmail, plan: grantPlan, status: grantStatus, days: Number(grantDays) || 365 }),
+        body: JSON.stringify({ email: grantEmail, plan: grantPlan, status: grantStatus, days: grantPlan === 'lifetime' ? undefined : (Number(grantDays) || 365) }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       toast(`Updated ${grantEmail}`);
       setGrantEmail('');
+      load();
+    } catch (err) {
+      setGrantError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleUserSub = async (u) => {
+    setBusy(true);
+    setError('');
+    const nextStatus = u.status === 'active' ? 'expired' : 'active';
+    try {
+      const res = await fetch('/api/admin/grant', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ email: u.email, plan: u.plan || 'yearly', status: nextStatus, days: 365 }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      toast(`${nextStatus === 'active' ? 'Activated' : 'Revoked'} ${u.email}`);
       load();
     } catch (err) {
       setError(err.message);
@@ -1446,20 +1693,20 @@ function Admin({ toast }) {
 
   const makeInvite = async (e) => {
     e.preventDefault();
-    setError('');
+    setInvError('');
     setBusy(true);
     try {
       const res = await fetch('/api/admin/invites', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
-        body: JSON.stringify({ plan: invPlan, days: Number(invDays) || 365, maxUses: Number(invUses) || 1 }),
+        body: JSON.stringify({ plan: invPlan, days: invPlan === 'lifetime' ? undefined : (Number(invDays) || 365), maxUses: Number(invUses) || 1 }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       toast(`Invite created: ${json.invite.code}`);
       load();
     } catch (err) {
-      setError(err.message);
+      setInvError(err.message);
     } finally {
       setBusy(false);
     }
@@ -1489,7 +1736,7 @@ function Admin({ toast }) {
         <form className="form" onSubmit={(e) => { e.preventDefault(); load(secret); }}>
           <div className="field">
             <label className="label" htmlFor="admin_sec">Admin secret</label>
-            <input id="admin_sec" type="password" className="input" value={secret} onChange={(e) => setSecret(e.target.value)} />
+            <SecretInput id="admin_sec" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Enter ADMIN_SECRET" />
           </div>
           {error && <p className="err" role="alert">{error}</p>}
           <button type="submit" className="btn" disabled={!secret || loading}>{loading ? 'Checking…' : 'Unlock admin'}</button>
@@ -1497,6 +1744,11 @@ function Admin({ toast }) {
       </div>
     );
   }
+
+  const uq = userSearch.trim().toLowerCase();
+  const iq = inviteSearch.trim().toLowerCase();
+  const filteredUsers = data.users.filter((u) => !uq || u.email.toLowerCase().includes(uq) || (u.plan || '').toLowerCase().includes(uq) || (u.status || '').toLowerCase().includes(uq));
+  const filteredInvites = data.invites.filter((i) => !iq || i.code.toLowerCase().includes(iq) || (i.plan || '').toLowerCase().includes(iq));
 
   return (
     <div className="page-wide">
@@ -1535,9 +1787,19 @@ function Admin({ toast }) {
               </div>
             </div>
             <div className="field-tight">
-              <label className="label" htmlFor="grant_days">Days (ignored for lifetime)</label>
-              <input id="grant_days" className="input" type="number" min="1" value={grantDays} onChange={(e) => setGrantDays(e.target.value)} />
+              <label className="label" htmlFor="grant_days">Days</label>
+              <input
+                id="grant_days"
+                className="input"
+                type="number"
+                min="1"
+                disabled={grantPlan === 'lifetime'}
+                placeholder={grantPlan === 'lifetime' ? 'Not used for lifetime' : '365'}
+                value={grantPlan === 'lifetime' ? '' : grantDays}
+                onChange={(e) => setGrantDays(e.target.value)}
+              />
             </div>
+            {grantError && <p className="err" role="alert">{grantError}</p>}
             <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save subscription'}</button>
           </form>
 
@@ -1554,45 +1816,66 @@ function Admin({ toast }) {
             <div className="grid-2">
               <div className="field-tight">
                 <label className="label" htmlFor="inv_days">Days</label>
-                <input id="inv_days" className="input" type="number" min="1" value={invDays} onChange={(e) => setInvDays(e.target.value)} />
+                <input
+                  id="inv_days"
+                  className="input"
+                  type="number"
+                  min="1"
+                  disabled={invPlan === 'lifetime'}
+                  placeholder={invPlan === 'lifetime' ? 'Lifetime' : '365'}
+                  value={invPlan === 'lifetime' ? '' : invDays}
+                  onChange={(e) => setInvDays(e.target.value)}
+                />
               </div>
               <div className="field-tight">
                 <label className="label" htmlFor="inv_uses">Max uses</label>
                 <input id="inv_uses" className="input" type="number" min="1" value={invUses} onChange={(e) => setInvUses(e.target.value)} />
               </div>
             </div>
+            {invError && <p className="err" role="alert">{invError}</p>}
             <button type="submit" className="btn btn-blue" disabled={busy}>{busy ? 'Creating…' : 'Create invite code'}</button>
           </form>
         </div>
 
-        <span className="label label-lg">Users ({data.users.length})</span>
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+          <span className="label label-lg">Users ({filteredUsers.length})</span>
+          <input type="search" className="input" style={{ maxWidth: '16rem', height: '2.2rem' }} aria-label="Filter users" placeholder="Filter users…" value={userSearch} onChange={(e) => setUserSearch(e.target.value)} />
+        </div>
         <div className="table-wrap" style={{ margin: '0.5rem 0 1.5rem' }}>
           <table className="tbl">
-            <thead><tr><th>Email</th><th>Plan</th><th>Status</th><th>Expires</th><th>API Key</th></tr></thead>
+            <thead><tr><th>Email</th><th>Plan</th><th>Status</th><th>Expires</th><th>API Key</th><th>Action</th></tr></thead>
             <tbody>
-              {data.users.length === 0 ? (
-                <tr><td colSpan={5} className="hint">No registered users yet.</td></tr>
-              ) : data.users.map((u) => (
+              {filteredUsers.length === 0 ? (
+                <tr><td colSpan={6} className="hint">{data.users.length === 0 ? 'No registered users yet.' : 'No matching users.'}</td></tr>
+              ) : filteredUsers.map((u) => (
                 <tr key={u.id}>
                   <td>{u.email}</td>
                   <td>{u.plan || '—'}</td>
                   <td>{u.status || 'inactive'}</td>
                   <td>{u.expiresAt ? new Date(u.expiresAt).toLocaleDateString() : u.plan === 'lifetime' ? 'Never' : '—'}</td>
                   <td><code>{u.keyPrefix || '—'}</code></td>
+                  <td>
+                    <button type="button" className="btn btn-ghost" style={{ height: '1.85rem', fontSize: '0.75rem' }} disabled={busy} onClick={() => toggleUserSub(u)}>
+                      {u.status === 'active' ? 'Revoke' : 'Activate'}
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
 
-        <span className="label label-lg">Invite Codes ({data.invites.length})</span>
+        <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+          <span className="label label-lg">Invite Codes ({filteredInvites.length})</span>
+          <input type="search" className="input" style={{ maxWidth: '16rem', height: '2.2rem' }} aria-label="Filter invite codes" placeholder="Filter codes…" value={inviteSearch} onChange={(e) => setInviteSearch(e.target.value)} />
+        </div>
         <div className="table-wrap" style={{ marginTop: '0.5rem' }}>
           <table className="tbl">
             <thead><tr><th>Code</th><th>Plan</th><th>Days</th><th>Uses</th><th>Action</th></tr></thead>
             <tbody>
-              {data.invites.length === 0 ? (
-                <tr><td colSpan={5} className="hint">No invite codes created yet.</td></tr>
-              ) : data.invites.map((i) => (
+              {filteredInvites.length === 0 ? (
+                <tr><td colSpan={5} className="hint">{data.invites.length === 0 ? 'No invite codes created yet.' : 'No matching invite codes.'}</td></tr>
+              ) : filteredInvites.map((i) => (
                 <tr key={i.code}>
                   <td><code>{i.code}</code></td>
                   <td>{i.plan}</td>
@@ -1619,6 +1902,8 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState('');
   const [toastOn, setToastOn] = useState(false);
   const timer = useRef();
+  const menuBtnRef = useRef(null);
+  const drawerRef = useRef(null);
 
   // If no explicit hash and subscription is not required (or user already has active sub), default to configure unless on pricing.
   useEffect(() => {
@@ -1639,6 +1924,26 @@ export default function App() {
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
+
+  useEffect(() => {
+    if (!drawerOpen) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        setDrawerOpen(false);
+        requestAnimationFrame(() => menuBtnRef.current?.focus());
+      }
+    };
+    const onDown = (e) => {
+      if (drawerRef.current?.contains(e.target) || menuBtnRef.current?.contains(e.target)) return;
+      setDrawerOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onDown);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onDown);
+    };
+  }, [drawerOpen]);
 
   useEffect(() => {
     document.title = {
@@ -1677,16 +1982,17 @@ export default function App() {
           </a>
           <nav className="nav" aria-label="Primary">
             {nav.map((n) => (
-              <a key={n.id} id={`nav-${n.id}`} href={`#${n.id}`} className={page === n.id ? 'active' : ''}>
+              <a key={n.id} id={`nav-${n.id}`} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined}>
                 {n.icon}
                 {n.label}
               </a>
             ))}
             <div className="nav-sep" />
+            <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined}>Admin</a>
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
           <div className="sidebar-foot">
-            <span>Encrypted · <a href="#admin" style={{ textDecoration: 'underline' }}>Admin</a></span>
+            <span>Encrypted</span>
             <button id="theme-toggle" type="button" className="btn btn-ghost" aria-label="Toggle theme" onClick={toggle}>
               {isDark ? Icon.sun : Icon.moon}
             </button>
@@ -1702,6 +2008,7 @@ export default function App() {
           </a>
           <div className="spacer" />
           <button
+            ref={menuBtnRef}
             id="mobile-menu-btn"
             type="button"
             className="btn btn-ghost"
@@ -1722,14 +2029,14 @@ export default function App() {
         </header>
 
         {drawerOpen && (
-          <nav className="mobile-drawer" aria-label="Mobile navigation">
+          <nav ref={drawerRef} className="mobile-drawer" aria-label="Mobile navigation">
             {nav.map((n) => (
-              <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''} onClick={() => setDrawerOpen(false)}>
+              <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={() => setDrawerOpen(false)}>
                 {n.icon}
                 {n.label}
               </a>
             ))}
-            <a href="#admin" className={page === 'admin' ? 'active' : ''} onClick={() => setDrawerOpen(false)}>Admin</a>
+            <a href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined} onClick={() => setDrawerOpen(false)}>Admin</a>
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer" onClick={() => setDrawerOpen(false)}>
               {Icon.github}
               GitHub
