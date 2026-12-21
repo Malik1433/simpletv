@@ -994,6 +994,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         </Check>
                       ))}
                     </div>
+                    {QUALITIES.every((q) => excluded[q]) && (
+                      <p className="err" role="alert">All qualities are excluded — no streams will be shown.</p>
+                    )}
                   </div>
                 </div>
               </details>
@@ -1477,12 +1480,18 @@ function Faq() {
           <p className="hint" style={{ margin: 0 }}>No matching questions.</p>
           <button type="button" className="btn btn-ghost" onClick={() => setQuery('')}>Clear search</button>
         </div>
-      ) : items.map((item) => (
-        <div key={item.q}>
-          <h2>{item.q}</h2>
-          <p>{item.a}</p>
+      ) : (
+        <div className="adv-groups">
+          {items.map((item) => (
+            <details key={item.q} className="adv-group" open={Boolean(q) || undefined}>
+              <summary>{item.q}</summary>
+              <div className="adv-group-body">
+                <p style={{ margin: 0 }}>{item.a}</p>
+              </div>
+            </details>
+          ))}
         </div>
-      ))}
+      )}
     </div>
   );
 }
@@ -1595,8 +1604,11 @@ function Pricing({ toast }) {
       {notice ? (
         <div className="notice" role="status">{notice}</div>
       ) : billing && !billingEnabled ? (
-        <div className="notice" role="status">
-          Activation is currently via <b>invite or gift code</b>. Sign in on <a href="#account">Account</a> to redeem your code.
+        <div className="notice row-between" style={{ flexWrap: 'wrap', gap: '0.75rem' }} role="status">
+          <span>Activation is currently via <b>invite or gift code</b>.</span>
+          <a href="#account" className="btn btn-blue" style={{ width: 'auto', height: '2.2rem' }}>
+            {me?.user ? 'Redeem invite code' : 'Sign in to redeem'}
+          </a>
         </div>
       ) : null}
 
@@ -1614,21 +1626,23 @@ function Pricing({ toast }) {
               <ul className="plan-list">
                 {p.bullets.map((b) => <li key={b}>{b}</li>)}
               </ul>
-              <button
-                id={`plan-${p.id}-btn`}
-                type="button"
-                className={`btn${p.featured ? ' btn-blue' : ''}`}
-                disabled={busyPlan === p.id || isCurrent}
-                onClick={() => subscribe(p.id)}
-              >
-                {isCurrent
-                  ? 'Active'
-                  : busyPlan === p.id
-                    ? 'Opening…'
-                    : billing && !billingEnabled
-                      ? (me?.user ? 'Redeem invite code' : 'Sign in to redeem')
-                      : `Choose ${p.name}`}
-              </button>
+              {billing === null ? (
+                <button type="button" className="btn" disabled>Loading…</button>
+              ) : billingEnabled ? (
+                <button
+                  id={`plan-${p.id}-btn`}
+                  type="button"
+                  className={`btn${p.featured ? ' btn-blue' : ''}`}
+                  disabled={busyPlan === p.id || isCurrent}
+                  onClick={() => subscribe(p.id)}
+                >
+                  {isCurrent ? 'Active' : busyPlan === p.id ? 'Opening…' : `Choose ${p.name}`}
+                </button>
+              ) : (
+                <span className={`badge ${isCurrent ? 'badge-ok' : ''}`} style={{ alignSelf: 'flex-start' }}>
+                  {isCurrent ? 'Active on your account' : 'Available via invite code'}
+                </span>
+              )}
             </div>
           );
         })}
@@ -1847,7 +1861,7 @@ function Account({ toast }) {
               aria-invalid={Boolean(fieldErr.email)}
               aria-describedby={fieldErr.email ? 'auth_email_err' : undefined}
               value={email}
-              onChange={(e) => { setEmail(e.target.value); setFieldErr((f) => ({ ...f, email: '' })); }}
+              onChange={(e) => { setEmail(e.target.value); setError(''); setFieldErr((f) => ({ ...f, email: '' })); }}
               placeholder="you@example.com"
             />
             {fieldErr.email && <p id="auth_email_err" className="err" role="alert">{fieldErr.email}</p>}
@@ -1860,7 +1874,7 @@ function Account({ toast }) {
               ariaInvalid={Boolean(fieldErr.password)}
               ariaDescribedBy={fieldErr.password ? 'auth_pw_err' : undefined}
               value={password}
-              onChange={(e) => { setPassword(e.target.value); setFieldErr((f) => ({ ...f, password: '' })); }}
+              onChange={(e) => { setPassword(e.target.value); setError(''); setFieldErr((f) => ({ ...f, password: '' })); }}
               placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
             />
             {fieldErr.password ? (
@@ -1958,18 +1972,18 @@ function Account({ toast }) {
               {confirmRotate && (
                 <button type="button" className="btn btn-ghost" onClick={() => setConfirmRotate(false)}>Cancel</button>
               )}
-              {rawKey ? (
+              {sub.active && (rawKey ? (
                 <button type="button" className="btn" onClick={copyKeyAndConfigure}>Copy key &amp; open Configure</button>
               ) : (
                 <a href="#configure" className="btn">Configure addon</a>
-              )}
+              ))}
             </div>
           </div>
 
           <form className="field" onSubmit={redeem}>
             <label className="label" htmlFor="invite_code">Redeem invite or gift code</label>
             <div className="row row-stack-sm">
-              <input id="invite_code" className="input" aria-invalid={Boolean(redeemError)} aria-describedby={redeemError ? 'redeem_err' : undefined} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
+              <input id="invite_code" className="input" aria-invalid={Boolean(redeemError)} aria-describedby={redeemError ? 'redeem_err' : undefined} value={inviteCode} onChange={(e) => { setInviteCode(e.target.value); setRedeemError(''); }} placeholder="DC-XXXXXXXX" />
               <button type="submit" className="btn" style={{ width: 'auto' }} disabled={!inviteCode.trim() || busy}>Redeem</button>
             </div>
             {redeemError && <p id="redeem_err" className="err" role="alert">{redeemError}</p>}
@@ -1985,6 +1999,7 @@ function Admin({ toast }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [busyUserId, setBusyUserId] = useState(null);
   const [error, setError] = useState('');
   const [grantError, setGrantError] = useState('');
   const [grantErrField, setGrantErrField] = useState('');
@@ -2010,6 +2025,7 @@ function Admin({ toast }) {
       const res = await fetch('/api/admin/overview', { headers: { 'x-admin-secret': sec } });
       const json = await safeJson(res);
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) sessionStorage.removeItem('dc_admin_secret');
         const msg = res.status === 401 || res.status === 403 ? (json.error || 'Invalid or expired admin secret. Please unlock again.') : (json.error || `HTTP ${res.status}`);
         throw new Error(msg);
       }
@@ -2068,7 +2084,7 @@ function Admin({ toast }) {
       setConfirmUserId(u.id);
       return;
     }
-    setBusy(true);
+    setBusyUserId(u.id);
     setError('');
     const nextStatus = u.status === 'active' ? 'expired' : 'active';
     const plan = u.plan || 'yearly';
@@ -2087,7 +2103,7 @@ function Admin({ toast }) {
     } catch (err) {
       setError(err.message);
     } finally {
-      setBusy(false);
+      setBusyUserId(null);
     }
   };
 
@@ -2268,7 +2284,7 @@ function Admin({ toast }) {
                 <tr key={u.id}>
                   <td>{u.email}</td>
                   <td>{u.plan || '—'}</td>
-                  <td>{u.status || 'inactive'}</td>
+                  <td><span className={`badge ${u.status === 'active' ? 'badge-ok' : ''}`}>{u.status || 'inactive'}</span></td>
                   <td>{u.expiresAt ? new Date(u.expiresAt).toLocaleDateString() : u.plan === 'lifetime' ? 'Never' : '—'}</td>
                   <td><code>{u.keyPrefix || '—'}</code></td>
                   <td>
@@ -2277,12 +2293,14 @@ function Admin({ toast }) {
                         type="button"
                         className={`btn ${confirmUserId === u.id ? 'btn-danger' : 'btn-ghost'}`}
                         style={{ height: '1.85rem', fontSize: '0.75rem', width: 'auto', padding: '0 0.55rem' }}
-                        disabled={busy}
+                        disabled={busyUserId === u.id}
                         onClick={() => toggleUserSub(u)}
                       >
-                        {confirmUserId === u.id
-                          ? (u.status === 'active' ? 'Confirm revoke' : `Confirm (${u.plan || 'yearly'})`)
-                          : (u.status === 'active' ? 'Revoke' : 'Activate')}
+                        {busyUserId === u.id
+                          ? 'Updating…'
+                          : confirmUserId === u.id
+                            ? (u.status === 'active' ? 'Confirm revoke' : `Confirm (${u.plan || 'yearly'})`)
+                            : (u.status === 'active' ? 'Revoke' : 'Activate')}
                       </button>
                       {confirmUserId === u.id && (
                         <button
@@ -2495,7 +2513,7 @@ export default function App() {
           </nav>
         )}
 
-        <main id="main-content" tabIndex={-1} className="content">
+        <main id="main-content" tabIndex={-1} className="content" inert={drawerOpen ? '' : undefined}>
           {Page ? <Page toast={toast} /> : (
             <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading DebridCore…</p></div>
           )}
