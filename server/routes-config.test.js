@@ -57,7 +57,7 @@ test('stream links from a stored config never contain the debrid key', async (t)
   t.after(() => mock.restore());
   const { streams } = await (await call('GET', `/${id}/stream/movie/tt9400001.json`)).json();
   assert.equal(streams.length, 1);
-  assert.equal(streams[0].url, `${base}/resolve/${id}/${hash('a')}`);
+  assert.equal(streams[0].url, `${base}/resolve/${id}/${hash('a')}?id=tt9400001`);
   assert.ok(!JSON.stringify(streams).includes(KEY));
 });
 

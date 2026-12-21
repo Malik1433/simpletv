@@ -79,7 +79,7 @@ test('matchesEpisode: alternate notations and packs', () => {
   assert.equal(matchesEpisode('Show Season 2 Complete', 2, 5), true);
   assert.equal(matchesEpisode('Show Complete Series', 4, 1), true);
   assert.equal(matchesEpisode('Show 2020', 1, 1), false);
-  assert.equal(matchesEpisode('Show S01-S03', 2, 1), false, 'known gap: multi-season range is read as season 1 only');
+  assert.equal(matchesEpisode('Show S01-S03', 2, 1), true, 'multi-season range includes season 2');
 });
 
 test('isVideo ignores samples and non-video files', () => {

@@ -100,7 +100,7 @@ test('resolve: rejects bad hashes, redirects to the debrid link, 503 while not r
 test('non-empty stream results retain private client caching', async (t) => {
   quiet(t);
   const mock = mockFetch([
-    [/cinemeta/, () => ({ meta: null })],
+    [/cinemeta/, () => ({ meta: { name: 'Example' } })],
     [/torrentio/, () => ({ streams: [{ infoHash: hash('e'), title: 'Example 1080p' }] })],
     [/checkcached/, () => ({ data: [] })],
   ]);
@@ -108,4 +108,36 @@ test('non-empty stream results retain private client caching', async (t) => {
   const res = await get(`/${cfg()}/stream/movie/tt9200022.json`);
   assert.equal((await res.json()).streams.length, 1);
   assert.equal(res.headers.get('cache-control'), 'private, max-age=300');
+});
+
+test('new resolve links recheck metadata, refuse wrong title and reject missing episode before provider calls', async t => {
+  quiet(t);
+  const h = hash('f');
+  const mock = mockFetch([
+    [/cinemeta.*series/, () => ({ meta: { name: 'From', videos: [{ season: 1, episode: 10 }] } })],
+    [/cinemeta.*movie/, () => ({ meta: { name: 'Correct Film', year: '2024' } })],
+    [/mylist/, () => ({ data: [{ id: 33, hash: h, download_finished: true, files: [{ id: 1, name: 'Wrong Film 2024.mkv' }] }] })],
+    [/requestdl/, () => ({ data: 'https://example.test/invalid' })],
+  ]);
+  t.after(() => mock.restore());
+  assert.equal((await get(`/resolve/${cfg({providerKey:'unique-test-missing'})}/${h}/1/11?id=tt9813792%3A1%3A11`)).status,404);
+  assert.equal(mock.urls(/mylist/).length,0);
+  assert.equal((await get(`/resolve/${cfg({providerKey:'unique-test-wrong'})}/${h}?id=tt123456789`)).status,422);
+  assert.equal(mock.urls(/requestdl/).length,0);
+});
+
+test('metadata failures return no streams and recover on the next request', async t => {
+  quiet(t);
+  let available = false;
+  const mock = mockFetch([
+    [/cinemeta/, () => ({ meta: available ? {name:'Example'} : null })],
+    [/torrentio/, () => ({ streams: [{ infoHash: hash('c'), title:'Example 1080p' }] })],
+    [/checkcached/, () => ({ data: [] })],
+  ]);
+  t.after(() => mock.restore());
+  const path = `/${cfg({providerKey:'metadata-retry-test'})}/stream/movie/tt9234567.json`;
+  assert.deepEqual(await (await get(path)).json(), {streams:[]});
+  assert.equal(mock.urls(/torrentio/).length,0);
+  available=true;
+  assert.equal((await (await get(path)).json()).streams.length,1);
 });

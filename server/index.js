@@ -1,3 +1,5 @@
+import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
+import { getMeta } from './sources/meta.js';
 import { accountTag } from './account-tag.js';
 import express from 'express';
 import cors from 'cors';
@@ -158,7 +160,7 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
   let { type } = req.params;
-  let id = decodeURIComponent(req.params.id);
+  let id = req.params.id;
   if (!['movie', 'series', 'anime'].includes(type)) return res.json({ streams: [] });
   if (isKitsuId(id)) {
     const mapped = await kitsuToImdb(id).catch(() => null);
@@ -166,6 +168,9 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
     ({ type, id } = mapped);
   } else if (type === 'anime' || !/^tt\d+/.test(id)) {
     return res.json({ streams: [] });
+  }
+  if (!validContentId(type, id)) {
+    return res.set('cache-control','private, no-store').json({ streams: [] });
   }
   const started = Date.now();
   inc('stream.requests');
@@ -195,7 +200,15 @@ async function resolveHandler(req, res) {
   const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
-  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${h}:${season || ''}:${episode || ''}:${clientIp}`;
+  const contentId = req.query.id;
+  const type = season != null ? 'series' : 'movie';
+  if (contentId != null && (typeof contentId !== 'string' || !validContentId(type, contentId) ||
+      (type === 'series' && (Number(contentId.split(':')[1]) !== Number(season) || Number(contentId.split(':')[2]) !== Number(episode))))) {
+    return res.status(400).send('Invalid content identity');
+  }
+  if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
+
+  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', url).end();
@@ -211,11 +224,21 @@ async function resolveHandler(req, res) {
   }
 
   try {
+    let matchContent;
+    if (contentId) {
+      const meta = await getMeta(type, contentId.split(':')[0]);
+      if (!meta?.name) return res.status(503).set('cache-control','private, no-store').send('Content metadata temporarily unavailable');
+      if (!episodeAvailable(meta, contentId)) {
+        inc('match.unavailable_episode');
+        return res.status(404).set('cache-control','private, no-store').send('Episode unavailable');
+      }
+      matchContent = f => fileMatchesContent(f, meta, type);
+    }
     let p = resolveInFlight.get(cacheKey);
     if (!p) {
       const provider = getProvider(cfg.provider, cfg.providerKey);
       p = provider
-        .resolve(h, season ? { season, episode, clientIp } : { clientIp })
+        .resolve(h, { season, episode, clientIp, matchContent })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);

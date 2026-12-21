@@ -33,13 +33,13 @@ test('getStreams builds Debridio-style stream objects for TorBox', async (t) => 
     {
       name: '[TB ⚡] \nSimpleTV 4k DV|HDR10+',
       title: `${BIG}\n⚡ 📺 4k 💾 8.00 GB  \n🌐 🇬🇧|🇮🇳 · Hindi Dual`,
-      url: `https://addon.test/resolve/${encoded}/${hash('a')}`,
+      url: `https://addon.test/resolve/${encoded}/${hash('a')}?id=tt9100001`,
       behaviorHints: { bingeGroup: `simpletv-${hash('a')}`, videoSize: 8 * 1024 ** 3, filename: BIG, cached: true },
     },
     {
       name: '[TB] \nSimpleTV 1080p',
       title: 'Big.Film.2024.1080p.BluRay.x264.mkv\n 📺 1080p 💾 2.00 GB 👤 30  ',
-      url: `https://addon.test/resolve/${encoded}/${hash('b')}`,
+      url: `https://addon.test/resolve/${encoded}/${hash('b')}?id=tt9100001`,
       behaviorHints: { bingeGroup: `simpletv-${hash('b')}`, videoSize: 2 * 1024 ** 3, filename: 'Big.Film.2024.1080p.BluRay.x264.mkv' },
     },
   ]);
@@ -57,7 +57,7 @@ test('getStreams adds season/episode to the resolve URL and returns [] when noth
   const cfg = decodeConfig(encodeConfig({ provider: 'realdebrid', providerKey: 'rd-key' }));
   const [s] = await getStreams({ type: 'series', id: 'tt9100002:2:5', cfg, baseUrl: 'https://addon.test' });
   assert.equal(s.name, '[RD] \nSimpleTV 720p');
-  assert.ok(s.url.endsWith(`/${hash('c')}/2/5`));
+  assert.ok(s.url.endsWith(`/${hash('c')}/2/5?id=tt9100002%3A2%3A5`));
 
   const none = await getStreams({ type: 'movie', id: 'tt9100003', cfg, baseUrl: 'https://addon.test' });
   assert.deepEqual(none, []);

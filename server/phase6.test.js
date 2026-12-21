@@ -59,7 +59,7 @@ test('stream route accepts kitsu ids and builds an IMDb episode resolve link', a
   const token = encodeConfig({ provider: 'realdebrid', providerKey: 'rd-anime-key' });
   const body = await realFetch(`${base}/${token}/stream/series/kitsu%3A11062%3A3.json`).then((r) => r.json());
   assert.equal(body.streams.length, 1);
-  assert.ok(body.streams[0].url.endsWith(`/${hash('a')}/1/3`));
+  assert.ok(body.streams[0].url.endsWith(`/${hash('a')}/1/3?id=tt9600001%3A1%3A3`));
   const none = await realFetch(`${base}/${token}/stream/anime/notkitsu.json`).then((r) => r.json());
   assert.deepEqual(none.streams, []);
 });
