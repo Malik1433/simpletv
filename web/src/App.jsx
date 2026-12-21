@@ -375,16 +375,19 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     setAdv((s) => ({ ...s, [k]: on ? [...s[k], item] : s[k].filter((x) => x !== item) }));
   };
   const moveSort = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= adv.sortOrder.length) return;
     setPreset('');
     setPresetUndo(null);
     setCustomized(true);
     setAdv((s) => {
       const next = [...s.sortOrder];
-      const j = i + d;
-      if (j < 0 || j >= next.length) return s;
       [next[i], next[j]] = [next[j], next[i]];
       return { ...s, sortOrder: next };
     });
+    if (j === 0 || j === adv.sortOrder.length - 1) {
+      requestAnimationFrame(() => document.getElementById(`sort_${d < 0 ? 'down' : 'up'}_${j}`)?.focus());
+    }
   };
 
   const resetDefaults = () => {
@@ -536,6 +539,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     setPreset('');
     setPresetUndo(null);
     setCustomized(true);
+    if (to === 0 || to === resOrder.length - 1) {
+      requestAnimationFrame(() => document.getElementById(`res_${to === 0 ? 'down' : 'up'}_${to}`)?.focus());
+    }
   };
 
   const insertToken = (field) => {
@@ -567,7 +573,11 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     [next[i], next[j]] = [next[j], next[i]];
     setLangPriority(next);
     setPreset('');
+    setPresetUndo(null);
     setCustomized(true);
+    if (j === 0 || j === selectedLangs.length - 1) {
+      requestAnimationFrame(() => document.getElementById(`lang_${d < 0 ? 'down' : 'up'}_${j}`)?.focus());
+    }
   };
   const filteredLangs = useMemo(() => {
     const q = langSearch.trim().toLowerCase();
@@ -1025,8 +1035,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                             {r}
                           </Check>
                           <span className="rank">{resOn[r] ? `#${resOrder.filter((x) => resOn[x]).indexOf(r) + 1}` : ''}</span>
-                          <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${r} up`} onClick={() => move(i, i - 1)}>{Icon.arrowUp}</button>
-                          <button type="button" className="icon-btn" disabled={i === resOrder.length - 1} aria-label={`Move ${r} down`} onClick={() => move(i, i + 1)}>{Icon.arrowDown}</button>
+                          <button id={`res_up_${i}`} type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${r} up`} onClick={() => move(i, i - 1)}>{Icon.arrowUp}</button>
+                          <button id={`res_down_${i}`} type="button" className="icon-btn" disabled={i === resOrder.length - 1} aria-label={`Move ${r} down`} onClick={() => move(i, i + 1)}>{Icon.arrowDown}</button>
                         </li>
                       ))}
                     </ul>
@@ -1066,8 +1076,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                             <li key={l} className="res-item">
                               <span className="rank">#{i + 1}</span>
                               <span className="capitalize" style={{ flex: 1, fontSize: '0.875rem' }}>{LANGUAGES[l]} {l}</span>
-                              <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${l} up`} onClick={() => moveLang(i, -1)}>{Icon.arrowUp}</button>
-                              <button type="button" className="icon-btn" disabled={i === selectedLangs.length - 1} aria-label={`Move ${l} down`} onClick={() => moveLang(i, 1)}>{Icon.arrowDown}</button>
+                              <button id={`lang_up_${i}`} type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${l} up`} onClick={() => moveLang(i, -1)}>{Icon.arrowUp}</button>
+                              <button id={`lang_down_${i}`} type="button" className="icon-btn" disabled={i === selectedLangs.length - 1} aria-label={`Move ${l} down`} onClick={() => moveLang(i, 1)}>{Icon.arrowDown}</button>
                               <button type="button" className="icon-btn" aria-label={`Remove ${l}`} onClick={() => toggleLang(l, false)}>{Icon.close}</button>
                             </li>
                           ))}
@@ -1111,13 +1121,13 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                   </div>
                   <div className="field-tight">
                     <label className="label" htmlFor="requireRegex">Must match regex (optional)</label>
-                    <input id="requireRegex" className="input" aria-invalid={Boolean(reqRegexErr)} placeholder="e.g. \b(org|original)\b" value={adv.requireRegex} onChange={(e) => setA('requireRegex')(e.target.value)} />
-                    {reqRegexErr && <p className="err" role="alert">{reqRegexErr} Example: <code>\b(org|original)\b</code></p>}
+                    <input id="requireRegex" className="input" aria-invalid={Boolean(reqRegexErr)} aria-describedby={reqRegexErr ? 'req_regex_err' : undefined} placeholder="e.g. \b(org|original)\b" value={adv.requireRegex} onChange={(e) => setA('requireRegex')(e.target.value)} />
+                    {reqRegexErr && <p id="req_regex_err" className="err" role="alert">{reqRegexErr} Example: <code>\b(org|original)\b</code></p>}
                   </div>
                   <div className="field-tight">
                     <label className="label" htmlFor="excludeRegex">Must not match regex (optional)</label>
-                    <input id="excludeRegex" className="input" aria-invalid={Boolean(excRegexErr)} placeholder="e.g. \b(hc|hardsub)\b" value={adv.excludeRegex} onChange={(e) => setA('excludeRegex')(e.target.value)} />
-                    {excRegexErr && <p className="err" role="alert">{excRegexErr} Example: <code>\b(hc|hardsub)\b</code></p>}
+                    <input id="excludeRegex" className="input" aria-invalid={Boolean(excRegexErr)} aria-describedby={excRegexErr ? 'exc_regex_err' : undefined} placeholder="e.g. \b(hc|hardsub)\b" value={adv.excludeRegex} onChange={(e) => setA('excludeRegex')(e.target.value)} />
+                    {excRegexErr && <p id="exc_regex_err" className="err" role="alert">{excRegexErr} Example: <code>\b(hc|hardsub)\b</code></p>}
                   </div>
                   <div className="grid-2">
                     <div className="field-tight">
@@ -1158,8 +1168,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                             <span className="rank">{i >= 0 ? `#${i + 1}` : ''}</span>
                             {i >= 0 && (
                               <>
-                                <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${k} up`} onClick={() => moveSort(i, -1)}>{Icon.arrowUp}</button>
-                                <button type="button" className="icon-btn" disabled={i === adv.sortOrder.length - 1} aria-label={`Move ${k} down`} onClick={() => moveSort(i, 1)}>{Icon.arrowDown}</button>
+                                <button id={`sort_up_${i}`} type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${k} up`} onClick={() => moveSort(i, -1)}>{Icon.arrowUp}</button>
+                                <button id={`sort_down_${i}`} type="button" className="icon-btn" disabled={i === adv.sortOrder.length - 1} aria-label={`Move ${k} down`} onClick={() => moveSort(i, 1)}>{Icon.arrowDown}</button>
                               </>
                             )}
                           </li>
@@ -1216,6 +1226,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                           id={`extra_key_${i}`}
                           ariaLabel={`Backup account ${i + 1} API key`}
                           ariaInvalid={Boolean(e.provider && !e.providerKey.trim())}
+                          ariaDescribedBy={e.provider && !e.providerKey.trim() ? 'backup_err' : undefined}
                           placeholder="API key"
                           disabled={!e.provider}
                           value={e.providerKey}
@@ -1223,12 +1234,12 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         />
                       </div>
                     ))}
-                    {backupErr && <p className="err" role="alert">{backupErr}</p>}
+                    {backupErr && <p id="backup_err" className="err" role="alert">{backupErr}</p>}
                   </div>
 
                   <div className="field-tight">
                     <label className="label" htmlFor="addons">Extra Stremio addons (one HTTPS URL per line, max 5)</label>
-                    <textarea id="addons" className="input textarea" rows={3} aria-invalid={Boolean(addonsErr)} placeholder="https://example-addon.com/…/manifest.json" value={adv.addons} onChange={(e) => setA('addons')(e.target.value)} />
+                    <textarea id="addons" className="input textarea" rows={3} aria-invalid={Boolean(addonsErr)} aria-describedby={addonsErr ? 'addons_err' : undefined} placeholder="https://example-addon.com/…/manifest.json" value={adv.addons} onChange={(e) => setA('addons')(e.target.value)} />
                     {provider === 'torbox' && (
                       <>
                         <div className="row">
@@ -1238,14 +1249,12 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         <p className="hint">If you added an AIOStreams manifest above, merges instant TorBox links. Anyone with your install link can use these private links.</p>
                       </>
                     )}
-                    {addonsErr && <p className="err" role="alert">{addonsErr}</p>}
+                    {addonsErr && <p id="addons_err" className="err" role="alert">{addonsErr}</p>}
                   </div>
                 </div>
               </details>
             </div>
           </details>
-
-          {apiError && <p className="err" role="alert">{apiError}</p>}
         </form>
       </div>
 
@@ -1266,11 +1275,19 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
           </li>
           <li className="summary-row">
             <span className="summary-k">Resolutions</span>
-            <span className="summary-v">{config.resolutions.slice(0, 4).join(', ')}{config.resolutions.length > 4 ? ` +${config.resolutions.length - 4}` : ''}</span>
+            <span className="summary-v">
+              {config.resolutions.length
+                ? `${config.resolutions.slice(0, 4).join(', ')}${config.resolutions.length > 4 ? ` +${config.resolutions.length - 4}` : ''}`
+                : 'None selected'}
+            </span>
           </li>
           <li className="summary-row">
             <span className="summary-k">Languages</span>
-            <span className="summary-v">{selectedLangs.length ? `${selectedLangs.length} selected` : 'All'}</span>
+            <span className="summary-v capitalize">
+              {selectedLangs.length
+                ? `${selectedLangs.slice(0, 3).join(', ')}${selectedLangs.length > 3 ? ` +${selectedLangs.length - 3}` : ''}`
+                : 'All'}
+            </span>
           </li>
         </ul>
 
@@ -1713,6 +1730,9 @@ function Account({ toast }) {
       const data = await api('POST', '/account/rotate-key', {});
       setRawKey(data.apiKey);
       setConfirmRotate(false);
+      if (sessionStorage.getItem('dc_unlocked_key')) {
+        sessionStorage.setItem('dc_unlocked_key', data.apiKey);
+      }
       setMe((m) => (m ? { ...m, apiKeyPrefix: data.apiKeyPrefix } : m));
       toast('New API key generated');
     } catch (err) {
@@ -1762,8 +1782,12 @@ function Account({ toast }) {
   const copyKeyAndConfigure = async () => {
     if (!rawKey) return;
     sessionStorage.setItem('dc_unlocked_key', rawKey);
-    try { await navigator.clipboard.writeText(rawKey); } catch { /* ignore */ }
-    toast('Key copied & applied to Configure');
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(rawKey);
+      copied = true;
+    } catch { /* ignore */ }
+    toast(copied ? 'Key copied & applied to Configure' : 'Applied to Configure — copy your key manually');
     window.location.hash = 'configure';
   };
 
@@ -1779,13 +1803,16 @@ function Account({ toast }) {
           onKeyDown={(e) => {
             if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
               e.preventDefault();
-              setMode((m) => (m === 'login' ? 'register' : 'login'));
+              const nextMode = mode === 'login' ? 'register' : 'login';
+              setMode(nextMode);
               setError('');
               setFieldErr({ email: '', password: '' });
+              requestAnimationFrame(() => document.getElementById(`tab-${nextMode}`)?.focus());
             }
           }}
         >
           <button
+            id="tab-login"
             type="button"
             role="tab"
             aria-selected={mode === 'login'}
@@ -1795,6 +1822,7 @@ function Account({ toast }) {
             Sign in
           </button>
           <button
+            id="tab-register"
             type="button"
             role="tab"
             aria-selected={mode === 'register'}
@@ -1910,10 +1938,13 @@ function Account({ toast }) {
               For security, the full key is only shown once when created or rotated. Rotating invalidates your previous key immediately.
             </p>
             {rawKey ? (
-              <div className="key-box">
-                <code>{rawKey}</code>
-                <button type="button" className="btn btn-ghost" onClick={() => copyKey(rawKey)}>Copy</button>
-              </div>
+              <>
+                <div className="key-box">
+                  <code>{rawKey}</code>
+                  <button type="button" className="btn btn-ghost" onClick={() => copyKey(rawKey)}>Copy</button>
+                </div>
+                <span className="hint" style={{ margin: 0 }}>Copy this key now — it won&apos;t be shown again after leaving this page.</span>
+              </>
             ) : (
               <div className="key-box">
                 <code>{me.apiKeyPrefix || 'No active key'}</code>
@@ -1978,7 +2009,10 @@ function Admin({ toast }) {
     try {
       const res = await fetch('/api/admin/overview', { headers: { 'x-admin-secret': sec } });
       const json = await safeJson(res);
-      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      if (!res.ok) {
+        const msg = res.status === 401 || res.status === 403 ? (json.error || 'Invalid or expired admin secret. Please unlock again.') : (json.error || `HTTP ${res.status}`);
+        throw new Error(msg);
+      }
       sessionStorage.setItem('dc_admin_secret', sec);
       setData(json);
     } catch (err) {
