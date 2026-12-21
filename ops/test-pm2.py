@@ -51,6 +51,18 @@ class Release(unittest.TestCase):
             r.process('a'*40,False)
             swap.assert_not_called()
 
+    def test_identity_matches_built_application(self):
+        def answer(url):
+            if url.endswith('/health'):
+                return b'{"ok":true,"db":"ok"}'
+            if url.endswith('/manifest.json'):
+                return b'{"id":"community.debridcore"}'
+            return (Path(__file__).resolve().parents[1]/'web/index.html').read_bytes()
+        with patch.object(r,'fetch',side_effect=answer):
+            self.assertTrue(r.healthy())
+        with patch.object(r,'fetch',side_effect=lambda u: answer(u).replace(b'community.debridcore',b'community.wrong')), patch.object(r.time,'sleep'):
+            self.assertFalse(r.healthy())
+
     def test_wrong_ci_revision(self):
         with patch.object(r,'api',return_value={'workflow_runs':[{'head_sha':'a'*40}]}):
             with self.assertRaises(RuntimeError):
