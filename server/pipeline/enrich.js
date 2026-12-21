@@ -30,12 +30,13 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
     // A single video may specify audio that the release title omits.
     const languageText = [metaText, selectedName !== displayTitle && selectedName,
       ...(t.audioLabels || [])].filter(Boolean).join('\n');
+    const resolution = parseResolution(metaText);
     out.push({
       ...t,
       displayTitle: cleanDisplayTitle(displayTitle),
       size,
       isPack,
-      resolution: parseResolution(metaText),
+      resolution: resolution === 'unknown' && t.listedResolution ? t.listedResolution : resolution,
       quality: parseQuality(metaText),
       tracks,
       languages: tracks ? tracks.audio : parseLanguages(languageText),

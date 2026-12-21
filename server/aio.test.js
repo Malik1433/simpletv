@@ -43,3 +43,18 @@ test('direct AIO matches are opt-in, private and episode-specific, never probed 
   assert.deepEqual(await getStreams({...req,cfg:{...cfg,addons:['https://example.org/stremio/fixture']}}),[]);
   assert.equal(mock.urls(/\/playback\/|checkcached|createtorrent/).length,0);
 });
+
+test('AIO audio claims are separated from subtitles and extensionless video release labels stay eligible', async () => {
+  const {aioStreams} = await import('./sources/addons.js');
+  const {enrich} = await import('./pipeline/enrich.js');
+  const data = {streams:[
+    stream("The Devil's Hour S01E01_3_33.mp4",{description:'Languages: German, Hindi, English | Subtitles: Czech, French'}),
+    stream("The Devil's Hour S01E01 1080p BluRay REMUX AVC x264 (Example-Group)",{description:'Languages: English | Subtitles: German, Hindi'}),
+    stream("The Devil's Hour S01E01 1080p x264.exe"),
+  ]};
+  const rows = enrich(aioStreams(data,host+'/stremio/fixture',{user:{includeAioInstant:true,provider:'torbox'},
+    meta:{name:"The Devil's Hour"},type:'series',season:1,episode:1}));
+  assert.deepEqual(rows.map(r=>r.resolution),['4k','1080p']);
+  assert.deepEqual(rows[0].languages.sort(),['english','german','hindi']);
+  assert.deepEqual(rows[1].languages,['english']);
+});
