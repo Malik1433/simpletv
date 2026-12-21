@@ -2,6 +2,7 @@
 //   sources -> enrich (parse + files) -> dedupe -> filter -> sort -> limit -> format
 // Each stage lives in ./pipeline/ and can be tested and replaced on its own.
 
+import { knownTracks } from './track-probe.js';
 import { accountTag } from './account-tag.js';
 import { invalidFile } from './unplayable.js';
 import { findTorrents } from './sources/index.js';
@@ -104,10 +105,18 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
       inc('stream.invalid_file_hidden');
       continue;
     }
+    if (cfg.disableUncached && accts[idx].provider === 'torbox' && checks[idx].cachedMap.get(h) !== true) {
+      inc('stream.unconfirmed_hidden');
+      continue;
+    }
     pick.set(h, idx);
     const c = checks[idx];
     cachedMap.set(h, c.cachedMap.has(h) ? c.cachedMap.get(h) : null);
-    if (c.filesMap.has(h)) filesMap.set(h, c.filesMap.get(h));
+    if (c.filesMap.has(h)) {
+      const files = c.filesMap.get(h);
+      filesMap.set(h, cfg.verifyTracks && cfg.disableUncached && accts[idx].provider === 'torbox'
+        ? files.map(f => ({...f, tracks:knownTracks(tags[idx], h, f.id)})) : files);
+    }
   }
 
   const [, season, episode] = id.split(':');
@@ -129,7 +138,7 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
     // Keep an explicit language-first choice, even when the last source is slow.
     if (!good && cfg.langFirst && preferred && !cached.some(t => t.languages.includes(preferred))) return null;
   }
-  const ctx = { baseUrl, contentId: id, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
+  const ctx = { baseUrl, contentId: id, verifyTracks: cfg.verifyTracks, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
   const streams = list.map((t) => {
     const idx = pick.get(t.infoHash) || 0;
     if (!idx) return formatStream(t, ctx);

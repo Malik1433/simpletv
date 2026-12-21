@@ -1,3 +1,5 @@
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import { noteInvalidFile } from './unplayable.js';
 import { torboxSearchMode } from './sources/torbox-search.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
@@ -160,6 +162,7 @@ api.use((err, _req, res, _next) => {
 app.use('/api', api);
 
 // ---------------- Stremio routes ----------------
+const compressList = promisify(gzip);
 const resolveCache = new Map(); // cacheKey -> { url, exp }
 const resolveInFlight = new Map();
 const RESOLVE_TTL = 10 * 60_000;
@@ -199,8 +202,16 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
       res.set('x-simpletv-partial', '1');
       if (!streams.length) res.set('retry-after', '2');
     }
-    res.set('cache-control', streams.length && !partial ? 'private, max-age=300' : 'private, no-store');
-    res.json({ streams });
+    res.set('cache-control', streams.length && !partial && !resolved.cfg.verifyTracks ? 'private, max-age=300' : 'private, no-store');
+    const payload = JSON.stringify({ streams });
+    res.vary('Accept-Encoding');
+    if (payload.length >= 2048 && req.get('accept-encoding') && req.acceptsEncodings('gzip','identity') === 'gzip') {
+      const zipped = await compressList(payload, { level: 2 });
+      res.set('Content-Encoding', 'gzip').type('application/json').send(zipped);
+      inc('stream.gzip');
+    } else {
+      res.type('application/json').send(payload);
+    }
   } catch (err) {
     inc('stream.errors');
     log.error('[stream]', err);
@@ -228,7 +239,7 @@ async function resolveHandler(req, res) {
   }
   if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
 
-  const cacheKey = `${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
+  const cacheKey = `${cfg.verifyTracks && req.method === 'GET'}:${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', url).end();
@@ -258,7 +269,8 @@ async function resolveHandler(req, res) {
     if (!p) {
       const provider = getProvider(cfg.provider, cfg.providerKey);
       p = provider
-        .resolve(h, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached })
+        .resolve(h, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached,
+          verifyTracks: req.method === 'GET' && cfg.verifyTracks && cfg.disableUncached && !!contentId })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);

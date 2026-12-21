@@ -1,3 +1,4 @@
+import { inspectTracks } from './track-probe.js';
 import { accountTag } from './account-tag.js';
 // Debrid providers. Each provider implements:
 //   checkCached(hashes) -> Map<hash, boolean|null>   (null = provider can't tell)
@@ -307,6 +308,9 @@ const torbox = (key) => {
         dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
       }
       if (!dl?.data) throw new Error(dl?.detail || 'TorBox download link unavailable');
+      if (ep.verifyTracks && ep.disableUncached && ep.matchContent) {
+        void inspectTracks(tag, hash, file.id, dl.data);
+      }
       return dl.data;
     },
   };

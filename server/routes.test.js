@@ -142,3 +142,38 @@ test('metadata failures return no streams and recover on the next request', asyn
   available=true;
   assert.equal((await (await get(path)).json()).streams.length,1);
 });
+
+test('large private lists negotiate gzip without changing the JSON or private cache policy', async t => {
+  quiet(t);
+  const mock=mockFetch([
+    [/cinemeta/,()=>({meta:{name:'Example'}})],
+    [/torrentio/,()=>({streams:Array.from({length:12},(_,i)=>({infoHash:hash(i.toString(16)),title:'Example 1080p Group'+i}))})],
+    [/checkcached/,()=>({data:[]})],
+    [/search-api/,()=>({success:true,data:{torrents:[]}})],
+  ]);
+  t.after(()=>mock.restore());
+  const path='/'+cfg({providerKey:'zip-user'})+'/stream/movie/tt881122.json';
+  const zip=await get(path,{'accept-encoding':'gzip'});
+  assert.equal(zip.headers.get('content-encoding'),'gzip');
+  assert.match(zip.headers.get('vary'),/Accept-Encoding/i);
+  assert.match(zip.headers.get('cache-control'),/private/);
+  const plain=await get(path,{'accept-encoding':'identity'});
+  assert.equal(plain.headers.get('content-encoding'),null);
+  const list=await zip.json();
+  assert.equal(list.streams.length,12);
+  assert.deepEqual(list,await plain.json());
+});
+
+test('TorBox cached-only never returns an unconfirmed file during a cache API outage',async t=>{
+  quiet(t);
+  const mock=mockFetch([
+    [/cinemeta/,()=>({meta:{name:'Example'}})],
+    [/torrentio/,()=>({streams:[{infoHash:hash('d'),title:'Example 1080p'}]})],
+    [/checkcached/,()=>{throw Error('offline');}],
+    [/search-api/,()=>({success:true,data:{torrents:[]}})],
+  ]);
+  t.after(()=>mock.restore());
+  const path='/'+cfg({providerKey:'strict-user',disableUncached:true})+'/stream/movie/tt881123.json';
+  assert.deepEqual(await (await get(path)).json(),{streams:[]});
+  assert.equal(mock.urls(/createtorrent/).length,0);
+});

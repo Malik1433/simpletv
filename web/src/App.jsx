@@ -129,6 +129,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
   const [provider, setProvider] = useState(initial.provider || '');
   const [providerKey, setProviderKey] = useState(initial.providerKey || '');
   const [showKey, setShowKey] = useState(false);
+  const [verifyTracks, setVerifyTracks] = useState(initial.verifyTracks === true);
   const [disableUncached, setDisableUncached] = useState(Boolean(initial.disableUncached));
   const [langFirst, setLangFirst] = useState(Boolean(initial.langFirst));
   const [hideLineAudio, setHideLineAudio] = useState(Boolean(initial.hideLineAudio));
@@ -242,6 +243,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       provider,
       providerKey: providerKey.trim(),
       disableUncached,
+      verifyTracks,
       maxSize,
       maxReturnPerQuality: maxReturn,
       resolutions: resOrder.filter((r) => resOn[r]),
@@ -265,7 +267,7 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
       extraProviders: extras.filter((e) => e.provider && e.providerKey.trim()).map((e) => ({ provider: e.provider, providerKey: e.providerKey.trim() })),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
+    [provider, providerKey, disableUncached, verifyTracks, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
   );
 
   const noResolutions = config.resolutions.length === 0;
@@ -435,6 +437,15 @@ function Configure({ toast, info, storedId, editPassword: unlockedPassword, init
             <Switch id="disableUncached" checked={disableUncached} onChange={custom(setDisableUncached)} />
             <label className="label" htmlFor="disableUncached" style={{ cursor: 'pointer' }}>Disable Uncached Content</label>
           </div>
+          {provider === 'torbox' && disableUncached && (
+            <div className="field">
+              <div className="row">
+                <Switch id="verifyTracks" checked={verifyTracks} onChange={setVerifyTracks} />
+                <label className="label" htmlFor="verifyTracks">Check audio and subtitle tags on playback</label>
+              </div>
+              <span className="hint">Reads up to 256 KiB from the TorBox CDN when a cached video is opened. On your next search, supported MKV and MP4 files show track tags. Untagged audio stays unknown.</span>
+            </div>
+          )}
           <div className="field">
             <label className="label" htmlFor="maxSize">Maximum Size (GB)</label>
             <input id="maxSize" name="maxSize" className="input" type="number" placeholder="e.g., 5" min="0" step="0.1" value={maxSize} onChange={(e) => custom(setMaxSize)(e.target.value)} />

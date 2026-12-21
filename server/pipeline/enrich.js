@@ -9,6 +9,7 @@ import { detectHindi, detectUrdu } from '../lang.js';
 export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '', matchContent } = {}) {
   const out = [];
   for (let t of torrents) {
+    let tracks;
     let displayTitle = t.title;
     let size = t.size;
     let isPack = false;
@@ -17,6 +18,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       // strict: a season pack without this episode is dropped instead of playing the wrong file.
       const picked = pickFile(files, { season, episode, strict: true, matchContent });
       if (!picked) continue; // fake/non-video torrent, or the episode is not inside
+      tracks = picked.tracks;
       t = { ...t, fileId: picked.id };
       isPack = files.length > 1;
       if (isPack || !displayTitle) displayTitle = picked.name || displayTitle;
@@ -30,10 +32,11 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       isPack,
       resolution: parseResolution(metaText),
       quality: parseQuality(metaText),
-      languages: parseLanguages(metaText),
-      audioLabel: parseAudioLabel(metaText),
-      hindi: detectHindi(metaText, { originCountry }),
-      urdu: detectUrdu(metaText, { originCountry }),
+      tracks,
+      languages: tracks ? tracks.audio : parseLanguages(metaText),
+      audioLabel: tracks ? null : parseAudioLabel(metaText),
+      hindi: detectHindi(tracks ? tracks.audio.join(' ') : metaText, { originCountry }),
+      urdu: detectUrdu(tracks ? tracks.audio.join(' ') : metaText, { originCountry }),
       tags: parseTags(metaText),
       encode: parseEncode(metaText),
       audio: parseAudio(metaText),
