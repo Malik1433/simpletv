@@ -81,3 +81,17 @@ test('TorBox refuses mismatched actual file instead of requesting its CDN link',
   await assert.rejects(getProvider('torbox','test-mismatch-xyz').resolve(h,{season:1,episode:10,matchContent:f=>fileMatchesContent(f,show,'series')}),{code:'NO_VIDEO'});
   assert.equal(mock.urls(/requestdl/).length,0);
 });
+
+test('bit depth and channel counts after the episode do not extend its range', () => {
+  for (const suffix of ['.10.bit', ' - 10 bit', '.5.1', '.7.1', ' - 5.1', ' - 7.1', ' 24 FPS', ' - 10 GB']) {
+    const name = 'From.S01E01' + suffix + '.mkv';
+    assert.ok(matchesEpisode(name, 1, 1));
+    for (const episode of [2, 5, 7, 10]) {
+      assert.equal(matchesEpisode(name, 1, episode), false, name);
+      assert.equal(pickFile([{ name }], { season: 1, episode, strict: true }), null);
+    }
+  }
+  assert.ok(matchesEpisode('From.S01E01-E03', 1, 2));
+  assert.ok(matchesEpisode('From.S01E01-03', 1, 3));
+  assert.ok(matchesEpisode('From.S01E01E03', 1, 3));
+});

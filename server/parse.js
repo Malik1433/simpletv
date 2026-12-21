@@ -216,11 +216,10 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
   const explicitList = n.match(/\bS(\d{1,2})E(\d{1,3})((?:E\d{1,3})+)\b/i);
   if (explicitList) return Number(explicitList[1]) === s &&
     [Number(explicitList[2]), ...[...explicitList[3].matchAll(/E(\d{1,3})/gi)].map(m => Number(m[1]))].includes(e);
-  const bracketRange = n.match(/\bS(\d{1,2})\s*EP?\s*\(?(\d{1,3})\s*[-–]\s*(\d{1,3})\)?\b/i);
-  if (bracketRange) return Number(bracketRange[1]) === s && e >= Number(bracketRange[2]) && e <= Number(bracketRange[3]);
+  // A plain number following E01 may describe bit depth or channels. Only
+  // an explicit range delimiter denotes more episodes, never a space alone.
   const se =
-    n.match(/\bS(\d{1,2})\s*[-–]?\s*E(\d{1,3})(?:\s*[-–]?\s*E?(\d{1,3}))?\b/i) ||
-    n.match(/\bS(\d{1,2})\s*[-–]?\s*EP?\s*(\d{1,3})(?:\s*[-–]\s*(?:EP?\s*)?(\d{1,3}))?\b/i) ||
+    n.match(/\bS(\d{1,2})\s*[-–]?\s*EP?\s*\(?(\d{1,3})\b(?:\s*[-–]\s*(?:EP?\s*)?(?![257]\s+[01]\b)(\d{1,3})\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb)\b))?/i) ||
     n.match(/\b(\d{1,2})x(\d{1,3})\b/i);
   if (se) {
     const ss = Number(se[1]);

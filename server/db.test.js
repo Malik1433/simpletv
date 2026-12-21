@@ -61,3 +61,27 @@ test('scrape log counts hits and lists stale popular ids', () => {
   assert.deepEqual(db.scrapes.get('tt1'), { scrapedAt: 2000, found: 7, hits: 2 });
   assert.deepEqual(db.scrapes.stalePopular({ staleMs: 5000, now: 10000 }).map((r) => r.stremId), ['tt1', 'tt2']);
 });
+
+test('v2 database upgrades in place and shared pack labels remain episode-specific after restart', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'simpletv-upgrade-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const file = path.join(dir,'test.db');
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const old = new DatabaseSync(file);
+  old.exec('CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (2);');
+  for (const sql of MIGRATIONS.slice(0,2)) old.exec(sql);
+  old.exec("INSERT INTO configs VALUES ('test','opaque',NULL,0,0,NULL,1);");
+  old.exec("INSERT INTO torrents VALUES ('h','From S01',0,0,'Test',0,0); INSERT INTO stremid_hashes VALUES ('tt1:1:1','h',0);");
+  old.close();
+  const db = openDb(file);
+  assert.equal(db.torrents.listForStremId('tt1:1:1')[0].title, 'From S01');
+  for (const ep of ['01','10']) {
+    db.torrents.saveForStremId('tt1:1:' + Number(ep), [{ infoHash:'h', title:'From S01E' + ep, source:'Test' }]);
+  }
+  db.close();
+  const after = openDb(file);
+  assert.equal(after.raw.prepare('SELECT revoked FROM configs').get().revoked, 1);
+  assert.equal(after.torrents.listForStremId('tt1:1:1')[0].title, 'From S01E01');
+  assert.equal(after.torrents.listForStremId('tt1:1:10')[0].title, 'From S01E10');
+  after.close();
+});
