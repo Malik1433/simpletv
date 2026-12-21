@@ -36,7 +36,8 @@ export async function getStreams(request) {
   const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
     !cfg.addons?.length && !cfg.sortOrder?.length;
   let batch = await findTorrents(type, id, {
-    user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [] },
+    user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
+      includeAioInstant: cfg.includeAioInstant && request.configToken?.startsWith('c_') },
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });
   const finish = streams => {
@@ -73,8 +74,8 @@ export async function getStreams(request) {
   return finish(await prepareStreams(batch, request, false));
 }
 
-async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, configToken }, preview, allowVerified = false) {
-  if (!torrents.length) return [];
+async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, baseUrl, configToken }, preview, allowVerified = false) {
+  if (!torrents.length && !direct.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first
   // account (in the user's order) that has it cached, else from the primary.
@@ -120,7 +121,10 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
   }
 
   const [, season, episode] = id.split(':');
-  const list = filterAndSort(torrents.filter(t => pick.has(t.infoHash)), cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
+  const candidates = torrents.filter(t => pick.has(t.infoHash));
+  // These inputs have no torrent hash and are never sent to a debrid provider.
+  candidates.push(...direct);
+  const list = filterAndSort(candidates, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
   let good = false;
   if (preview) {
     const cached = list.filter(t => t.cached === true && filesMap.get(t.infoHash)?.length);
@@ -140,6 +144,15 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
   }
   const ctx = { baseUrl, contentId: id, verifyTracks: cfg.verifyTracks, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
   const streams = list.map((t) => {
+    if (t.directUrl) {
+      const result = formatStream(t, { ...ctx, providerShort: 'AIO' });
+      return {
+        name: 'AIOStreams (Instant TB) · ' + result.name,
+        title: result.title,
+        url: t.directUrl,
+        behaviorHints: { filename: t.displayTitle, videoSize: t.size || undefined },
+      };
+    }
     const idx = pick.get(t.infoHash) || 0;
     if (!idx) return formatStream(t, ctx);
     const s = formatStream(t, { ...ctx, providerShort: PROVIDER_SHORT[accts[idx].provider] });

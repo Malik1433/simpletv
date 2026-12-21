@@ -72,7 +72,7 @@ test('resolve: rejects bad hashes, redirects to the debrid link, 503 while not r
     ],
     [/torrents\/requestdl/, () => ({ data: 'https://cdn.example/movie' })],
     [/torrents\/createtorrent/, () => ({ data: { torrent_id: 2 } })],
-    [/torrents\/mylist\?id=2/, () => ({ data: { id: 2, download_finished: false } })],
+    [/torrents\/myitem\?id=2/, () => ({ data: { id: 2, download_finished: false } })],
   ]);
   t.after(() => mock.restore());
 
@@ -95,7 +95,7 @@ test('resolve: rejects bad hashes, redirects to the debrid link, 503 while not r
   const pending = await get(`/resolve/${cfg({ disableUncached: true })}/${hash('c')}/1/2`);
   assert.equal(pending.status, 503);
   assert.equal(mock.calls.find(c => /createtorrent/.test(c.url)).init.body.get('add_only_if_cached'), 'true');
-  assert.match(await pending.text(), /not cached yet/);
+  assert.match(await pending.text(), /preparing the cached file/);
 });
 
 test('non-empty stream results retain private client caching', async (t) => {
@@ -176,4 +176,27 @@ test('TorBox cached-only never returns an unconfirmed file during a cache API ou
   const path='/'+cfg({providerKey:'strict-user',disableUncached:true})+'/stream/movie/tt881123.json';
   assert.deepEqual(await (await get(path)).json(),{streams:[]});
   assert.equal(mock.urls(/createtorrent/).length,0);
+});
+
+test('TV playback route can only prepare cached TorBox files and still checks episode identity', async t => {
+  quiet(t);
+  const h = hash('b');
+  const token = cfg({ providerKey: 'playback-only', disableUncached: false });
+  const mock = mockFetch([
+    [/cinemeta/, () => ({ meta: { name: 'Example Show' } })],
+    [/mylist/, () => ({data:[]})],
+    [/createtorrent/, () => ({data:{torrent_id:5}})],
+    [/myitem/, () => ({data:{id:5, hash:h, download_finished:true, files:[
+      {id:2,name:'Example.Show.S01E02.mkv',size:9000},
+      {id:1,name:'Example.Show.S01E01.mkv',size:3000},
+    ]}})],
+    [/requestdl/, () => ({data:'https://cdn.example/episode'})],
+  ]);
+  t.after(() => mock.restore());
+  const path = '/playback/' + token + '/' + h + '/1/1';
+  assert.equal((await get(path)).status,400);
+  assert.equal((await get(path+'?id=tt1234567:1:2')).status,400);
+  assert.equal((await get(path+'?id=tt1234567:1:1')).status,302);
+  assert.equal(mock.calls.find(c => /createtorrent/.test(c.url)).init.body.get('add_only_if_cached'),'true');
+  assert.match(mock.urls(/requestdl/)[0],/file_id=1\b/);
 });

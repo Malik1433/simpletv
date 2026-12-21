@@ -278,20 +278,44 @@ const torbox = (key) => {
         const rows = await tbGetMyList(base, headers, tag, false);
         t = rows.find((x) => String(x.hash).toLowerCase() === hash) || null;
       }
+      const state = tbCheckCache.get(ck);
+      const cachedOnly = !!ep.disableUncached || (state?.cached === true && state.exp > Date.now());
+      const ready = item => item?.download_finished && item.files?.length;
+      let id = t?.id;
       if (!t) {
         const fd = new FormData();
         fd.append('magnet', magnet(hash));
-        fd.append('add_only_if_cached', String(Boolean(ep.disableUncached)));
-        const created = await tbFetch(tag, `${base}/torrents/createtorrent`, { method: 'POST', headers, body: fd, timeout: 6000 }, { add: true });
-        const id = created?.data?.torrent_id;
-        if (!id) throw new Error(created?.detail || 'TorBox create failed');
-        await sleep(1000);
-        t = (await tbFetch(tag, `${base}/torrents/mylist?id=${id}&bypass_cache=true`, { headers, timeout: 6000 }))?.data;
-        if (t?.download_finished && t?.files?.length) {
-          setBounded(tbTorrentCache, ck, { exp: Date.now() + TB_ID_TTL, torrent: t }, 5000);
-        }
+        fd.append('add_only_if_cached', String(cachedOnly));
+        const created = await tbFetch(tag, base + '/torrents/createtorrent', {
+          method: 'POST', headers, body: fd, timeout: 6000,
+        }, { add: !cachedOnly });
+        id = created?.data?.torrent_id;
+        if (!id) throw new Error('TorBox could not prepare this file');
       }
-      if (!t?.download_finished || !t.files?.length) throw new NotReadyError();
+      // The list can lag behind a cached add. Ask for the exact item, including
+      // its files, and retry only the read. Never queue another torrent on retry.
+      if (!ready(t) && id) {
+        for (const delay of (cachedOnly ? [0,250,650,1100] : [0])) {
+          if (delay) await sleep(delay);
+          try {
+            const item = (await tbFetch(tag, base + '/torrents/myitem?id=' + encodeURIComponent(id) +
+              '&bypass_cache=true&files=true', { headers, timeout: 3500 }))?.data;
+            if (item && (String(item.id)!==String(id) || (item.hash && String(item.hash).toLowerCase()!==hash))) {
+              throw new NoVideoError('TorBox item identity mismatch');
+            }
+            t = item;
+            if (ready(t)) break;
+          } catch (err) {
+            if (err.status !== 404) throw err;
+          }
+        }
+        tbListCache.delete(tag);
+        if (ready(t)) setBounded(tbTorrentCache, ck, { exp: Date.now()+TB_ID_TTL, torrent:t }, 5000);
+      }
+      if (!ready(t)) {
+        tbCheckCache.delete(ck);
+        throw new NotReadyError(cachedOnly ? 'TorBox has not finished preparing the cached file. Retry shortly.' : undefined);
+      }
       const files = t.files.map((f) => ({ id: f.id, name: f.short_name || f.name, path: f.name, size: f.size }));
       const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();

@@ -103,3 +103,20 @@ To change settings, open `https://host/<cfg>/configure`. The form loads with you
 This addon hosts no content. It only searches public indexes and forwards links to the
 debrid service you choose. You are responsible for following the laws in your country
 and your debrid provider's terms.
+
+### TV playback and languages (1.3.0)
+
+Confirmed TorBox hits use `/playback/` with the same identity checks as `/resolve/`.
+The new route requires a content ID and enforces cached-only preparation even
+when the user normally allows downloads. Keep both paths behind the reverse
+proxy and exclude private URLs from access logs. Older links still work.
+
+Audio names and flags are release claims. A track read overrides them when available.
+MULTI and the Indian flag alone do not identify Hindi. The public index stores
+audio labels per episode. It never stores private addon playback URLs.
+
+Saved TorBox configurations can opt into AIOStreams Instant TB in the extra
+addons section. Only the configured AIOStreams ElfHosted host and its own
+HTTPS playback URLs are accepted. AIOStreams reports availability. The
+server does not open these URLs or assert a separate TorBox cache hit.
+Treat the manifest as private. This option is off by default.

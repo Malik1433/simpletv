@@ -80,6 +80,7 @@ export function normalizeConfig(raw = {}) {
     provider: PROVIDERS[provider] ? provider : '',
     providerKey: String(raw.providerKey || '').trim(),
     disableUncached: Boolean(raw.disableUncached),
+    includeAioInstant: raw.includeAioInstant === true,
     verifyTracks: raw.verifyTracks === true,
     maxSize: Number.isFinite(maxSize) && maxSize > 0 ? maxSize : 0,
     maxReturnPerQuality: Number.isFinite(maxReturn) && maxReturn > 0 ? maxReturn : 0,
