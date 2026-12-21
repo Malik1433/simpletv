@@ -74,6 +74,10 @@ const Icon = {
   card: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect width="20" height="14" x="2" y="5" rx="2" /><line x1="2" x2="22" y1="10" y2="10" /></svg>,
   menu: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="4" x2="20" y1="6" y2="6" /><line x1="4" x2="20" y1="12" y2="12" /><line x1="4" x2="20" y1="18" y2="18" /></svg>,
   close: <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18M6 6l12 12" /></svg>,
+  shield: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /></svg>,
+  arrowUp: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m18 15-6-6-6 6" /></svg>,
+  arrowDown: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 9 6 6 6-6" /></svg>,
+  grip: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="9" cy="6" r="1" /><circle cx="15" cy="6" r="1" /><circle cx="9" cy="12" r="1" /><circle cx="15" cy="12" r="1" /><circle cx="9" cy="18" r="1" /><circle cx="15" cy="18" r="1" /></svg>,
 };
 
 function SecretInput({ id, value, onChange, placeholder, autoComplete = 'off', minLength, required, disabled, ariaInvalid, ariaDescribedBy, ariaLabel }) {
@@ -137,7 +141,7 @@ function Unlock({ id, onUnlock }) {
       >
         <div className="field">
           <label className="label" htmlFor="unlock_pw">Edit password</label>
-          <SecretInput id="unlock_pw" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+          <SecretInput id="unlock_pw" autoComplete="current-password" ariaInvalid={Boolean(error)} value={password} onChange={(e) => setPassword(e.target.value)} />
         </div>
         {error && <p className="err" role="alert">{error}</p>}
         <button id="unlock-btn" type="submit" className="btn" disabled={!password || busy}>{busy ? 'Opening…' : 'Open settings'}</button>
@@ -200,23 +204,24 @@ function AccessGate({ me, onUnlockWithKey }) {
               <div style={{ flex: 1 }}>
                 <SecretInput
                   id="gate_dc_key"
+                  ariaInvalid={Boolean(error)}
                   value={key}
                   onChange={(e) => setKey(e.target.value)}
                   placeholder="dc_live_..."
                 />
               </div>
-              <button id="gate-unlock-btn" type="submit" className="btn btn-ghost" style={{ width: 'auto' }} disabled={!key.trim() || busy}>
+              <button id="gate-unlock-btn" type="submit" className="btn btn-blue" style={{ width: 'auto' }} disabled={!key.trim() || busy}>
                 {busy ? 'Checking…' : 'Unlock'}
               </button>
             </div>
-            <span className="hint">Your DebridCore API key comes from your <a href="#account">Account</a> page once subscribed.</span>
+            <span className="hint">Your DebridCore API key comes from your <a href="#account">Account</a> page once subscribed. Questions? Read the <a href="#faq">FAQ</a>.</span>
             {error && <p className="err" role="alert">{error}</p>}
           </form>
         </div>
       </div>
 
       <aside className="card summary-panel" aria-label="What is included">
-        <span className="label label-lg">What you get in Configure</span>
+        <h2 className="label label-lg" style={{ margin: 0 }}>What you get in Configure</h2>
         <ul className="summary-list">
           <li className="summary-row"><span className="summary-k">Debrid providers</span><span className="summary-v">RD, TorBox, AD, PM, DL</span></li>
           <li className="summary-row"><span className="summary-k">Quick presets</span><span className="summary-v">Hindi, Urdu, Instant, 4K</span></li>
@@ -362,7 +367,10 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     setCustomized(true);
     setAdv((s) => ({ ...s, [k]: on ? [...s[k], item] : s[k].filter((x) => x !== item) }));
   };
-  const moveSort = (i, d) =>
+  const moveSort = (i, d) => {
+    setPreset('');
+    setPresetUndo(null);
+    setCustomized(true);
     setAdv((s) => {
       const next = [...s.sortOrder];
       const j = i + d;
@@ -370,6 +378,39 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       [next[i], next[j]] = [next[j], next[i]];
       return { ...s, sortOrder: next };
     });
+  };
+
+  const resetDefaults = () => {
+    setPreset('');
+    setPresetUndo(null);
+    setCustomized(false);
+    setDisableUncached(false);
+    setVerifyTracks(false);
+    setIncludeAioInstant(false);
+    setLangFirst(false);
+    setHideLineAudio(false);
+    setMaxSize('');
+    setMaxReturn('');
+    setResOrder(RESOLUTIONS);
+    setResOn(Object.fromEntries(RESOLUTIONS.map((r) => [r, true])));
+    setExcluded(Object.fromEntries(QUALITIES.map((q) => [q, DEFAULT_EXCLUDED.includes(q)])));
+    setLangs(Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, false])));
+    setLangPriority([]);
+    setAdv({
+      includeKeywords: '',
+      excludeKeywords: '',
+      requireRegex: '',
+      excludeRegex: '',
+      minSeeders: '',
+      minSize: '',
+      excludeEncodes: [],
+      excludeTags: [],
+      sortOrder: [],
+      nameTemplate: '',
+      titleTemplate: '',
+      addons: '',
+    });
+  };
 
   const applyPreset = (id) => {
     const p = presetById(id);
@@ -696,11 +737,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
             ) : (
               <div className="field">
                 <label className="label" htmlFor="dc_key">DebridCore API Key</label>
-                <input
+                <SecretInput
                   id="dc_key"
-                  className="input"
-                  autoComplete="off"
-                  spellCheck="false"
                   value={debridcoreKey}
                   onChange={(e) => setDebridcoreKey(e.target.value)}
                   placeholder="dc_live_..."
@@ -742,11 +780,16 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
               <span className="hint">
                 {preset ? `Preset: ${presetById(preset)?.label}` : customized ? 'Custom settings' : 'Default settings'}
               </span>
-              {presetUndo && (
-                <span className="hint">
-                  Preset applied — <button type="button" className="link-btn" onClick={undoPreset}>Undo</button>
-                </span>
-              )}
+              <div className="row" style={{ gap: '0.75rem' }}>
+                {presetUndo && (
+                  <span className="hint">
+                    Preset applied — <button type="button" className="link-btn" onClick={undoPreset}>Undo</button>
+                  </span>
+                )}
+                {(preset || customized) && (
+                  <button type="button" className="link-btn hint" onClick={resetDefaults}>Reset to defaults</button>
+                )}
+              </div>
             </div>
           </div>
 
@@ -787,7 +830,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                   {provider === 'torbox' && disableUncached && (
                     <div className="field">
                       <div className="row">
-                        <Switch id="verifyTracks" checked={verifyTracks} onChange={setVerifyTracks} />
+                        <Switch id="verifyTracks" checked={verifyTracks} onChange={custom(setVerifyTracks)} />
                         <label className="label" htmlFor="verifyTracks">Check audio and subtitle tags on playback</label>
                       </div>
                       <span className="hint">Reads up to 256 KiB from the TorBox CDN when a cached video is opened.</span>
@@ -848,13 +891,13 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                             setDragOver(null);
                           }}
                         >
-                          <span className="grip" aria-hidden="true">⋮⋮</span>
+                          <span className="grip" aria-hidden="true">{Icon.grip}</span>
                           <Check id={`include_${r}`} checked={resOn[r]} onChange={(v) => custom(setResOn)((s) => ({ ...s, [r]: v }))}>
                             {r}
                           </Check>
                           <span className="rank">{resOn[r] ? `#${resOrder.filter((x) => resOn[x]).indexOf(r) + 1}` : ''}</span>
-                          <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${r} up`} onClick={() => move(i, i - 1)}>↑</button>
-                          <button type="button" className="icon-btn" disabled={i === resOrder.length - 1} aria-label={`Move ${r} down`} onClick={() => move(i, i + 1)}>↓</button>
+                          <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${r} up`} onClick={() => move(i, i - 1)}>{Icon.arrowUp}</button>
+                          <button type="button" className="icon-btn" disabled={i === resOrder.length - 1} aria-label={`Move ${r} down`} onClick={() => move(i, i + 1)}>{Icon.arrowDown}</button>
                         </li>
                       ))}
                     </ul>
@@ -887,16 +930,19 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                       onChange={(e) => setLangSearch(e.target.value)}
                     />
                     {selectedLangs.length > 0 && (
-                      <ul className="res-list" aria-label="Selected language priority">
-                        {selectedLangs.map((l, i) => (
-                          <li key={l} className="res-item">
-                            <span className="rank">#{i + 1}</span>
-                            <span className="capitalize" style={{ flex: 1, fontSize: '0.875rem' }}>{LANGUAGES[l]} {l}</span>
-                            <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${l} up`} onClick={() => moveLang(i, -1)}>↑</button>
-                            <button type="button" className="icon-btn" disabled={i === selectedLangs.length - 1} aria-label={`Move ${l} down`} onClick={() => moveLang(i, 1)}>↓</button>
-                          </li>
-                        ))}
-                      </ul>
+                      <>
+                        <span className="hint" style={{ marginTop: '0.2rem' }}>Selected language priority (use arrows to reorder):</span>
+                        <ul className="res-list" aria-label="Selected language priority">
+                          {selectedLangs.map((l, i) => (
+                            <li key={l} className="res-item">
+                              <span className="rank">#{i + 1}</span>
+                              <span className="capitalize" style={{ flex: 1, fontSize: '0.875rem' }}>{LANGUAGES[l]} {l}</span>
+                              <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${l} up`} onClick={() => moveLang(i, -1)}>{Icon.arrowUp}</button>
+                              <button type="button" className="icon-btn" disabled={i === selectedLangs.length - 1} aria-label={`Move ${l} down`} onClick={() => moveLang(i, 1)}>{Icon.arrowDown}</button>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
                     )}
                     <div className="grid-2 scroll-box">
                       {filteredLangs.map((l) => (
@@ -974,8 +1020,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                             <Check id={`sort_${k}`} checked={i >= 0} onChange={toggleIn('sortOrder', k)}>{i >= 0 ? `#${i + 1} ` : ''}{SORT_LABELS[k]}</Check>
                             {i >= 0 && (
                               <>
-                                <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${k} up`} onClick={() => moveSort(i, -1)}>↑</button>
-                                <button type="button" className="icon-btn" disabled={i === adv.sortOrder.length - 1} aria-label={`Move ${k} down`} onClick={() => moveSort(i, 1)}>↓</button>
+                                <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${k} up`} onClick={() => moveSort(i, -1)}>{Icon.arrowUp}</button>
+                                <button type="button" className="icon-btn" disabled={i === adv.sortOrder.length - 1} aria-label={`Move ${k} down`} onClick={() => moveSort(i, 1)}>{Icon.arrowDown}</button>
                               </>
                             )}
                           </li>
@@ -993,7 +1039,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     <label className="label" htmlFor="nameTemplate">Name template (left column in Stremio)</label>
                     <input ref={nameTplRef} id="nameTemplate" className="input" placeholder="{provider}{cached} {res}" value={adv.nameTemplate} onFocus={() => setActiveTemplate('nameTemplate')} onChange={(e) => setA('nameTemplate')(e.target.value)} />
                     <label className="label" htmlFor="titleTemplate">Description template</label>
-                    <textarea ref={titleTplRef} id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onFocus={() => setActiveTemplate('titleTemplate')} onChange={(e) => setA('titleTemplate')(e.target.value)} />
+                    <textarea ref={titleTplRef} id="titleTemplate" className="input textarea" rows={3} placeholder={'{title}\n[💾 {size}] [👤 {seeders}] {langs}[ · Hindi {hindi}]'} value={adv.titleTemplate} onFocus={() => setActiveTemplate('titleTemplate')} onChange={(e) => setA('titleTemplate')(e.target.value)} />
                     <span className="hint">Inserting into: <b>{activeTemplate === 'nameTemplate' ? 'Name template' : 'Description template'}</b>. Click a field to insert at cursor:</span>
                     <div className="chips">
                       {TEMPLATE_FIELDS.map((f) => (
@@ -1042,7 +1088,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     {provider === 'torbox' && (
                       <>
                         <div className="row">
-                          <Switch id="aioInstant" checked={includeAioInstant} onChange={setIncludeAioInstant} />
+                          <Switch id="aioInstant" checked={includeAioInstant} onChange={custom(setIncludeAioInstant)} />
                           <label className="label" htmlFor="aioInstant">Include AIOStreams Instant TorBox links</label>
                         </div>
                         <p className="hint">For users with an AIOStreams ElfHosted manifest above: merges instant-cached TorBox links. Anyone with your install link can use these private playback links.</p>
@@ -1060,7 +1106,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       </div>
 
       <aside className="card summary-panel" aria-label="Install summary">
-        <span className="label label-lg">Summary &amp; Install</span>
+        <h2 className="label label-lg" style={{ margin: 0 }}>Summary &amp; Install</h2>
         <ul className="summary-list">
           <li className="summary-row">
             <span className="summary-k">Provider</span>
@@ -1107,7 +1153,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
         )}
 
         {(httpsUrl || hasStaleInstall) && (
-          <div className="ready-box" style={hasStaleInstall ? { opacity: 0.72 } : undefined}>
+          <div id="ready-box" className="ready-box" style={hasStaleInstall ? { opacity: 0.72 } : undefined}>
             <div className="row-between">
               <span className="label">{hasStaleInstall ? 'Previous install link (outdated)' : 'Ready to install'}</span>
               {hasStaleInstall && <span className="badge">Settings changed</span>}
@@ -1130,11 +1176,15 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       </aside>
 
       <div className="mobile-cta">
+        {apiError && <p className="err" role="alert">{apiError}</p>}
         {!ready && blocker && <p className="hint" style={{ margin: 0, fontSize: '0.75rem' }}>{blocker}</p>}
         {editing ? (
           <button type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Saving…' : 'Save changes'}</button>
         ) : installUrl ? (
-          <button type="submit" form="config-form" className="btn">Install in Stremio</button>
+          <div className="row" style={{ gap: '0.5rem' }}>
+            <button type="submit" form="config-form" className="btn" style={{ flex: 1 }}>Install in Stremio</button>
+            <button type="button" className="btn btn-ghost" onClick={() => document.getElementById('ready-box')?.scrollIntoView({ behavior: 'smooth' })}>Copy URLs ↓</button>
+          </div>
         ) : (
           <button type="submit" form="config-form" className="btn" disabled={!ready || busy}>{busy ? 'Creating…' : 'Create install link'}</button>
         )}
@@ -1151,12 +1201,12 @@ function Guide() {
     <div className="card prose">
       <h1>Install guide</h1>
       <ol>
-        <li>Open <b>Account</b> to sign in or create an account, then choose a plan on <b>Pricing</b> (or redeem an invite code).</li>
-        <li>Open <b>Configure</b>, choose your debrid provider, and paste its API key.</li>
+        <li>Open <a href="#account">Account</a> to sign in or create an account, then choose a plan on <a href="#pricing">Pricing</a> (or redeem an invite code).</li>
+        <li>Open <a href="#configure">Configure</a>, choose your debrid provider, and paste its API key.</li>
         <li>Pick a <b>Quick setup</b> preset or fine-tune <b>Advanced settings</b>, then click <b>Create install link</b>.</li>
         <li>Click <b>Install in Stremio</b> — or click <b>Copy Install URL</b> and paste it in Stremio under <b>Addons → Add addon</b>.</li>
         <li>On Nuvio / Omni / Vidi paste the same URL. For Chillio use <b>Copy Chillio URL</b>.</li>
-        <li>To change settings later without reinstalling, set an <b>Edit password</b> and open <code>/{'<your-token>'}/configure</code>.</li>
+        <li>To change settings later without reinstalling, set an <b>Edit password</b> and open <code>/{'<your-token>'}/configure</code> (the token from your Install URL).</li>
       </ol>
       <details className="adv-group" style={{ marginTop: '1rem' }}>
         <summary>Self-hosting notes</summary>
@@ -1213,7 +1263,10 @@ function Faq() {
         />
       </div>
       {items.length === 0 ? (
-        <p className="hint">No matching questions. Clear the search box to see all answers.</p>
+        <div className="row" style={{ flexWrap: 'wrap', gap: '0.75rem' }}>
+          <p className="hint" style={{ margin: 0 }}>No matching questions.</p>
+          <button type="button" className="btn btn-ghost" onClick={() => setQuery('')}>Clear search</button>
+        </div>
       ) : items.map((item) => (
         <div key={item.q}>
           <h2>{item.q}</h2>
@@ -1262,6 +1315,11 @@ function Pricing({ toast }) {
         toast(`Sign in or register to continue with ${planId}`);
         return;
       }
+      if (billing && !billingEnabled) {
+        window.location.hash = 'account';
+        toast('Redeem an invite code in Account to activate');
+        return;
+      }
       const res = await api('POST', '/billing/checkout', { plan: planId });
       if (res.url) {
         window.location.href = res.url;
@@ -1288,12 +1346,13 @@ function Pricing({ toast }) {
         </div>
       </section>
 
-      {billing && !billingEnabled && (
+      {notice ? (
+        <div className="notice" role="status">{notice}</div>
+      ) : billing && !billingEnabled ? (
         <div className="notice" role="status">
           Activation is currently via <b>invite or gift code</b>. Sign in on <a href="#account">Account</a> to redeem your code.
         </div>
-      )}
-      {notice && <div className="notice" role="status">{notice}</div>}
+      ) : null}
 
       <section className="pricing-grid" aria-label="Subscription plans">
         {plans.map((p) => {
@@ -1316,7 +1375,15 @@ function Pricing({ toast }) {
                 disabled={busyPlan === p.id || isCurrent}
                 onClick={() => subscribe(p.id)}
               >
-                {isCurrent ? 'Active' : busyPlan === p.id ? 'Opening…' : billingEnabled ? `Choose ${p.name}` : `Activate ${p.name}`}
+                {isCurrent
+                  ? 'Active'
+                  : busyPlan === p.id
+                    ? 'Opening…'
+                    : billing && !billingEnabled && me?.user
+                      ? 'Redeem code in Account'
+                      : billingEnabled
+                        ? `Choose ${p.name}`
+                        : `Activate ${p.name}`}
               </button>
             </div>
           );
@@ -1339,12 +1406,13 @@ function Account({ toast }) {
   const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showPw, setShowPw] = useState(false);
   const [rawKey, setRawKey] = useState('');
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
   const [pendingPlan, setPendingPlan] = useState(() => sessionStorage.getItem('dc_pending_plan') || '');
   const [error, setError] = useState('');
+  const [keyError, setKeyError] = useState('');
+  const [redeemError, setRedeemError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -1357,10 +1425,22 @@ function Account({ toast }) {
 
   const submitAuth = async (e) => {
     e.preventDefault();
-    setBusy(true);
     setError('');
+    if (!email.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
+      setError('Enter a valid email address.');
+      return;
+    }
+    if (!password) {
+      setError('Enter your password.');
+      return;
+    }
+    if (mode === 'register' && password.length < 8) {
+      setError('Password must be at least 8 characters.');
+      return;
+    }
+    setBusy(true);
     try {
-      const data = await api('POST', mode === 'register' ? '/auth/register' : '/auth/login', { email, password });
+      const data = await api('POST', mode === 'register' ? '/auth/register' : '/auth/login', { email: email.trim(), password });
       setMe(data);
       if (data.apiKey) setRawKey(data.apiKey);
       toast(mode === 'register' ? 'Account created' : 'Signed in');
@@ -1392,7 +1472,7 @@ function Account({ toast }) {
   const rotateKey = async () => {
     if (!confirmRotate) return setConfirmRotate(true);
     setBusy(true);
-    setError('');
+    setKeyError('');
     try {
       const data = await api('POST', '/account/rotate-key', {});
       setRawKey(data.apiKey);
@@ -1400,7 +1480,7 @@ function Account({ toast }) {
       setMe((m) => (m ? { ...m, apiKeyPrefix: data.apiKeyPrefix } : m));
       toast('New API key generated');
     } catch (err) {
-      setError(err.message);
+      setKeyError(err.message);
     } finally {
       setBusy(false);
     }
@@ -1409,7 +1489,7 @@ function Account({ toast }) {
   const redeem = async (e) => {
     e.preventDefault();
     setBusy(true);
-    setError('');
+    setRedeemError('');
     try {
       const { subscription } = await api('POST', '/account/redeem', { code: inviteCode });
       setMe((m) => (m ? { ...m, subscription } : m));
@@ -1418,7 +1498,7 @@ function Account({ toast }) {
       setPendingPlan('');
       toast('Subscription activated');
     } catch (err) {
-      setError(err.message);
+      setRedeemError(err.message);
     } finally {
       setBusy(false);
     }
@@ -1453,7 +1533,18 @@ function Account({ toast }) {
   if (!me) {
     return (
       <div className="card card-narrow">
-        <div className="seg" role="tablist" aria-label="Authentication mode">
+        <div
+          className="seg"
+          role="tablist"
+          aria-label="Authentication mode"
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+              e.preventDefault();
+              setMode((m) => (m === 'login' ? 'register' : 'login'));
+              setError('');
+            }
+          }}
+        >
           <button
             type="button"
             role="tab"
@@ -1477,29 +1568,21 @@ function Account({ toast }) {
         <p className="card-sub">
           {pendingPlan ? `Sign in or register to continue with the ${pendingPlan} plan.` : 'Manage your subscription and DebridCore API key.'}
         </p>
-        <form className="form" onSubmit={submitAuth}>
+        <form className="form" noValidate onSubmit={submitAuth}>
           <div className="field">
             <label className="label" htmlFor="auth_email">Email</label>
-            <input id="auth_email" type="email" className="input" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+            <input id="auth_email" type="email" className="input" autoComplete="email" aria-invalid={Boolean(error)} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
           </div>
           <div className="field">
             <label className="label" htmlFor="auth_pw">Password</label>
-            <div className="input-wrap">
-              <input
-                id="auth_pw"
-                type={showPw ? 'text' : 'password'}
-                className="input"
-                autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                minLength={mode === 'register' ? 8 : undefined}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
-              />
-              <button type="button" className="icon-btn peek" aria-label={showPw ? 'Hide password' : 'Show password'} onClick={() => setShowPw((s) => !s)} style={{ minHeight: '2rem', minWidth: '2rem' }}>
-                {Icon.eye}
-              </button>
-            </div>
+            <SecretInput
+              id="auth_pw"
+              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+              ariaInvalid={Boolean(error)}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
+            />
           </div>
           {error && <p className="err" role="alert">{error}</p>}
           <button id="auth-submit-btn" type="submit" className="btn" disabled={busy}>
@@ -1543,10 +1626,11 @@ function Account({ toast }) {
           )}
 
           {notice && <div className="notice" role="status">{notice}</div>}
+          {error && <p className="err" role="alert">{error}</p>}
 
           <div className="field">
             <div className="row-between">
-              <span className="label label-lg">Subscription</span>
+              <h2 className="label label-lg" style={{ margin: 0 }}>Subscription</h2>
               <span className={`badge ${sub.active ? 'badge-ok' : ''}`}>
                 {sub.active ? `Active · ${sub.plan}` : 'Inactive'}
               </span>
@@ -1564,7 +1648,7 @@ function Account({ toast }) {
           </div>
 
           <div className="field">
-            <span className="label label-lg">DebridCore API Key</span>
+            <h2 className="label label-lg" style={{ margin: 0 }}>DebridCore API Key</h2>
             <p className="hint" style={{ margin: 0 }}>
               For security, the full key is only shown once when created or rotated. Rotating invalidates your previous key immediately.
             </p>
@@ -1578,6 +1662,7 @@ function Account({ toast }) {
                 <code>{me.apiKeyPrefix || 'No active key'}</code>
               </div>
             )}
+            {keyError && <p className="err" role="alert">{keyError}</p>}
             <div className="hero-actions">
               <button id="rotate-key-btn" type="button" className={`btn ${confirmRotate ? 'btn-danger' : 'btn-ghost'}`} disabled={busy} onClick={rotateKey}>
                 {confirmRotate ? 'Confirm rotate key' : 'Rotate API key'}
@@ -1596,12 +1681,11 @@ function Account({ toast }) {
           <form className="field" onSubmit={redeem}>
             <label className="label" htmlFor="invite_code">Redeem invite or gift code</label>
             <div className="row">
-              <input id="invite_code" className="input" value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
+              <input id="invite_code" className="input" aria-invalid={Boolean(redeemError)} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
               <button type="submit" className="btn" style={{ width: 'auto' }} disabled={!inviteCode.trim() || busy}>Redeem</button>
             </div>
+            {redeemError && <p className="err" role="alert">{redeemError}</p>}
           </form>
-
-          {error && <p className="err" role="alert">{error}</p>}
         </div>
       </div>
     </div>
@@ -1618,6 +1702,7 @@ function Admin({ toast }) {
   const [invError, setInvError] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [inviteSearch, setInviteSearch] = useState('');
+  const [confirmUserId, setConfirmUserId] = useState(null);
   const [grantEmail, setGrantEmail] = useState('');
   const [grantPlan, setGrantPlan] = useState('yearly');
   const [grantStatus, setGrantStatus] = useState('active');
@@ -1671,17 +1756,24 @@ function Admin({ toast }) {
   };
 
   const toggleUserSub = async (u) => {
+    if (confirmUserId !== u.id) {
+      setConfirmUserId(u.id);
+      return;
+    }
     setBusy(true);
     setError('');
     const nextStatus = u.status === 'active' ? 'expired' : 'active';
+    const plan = u.plan || 'yearly';
+    const days = plan === 'lifetime' ? undefined : plan === 'monthly' ? 30 : 365;
     try {
       const res = await fetch('/api/admin/grant', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
-        body: JSON.stringify({ email: u.email, plan: u.plan || 'yearly', status: nextStatus, days: 365 }),
+        body: JSON.stringify({ email: u.email, plan, status: nextStatus, days }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setConfirmUserId(null);
       toast(`${nextStatus === 'active' ? 'Activated' : 'Revoked'} ${u.email}`);
       load();
     } catch (err) {
@@ -1736,7 +1828,7 @@ function Admin({ toast }) {
         <form className="form" onSubmit={(e) => { e.preventDefault(); load(secret); }}>
           <div className="field">
             <label className="label" htmlFor="admin_sec">Admin secret</label>
-            <SecretInput id="admin_sec" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Enter ADMIN_SECRET" />
+            <SecretInput id="admin_sec" ariaInvalid={Boolean(error)} value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="Enter ADMIN_SECRET" />
           </div>
           {error && <p className="err" role="alert">{error}</p>}
           <button type="submit" className="btn" disabled={!secret || loading}>{loading ? 'Checking…' : 'Unlock admin'}</button>
@@ -1764,7 +1856,7 @@ function Admin({ toast }) {
 
         <div className="grid-2" style={{ gap: '1.25rem', marginBottom: '1.5rem' }}>
           <form className="form" onSubmit={grant}>
-            <span className="label label-lg">Grant / Update Subscription</span>
+            <h2 className="label label-lg" style={{ margin: 0 }}>Grant / Update Subscription</h2>
             <div className="field-tight">
               <label className="label" htmlFor="grant_email">User email</label>
               <input id="grant_email" className="input" type="email" required placeholder="user@example.com" value={grantEmail} onChange={(e) => setGrantEmail(e.target.value)} />
@@ -1804,7 +1896,7 @@ function Admin({ toast }) {
           </form>
 
           <form className="form" onSubmit={makeInvite}>
-            <span className="label label-lg">Generate Invite Code</span>
+            <h2 className="label label-lg" style={{ margin: 0 }}>Generate Invite Code</h2>
             <div className="field-tight">
               <label className="label" htmlFor="inv_plan">Plan</label>
               <select id="inv_plan" className="select" value={invPlan} onChange={(e) => setInvPlan(e.target.value)}>
@@ -1838,7 +1930,7 @@ function Admin({ toast }) {
         </div>
 
         <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
-          <span className="label label-lg">Users ({filteredUsers.length})</span>
+          <h2 className="label label-lg" style={{ margin: 0 }}>Users ({filteredUsers.length})</h2>
           <input type="search" className="input" style={{ maxWidth: '16rem', height: '2.2rem' }} aria-label="Filter users" placeholder="Filter users…" value={userSearch} onChange={(e) => setUserSearch(e.target.value)} />
         </div>
         <div className="table-wrap" style={{ margin: '0.5rem 0 1.5rem' }}>
@@ -1855,9 +1947,29 @@ function Admin({ toast }) {
                   <td>{u.expiresAt ? new Date(u.expiresAt).toLocaleDateString() : u.plan === 'lifetime' ? 'Never' : '—'}</td>
                   <td><code>{u.keyPrefix || '—'}</code></td>
                   <td>
-                    <button type="button" className="btn btn-ghost" style={{ height: '1.85rem', fontSize: '0.75rem' }} disabled={busy} onClick={() => toggleUserSub(u)}>
-                      {u.status === 'active' ? 'Revoke' : 'Activate'}
-                    </button>
+                    <div className="row" style={{ gap: '0.35rem' }}>
+                      <button
+                        type="button"
+                        className={`btn ${confirmUserId === u.id ? 'btn-danger' : 'btn-ghost'}`}
+                        style={{ height: '1.85rem', fontSize: '0.75rem', width: 'auto', padding: '0 0.55rem' }}
+                        disabled={busy}
+                        onClick={() => toggleUserSub(u)}
+                      >
+                        {confirmUserId === u.id
+                          ? (u.status === 'active' ? 'Confirm revoke' : 'Confirm activate')
+                          : (u.status === 'active' ? 'Revoke' : 'Activate')}
+                      </button>
+                      {confirmUserId === u.id && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ height: '1.85rem', fontSize: '0.75rem', width: 'auto', padding: '0 0.55rem' }}
+                          onClick={() => setConfirmUserId(null)}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -1866,7 +1978,7 @@ function Admin({ toast }) {
         </div>
 
         <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
-          <span className="label label-lg">Invite Codes ({filteredInvites.length})</span>
+          <h2 className="label label-lg" style={{ margin: 0 }}>Invite Codes ({filteredInvites.length})</h2>
           <input type="search" className="input" style={{ maxWidth: '16rem', height: '2.2rem' }} aria-label="Filter invite codes" placeholder="Filter codes…" value={inviteSearch} onChange={(e) => setInviteSearch(e.target.value)} />
         </div>
         <div className="table-wrap" style={{ marginTop: '0.5rem' }}>
@@ -1988,7 +2100,7 @@ export default function App() {
               </a>
             ))}
             <div className="nav-sep" />
-            <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined}>Admin</a>
+            <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined}>{Icon.shield}Admin</a>
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
           <div className="sidebar-foot">
@@ -2036,7 +2148,8 @@ export default function App() {
                 {n.label}
               </a>
             ))}
-            <a href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined} onClick={() => setDrawerOpen(false)}>Admin</a>
+            <div className="nav-sep" />
+            <a href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined} onClick={() => setDrawerOpen(false)}>{Icon.shield}Admin</a>
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer" onClick={() => setDrawerOpen(false)}>
               {Icon.github}
               GitHub
