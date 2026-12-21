@@ -39,12 +39,16 @@ export async function getStreams(request) {
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });
   const finish = streams => {
+    if (batch.partial) {
+      onPartial?.();
+      inc(streams.length ? 'stream.partial_links' : 'stream.partial_empty');
+    }
     observe('stream.' + (batch.mode || 'unavailable'), Date.now() - start);
     return streams;
   };
   if (batch.complete) {
     const previewAt = Date.now();
-    const preview = await prepareStreams(batch, request, true, batch.libraryOnly);
+    const preview = await prepareStreams(batch, request, true, batch.libraryOnly || batch.publicOnly);
     let early = preview?.good ? preview.streams : null;
     if (preview && !preview.good) {
       const final = await batch.waitForTail();
@@ -68,7 +72,7 @@ export async function getStreams(request) {
   return finish(await prepareStreams(batch, request, false));
 }
 
-async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, configToken }, preview, libraryOnly = false) {
+async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, configToken }, preview, allowVerified = false) {
   if (!torrents.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first
@@ -117,7 +121,7 @@ async function prepareStreams({ torrents, meta }, { type, id, cfg, baseUrl, conf
     const top = cfg.resolutions[0];
     good = cached.some(t => (t.resolution === top || (top === '8k' && t.resolution === '4k')) &&
       (!preferred || t.languages.includes(preferred)));
-    if (libraryOnly && cached.length && cached.length === list.length &&
+    if (allowVerified && cached.length && cached.length === list.length &&
         (!cfg.langFirst || !preferred || cached.some(t => t.languages.includes(preferred)))) {
       good = true;
       inc('stream.verified_index');

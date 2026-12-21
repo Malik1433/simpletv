@@ -166,7 +166,17 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const combine = (pub, mine) => ({
     meta, mode, torrents: mergeResults([...(pub === TIMED_OUT || !pub.length ? snapshot : pub), ...mine], ctx),
   });
-  const complete = Promise.all([publicPromise, userPromise]).then(([pub, mine]) => combine(pub, mine));
+  // The shared public job still owns persistence. A deadline must never
+  // replace the database with a partial list or abandon private results.
+  const boundedPublic = async () => {
+    if (mode !== 'cold' || !db || force || !previewMs || user?.provider !== 'torbox') return publicPromise;
+    const value = await within(publicPromise, Math.max(650, 1450 - (Date.now() - started)));
+    if (value !== TIMED_OUT) return value;
+    inc('discovery.public_deadline');
+    return TIMED_OUT;
+  };
+  const complete = Promise.all([boundedPublic(), userPromise]).then(([pub, mine]) =>
+    pub === TIMED_OUT ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine));
   if (!force && previewMs > 0) {
     // A complete public snapshot can be validated while the optional account library is pending.
     const libraryOnly = fresh && user?.provider === 'torbox' && !user.addons?.length &&
@@ -176,7 +186,8 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     if (first !== TIMED_OUT) return first;
     const early = combine([...snapshot, ...publicRows.rows.flat()], privateRows.rows.flat());
     if (libraryOnly && early.torrents.length) return { ...early, complete, libraryOnly, waitForTail: () => complete };
-    if (early.torrents.length >= 3) {
+    const publicOnly = mode === 'cold' && privateRows.pending === 0 && publicRows.pending > 0;
+    if (early.torrents.length >= 3 || (publicOnly && early.torrents.length)) {
       // Only relax the wait for one lagging public task. Keep waiting for
       // private sources and let the shared job persist its complete result.
       const lastPublic = !fresh && privateRows.pending === 0 && publicRows.pending === 1;
@@ -185,7 +196,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
         const final = await within(complete, 1350 - (Date.now() - started));
         return final === TIMED_OUT ? null : final;
       };
-      return { ...early, complete, waitForTail };
+      return { ...early, complete, waitForTail, publicOnly };
     }
   }
   return complete;

@@ -195,6 +195,10 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
     inc('stream.results', streams.length);
     inc('stream.cached_results', streams.filter(s => s.behaviorHints?.cached === true).length);
     if (!streams.length) inc('stream.empty');
+    if (partial) {
+      res.set('x-simpletv-partial', '1');
+      if (!streams.length) res.set('retry-after', '2');
+    }
     res.set('cache-control', streams.length && !partial ? 'private, max-age=300' : 'private, no-store');
     res.json({ streams });
   } catch (err) {
