@@ -215,7 +215,7 @@ function AccessGate({ me, onUnlockWithKey }) {
                 {busy ? 'Checking…' : 'Unlock'}
               </button>
             </div>
-            <span className="hint">Your DebridCore API key comes from your <a href="#account">Account</a> page once subscribed. Questions? Read the <a href="#faq">FAQ</a>.</span>
+            <span className="hint">Your DebridCore API key comes from your <a href="#account">Account</a> page once subscribed. Already have an install link? <a href="#guide">Edit it in Install guide</a>.</span>
             {error && <p id="gate_err" className="err" role="alert">{error}</p>}
           </form>
         </div>
@@ -224,10 +224,10 @@ function AccessGate({ me, onUnlockWithKey }) {
       <aside className="card summary-panel" aria-label="What is included">
         <h2 className="label label-lg" style={{ margin: 0 }}>What you get in Configure</h2>
         <ul className="summary-list">
-          <li className="summary-row"><span className="summary-k">Debrid providers</span><span className="summary-v">RD, TorBox, AD, PM, DL</span></li>
+          <li className="summary-row"><span className="summary-k">Debrid providers</span><span className="summary-v">Real-Debrid, TorBox +3</span></li>
           <li className="summary-row"><span className="summary-k">Quick presets</span><span className="summary-v">Hindi, Urdu, Instant, 4K</span></li>
           <li className="summary-row"><span className="summary-k">Clients</span><span className="summary-v">Stremio, Nuvio, Chillio</span></li>
-          <li className="summary-row"><span className="summary-k">Key security</span><span className="summary-v">AES-256 encrypted</span></li>
+          <li className="summary-row"><span className="summary-k">Key security</span><span className="summary-v">Encrypted on server</span></li>
         </ul>
         <div className="preview">
           <span className="label">Sample Stremio output</span>
@@ -354,12 +354,17 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
 
   // Live preview of the stream text templates.
   const [preview, setPreview] = useState(null);
+  const [previewStatus, setPreviewStatus] = useState('idle');
   useEffect(() => {
-    if (!adv.nameTemplate && !adv.titleTemplate) return undefined;
+    if (!adv.nameTemplate && !adv.titleTemplate) {
+      setPreviewStatus('idle');
+      return undefined;
+    }
+    setPreviewStatus('loading');
     const timer = setTimeout(() => {
       api('POST', '/preview', { nameTemplate: adv.nameTemplate, titleTemplate: adv.titleTemplate })
-        .then((r) => setPreview(r.streams))
-        .catch(() => setPreview(null));
+        .then((r) => { setPreview(r.streams); setPreviewStatus('idle'); })
+        .catch(() => { setPreview(null); setPreviewStatus('error'); });
     }, 400);
     return () => clearTimeout(timer);
   }, [adv.nameTemplate, adv.titleTemplate]);
@@ -383,8 +388,23 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   };
 
   const resetDefaults = () => {
+    setPresetUndo({
+      label: 'Defaults restored',
+      preset,
+      customized,
+      adv,
+      disableUncached,
+      langFirst,
+      hideLineAudio,
+      maxSize,
+      maxReturn,
+      resOrder,
+      resOn,
+      excluded,
+      langs,
+      langPriority,
+    });
     setPreset('');
-    setPresetUndo(null);
     setCustomized(false);
     setDisableUncached(false);
     setVerifyTracks(false);
@@ -424,6 +444,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     );
     if (hasCustomWork) {
       setPresetUndo({
+        label: 'Preset applied',
         preset,
         customized,
         adv,
@@ -594,10 +615,13 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const hasActiveAccount = Boolean(me?.subscription?.active);
   const needsSubOrKey = Boolean(!editing && info.subscriptionRequired && !hasActiveAccount && !info.accessCodeRequired);
   const noResolutions = config.resolutions.length === 0;
-  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions);
+  const sizeRangeErr = adv.minSize && maxSize && Number(adv.minSize) > Number(maxSize) ? 'Minimum size cannot exceed maximum size.' : '';
+  const missingBackupIdx = extras.findIndex((e) => e.provider && !e.providerKey.trim());
+  const backupErr = missingBackupIdx >= 0 ? `Enter an API key for backup account ${missingBackupIdx + 1} (or set it to None).` : '';
+  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || sizeRangeErr || backupErr);
   useEffect(() => {
-    if (noResolutions || reqRegexErr || excRegexErr || addonsErr) setAdvanced(true);
-  }, [noResolutions, reqRegexErr, excRegexErr, addonsErr]);
+    if (noResolutions || reqRegexErr || excRegexErr || addonsErr || sizeRangeErr || backupErr) setAdvanced(true);
+  }, [noResolutions, reqRegexErr, excRegexErr, addonsErr, sizeRangeErr, backupErr]);
 
   useEffect(() => {
     if (editing) return;
@@ -616,7 +640,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     : !config.providerKey
       ? 'Paste your debrid provider API key.'
       : editPwErr || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
-        || reqRegexErr || excRegexErr || addonsErr
+        || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr
         || (!editing && info.accessCodeRequired && !accessCode.trim() ? 'Enter your access code.' : '')
         || (needsSubOrKey && !debridcoreKey.trim() ? 'Sign in or enter your DebridCore API key.' : '');
 
@@ -699,19 +723,33 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
               ? 'dc_key'
               : (!editing && info.accessCodeRequired && !accessCode.trim())
                 ? 'access_code'
-                : reqRegexErr
-                  ? 'requireRegex'
-                  : excRegexErr
-                    ? 'excludeRegex'
-                    : addonsErr
-                      ? 'addons'
-                      : null;
-      if (targetId) document.getElementById(targetId)?.focus();
+                : noResolutions
+                  ? 'include_4k'
+                  : sizeRangeErr
+                    ? 'minSize'
+                    : reqRegexErr
+                      ? 'requireRegex'
+                      : excRegexErr
+                        ? 'excludeRegex'
+                        : backupErr
+                          ? `extra_key_${missingBackupIdx}`
+                          : addonsErr
+                            ? 'addons'
+                            : null;
+      if (targetId) {
+        requestAnimationFrame(() => {
+          const el = document.getElementById(targetId);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el?.focus();
+        });
+      }
       return;
     }
     if (editing) saveChanges();
-    else if (installUrl) window.location.href = installUrl;
-    else createInstall();
+    else if (installUrl) {
+      toast('Opening Stremio… If it does not open, use Copy Install URL.');
+      window.location.href = installUrl;
+    } else createInstall();
   };
 
   return (
@@ -829,7 +867,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
               <div className="row" style={{ gap: '0.75rem' }}>
                 {presetUndo && (
                   <span className="hint">
-                    Preset applied — <button type="button" className="link-btn" onClick={undoPreset}>Undo</button>
+                    {presetUndo.label || 'Preset applied'} — <button type="button" className="link-btn" onClick={undoPreset}>Undo</button>
                   </span>
                 )}
                 {(preset || customized) && (
@@ -879,7 +917,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         <Switch id="verifyTracks" checked={verifyTracks} onChange={custom(setVerifyTracks)} />
                         <label className="label" htmlFor="verifyTracks">Check audio and subtitle tags on playback</label>
                       </div>
-                      <span className="hint">Reads up to 256 KiB from the TorBox CDN when a cached video is opened.</span>
+                      <span className="hint">Reads a small file header from TorBox when a cached video is opened.</span>
                     </div>
                   )}
                   <div className="grid-2">
@@ -893,7 +931,19 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     </div>
                   </div>
                   <div className="field-tight">
-                    <span className="label">Exclude Quality</span>
+                    <div className="row-between">
+                      <span className="label">Exclude Quality</span>
+                      {Object.values(excluded).some(Boolean) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ height: '1.75rem', fontSize: '0.75rem' }}
+                          onClick={() => custom(setExcluded)(Object.fromEntries(QUALITIES.map((q) => [q, false])))}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                     <div className="grid-2 scroll-box">
                       {QUALITIES.map((q) => (
                         <Check key={q} id={`exclude_sort_${q}`} checked={excluded[q]} onChange={(v) => custom(setExcluded)((s) => ({ ...s, [q]: v }))}>
@@ -1009,7 +1059,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group" open={Boolean(reqRegexErr || excRegexErr) || undefined}>
+              <details className="adv-group" open={Boolean(reqRegexErr || excRegexErr || sizeRangeErr) || undefined}>
                 <summary>Filters &amp; Sorting</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
@@ -1037,9 +1087,10 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     </div>
                     <div className="field-tight">
                       <label className="label" htmlFor="minSize">Min size (GB)</label>
-                      <input id="minSize" className="input" type="number" min="0" step="0.1" placeholder="e.g. 0.5" value={adv.minSize} onChange={(e) => setA('minSize')(e.target.value)} />
+                      <input id="minSize" className="input" type="number" min="0" step="0.1" aria-invalid={Boolean(sizeRangeErr)} aria-describedby={sizeRangeErr ? 'size_range_err' : undefined} placeholder="e.g. 0.5" value={adv.minSize} onChange={(e) => setA('minSize')(e.target.value)} />
                     </div>
                   </div>
+                  {sizeRangeErr && <p id="size_range_err" className="err" role="alert">{sizeRangeErr}</p>}
                   <div className="field-tight">
                     <span className="label">Hide codecs</span>
                     <div className="grid-2">
@@ -1079,7 +1130,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group" open={Boolean(addonsErr) || undefined}>
+              <details className="adv-group" open={Boolean(addonsErr || backupErr) || undefined}>
                 <summary>Stream Text, Backup Debrid &amp; Addons</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
@@ -1090,13 +1141,17 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     <span className="hint">Inserting into: <b>{activeTemplate === 'nameTemplate' ? 'Name template' : 'Description template'}</b>. Click a field to insert at cursor:</span>
                     <div className="chips">
                       {TEMPLATE_FIELDS.map((f) => (
-                        <button key={f} type="button" className="chip" onClick={() => insertToken(f)}>{`{${f}}`}</button>
+                        <button key={f} type="button" className="chip" title={`Insert {${f}}`} onClick={() => insertToken(f)}>{`{${f}}`}</button>
                       ))}
                     </div>
-                    {preview && (adv.nameTemplate || adv.titleTemplate) && (
+                    {(adv.nameTemplate || adv.titleTemplate) && (
                       <div id="template-preview" className="preview" aria-live="polite">
-                        <span className="label">Preview</span>
-                        {preview.map((s, i) => (
+                        <div className="row-between">
+                          <span className="label">Preview</span>
+                          {previewStatus === 'loading' && <span className="hint" style={{ margin: 0 }}>Updating preview…</span>}
+                          {previewStatus === 'error' && <span className="hint" style={{ margin: 0 }}>Preview unavailable</span>}
+                        </div>
+                        {preview && preview.map((s, i) => (
                           <div key={i} className="preview-row">
                             <pre className="preview-name">{s.name}</pre>
                             <pre className="preview-title">{s.title}</pre>
@@ -1113,13 +1168,14 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                       <div key={i} className="grid-2">
                         <select id={`extra_provider_${i}`} className="select" aria-label={`Backup account ${i + 1} provider`} value={e.provider} onChange={(ev) => setExtra(i, 'provider')(ev.target.value)}>
                           <option value="">None</option>
-                          {PROVIDERS.filter((p) => p.value !== provider).map((p) => (
+                          {PROVIDERS.filter((p) => p.value !== provider && !extras.some((other, j) => j !== i && other.provider === p.value)).map((p) => (
                             <option key={p.value} value={p.value}>{p.label}</option>
                           ))}
                         </select>
                         <SecretInput
                           id={`extra_key_${i}`}
                           ariaLabel={`Backup account ${i + 1} API key`}
+                          ariaInvalid={Boolean(e.provider && !e.providerKey.trim())}
                           placeholder="API key"
                           disabled={!e.provider}
                           value={e.providerKey}
@@ -1127,6 +1183,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         />
                       </div>
                     ))}
+                    {backupErr && <p className="err" role="alert">{backupErr}</p>}
                   </div>
 
                   <div className="field-tight">
@@ -1138,7 +1195,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                           <Switch id="aioInstant" checked={includeAioInstant} onChange={custom(setIncludeAioInstant)} />
                           <label className="label" htmlFor="aioInstant">Include AIOStreams Instant TorBox links</label>
                         </div>
-                        <p className="hint">For users with an AIOStreams ElfHosted manifest above: merges instant-cached TorBox links. Anyone with your install link can use these private playback links.</p>
+                        <p className="hint">If you added an AIOStreams manifest above, merges instant TorBox links. Anyone with your install link can use these private links.</p>
                       </>
                     )}
                     {addonsErr && <p className="err" role="alert">{addonsErr}</p>}
@@ -1279,7 +1336,7 @@ function Guide() {
             className="input"
             aria-invalid={Boolean(editErr)}
             aria-describedby={editErr ? 'guide_edit_err' : undefined}
-            placeholder="Paste your Install URL (e.g., https://.../c_.../manifest.json)"
+            placeholder="Paste your Install URL (/c_...)"
             value={editUrl}
             onChange={(e) => { setEditUrl(e.target.value); setEditErr(''); }}
           />
@@ -1413,15 +1470,16 @@ function Pricing({ toast }) {
     setNotice('');
     try {
       const current = me?.user ? me : await api('GET', '/auth/me');
+      if (billing && !billingEnabled) {
+        sessionStorage.removeItem('dc_pending_plan');
+        window.location.hash = 'account';
+        toast(current?.user ? 'Redeem an invite code in Account to activate' : 'Sign in to redeem an invite code');
+        return;
+      }
       if (!current?.user) {
         sessionStorage.setItem('dc_pending_plan', planId);
         window.location.hash = 'account';
         toast(`Sign in or register to continue with ${planId}`);
-        return;
-      }
-      if (billing && !billingEnabled) {
-        window.location.hash = 'account';
-        toast('Redeem an invite code in Account to activate');
         return;
       }
       const res = await api('POST', '/billing/checkout', { plan: planId });
@@ -1483,11 +1541,9 @@ function Pricing({ toast }) {
                   ? 'Active'
                   : busyPlan === p.id
                     ? 'Opening…'
-                    : billing && !billingEnabled && me?.user
-                      ? 'Redeem code in Account'
-                      : billingEnabled
-                        ? `Choose ${p.name}`
-                        : `Activate ${p.name}`}
+                    : billing && !billingEnabled
+                      ? (me?.user ? 'Redeem invite code' : 'Sign in to redeem')
+                      : `Choose ${p.name}`}
               </button>
             </div>
           );
@@ -1615,6 +1671,9 @@ function Account({ toast }) {
 
   const logout = async () => {
     await api('POST', '/auth/logout', {}).catch(() => {});
+    sessionStorage.removeItem('dc_unlocked_key');
+    sessionStorage.removeItem('dc_draft_cfg');
+    sessionStorage.removeItem('dc_pending_plan');
     setMe(null);
     setRawKey('');
     toast('Signed out');
@@ -1714,7 +1773,7 @@ function Account({ toast }) {
         </form>
         {mode === 'login' && (
           <p className="hint" style={{ marginTop: '0.75rem' }}>
-            Forgot your password? Contact your server admin to reset account access.
+            Forgot your password? See the <a href="#faq">FAQ</a> or contact your server admin.
           </p>
         )}
       </div>
@@ -1724,7 +1783,7 @@ function Account({ toast }) {
   const sub = me.subscription || {};
   return (
     <div className="page-wide">
-      <div className="card">
+      <div className="card card-account">
         <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1rem' }}>
           <div>
             <h1 className="card-title" style={{ marginBottom: '0.2rem' }}>Account</h1>
@@ -1834,12 +1893,14 @@ function Admin({ toast }) {
   const [invDays, setInvDays] = useState('365');
   const [invUses, setInvUses] = useState('1');
 
+  const safeJson = (res) => res.json().catch(() => ({}));
+
   const load = async (sec = secret) => {
     setError('');
     setLoading(true);
     try {
       const res = await fetch('/api/admin/overview', { headers: { 'x-admin-secret': sec } });
-      const json = await res.json();
+      const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       sessionStorage.setItem('dc_admin_secret', sec);
       setData(json);
@@ -1866,7 +1927,7 @@ function Admin({ toast }) {
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
         body: JSON.stringify({ email: grantEmail, plan: grantPlan, status: grantStatus, days: grantPlan === 'lifetime' ? undefined : (Number(grantDays) || 365) }),
       });
-      const json = await res.json();
+      const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       toast(`Updated ${grantEmail}`);
       setGrantEmail('');
@@ -1894,7 +1955,7 @@ function Admin({ toast }) {
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
         body: JSON.stringify({ email: u.email, plan, status: nextStatus, days }),
       });
-      const json = await res.json();
+      const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       setConfirmUserId(null);
       toast(`${nextStatus === 'active' ? 'Activated' : 'Revoked'} ${u.email}`);
@@ -1916,7 +1977,7 @@ function Admin({ toast }) {
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
         body: JSON.stringify({ plan: invPlan, days: invPlan === 'lifetime' ? undefined : (Number(invDays) || 365), maxUses: Number(invUses) || 1 }),
       });
-      const json = await res.json();
+      const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
       toast(`Invite created: ${json.invite.code}`);
       load();
@@ -2232,11 +2293,10 @@ export default function App() {
               </a>
             ))}
             <div className="nav-sep" />
-            <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined}>{Icon.shield}Admin</a>
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
           <div className="sidebar-foot">
-            <span>AES-256 encrypted</span>
+            <span>Encrypted on server · <a id="nav-admin" href="#admin" aria-current={page === 'admin' ? 'page' : undefined} style={{ textDecoration: 'underline' }}>Admin</a></span>
             <button id="theme-toggle" type="button" className="btn btn-ghost" aria-pressed={isDark} aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={toggle}>
               {isDark ? Icon.sun : Icon.moon}
             </button>

@@ -308,11 +308,13 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .textarea { height: auto; min-height: 4.5rem; resize: vertical; font-family: inherit; }
 .preview { display: grid; gap: 0.5rem; padding-top: 0.75rem; border-top-width: 1px; min-width: 0; }
 .preview-row { display: grid; grid-template-columns: minmax(0, 6.75rem) minmax(0, 1fr); gap: 0.75rem; padding: 0.6rem 0.75rem; border-radius: calc(var(--radius) - 2px); background: hsl(var(--muted) / 0.45); min-width: 0; }
-.preview-name, .preview-title { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; font-family: inherit; font-size: 0.8125rem; }
+.summary-panel .preview-row { grid-template-columns: 1fr; gap: 0.25rem; }
+.preview-name, .preview-title { margin: 0; min-width: 0; white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; font-family: inherit; font-size: 0.8125rem; }
 .preview-name { font-weight: 600; }
 
 /* ---------- Pricing, Account & Admin ---------- */
 .page-wide { max-width: 66rem; margin: 0 auto; display: grid; gap: 1.5rem; }
+.card-account { max-width: 44rem; margin: 0 auto; width: 100%; }
 .hero { display: grid; gap: 0.75rem; padding: 1.75rem; border-width: 1px; border-radius: 1rem; background: hsl(var(--card)); }
 .hero h1 { margin: 0; font-size: clamp(1.5rem, 3vw, 2.15rem); font-weight: 700; letter-spacing: -0.025em; line-height: 1.15; text-wrap: balance; }
 .hero p { margin: 0; max-width: 46ch; color: hsl(var(--muted-foreground)); font-size: 0.9375rem; text-wrap: pretty; }
@@ -374,6 +376,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .adv-group > summary, .advanced > summary { min-height: 2.75rem; padding-top: 0.75rem; padding-bottom: 0.75rem; }
   .input-wrap .input { padding-right: 3rem; }
   .input-wrap .peek { min-width: 2.75rem; min-height: 2.75rem; top: 0; right: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
 
 
