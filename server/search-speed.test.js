@@ -86,3 +86,42 @@ for (const scenario of ['ready', 'language', 'resolution', 'wrong-file', 'custom
     assert.ok(snapshot().latencyMs['stream.warm']);
   });
 }
+
+test('one late public result cannot block three verified files and is saved for the next request', async t => {
+  quiet(t);
+  const id = 'tt7100050';
+  const rows = ['1','2','3'].map(n => row(n, 'English', '1080p'));
+  const late = row('4','English');
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const timer = setTimeout(release, 4500);
+  t.after(() => { clearTimeout(timer); release(); });
+  const mock = mockFetch([
+    [/cinemeta/, meta],
+    [/torrentio/, () => ({ streams: rows })],
+    [/search-api/, () => ({ success: true, data: { torrents: [] } })],
+    [/zilean/, async () => {
+      await gate;
+      return [{ info_hash: late.infoHash, raw_title: late.title, size: late.size }];
+    }],
+    [/list_movies/, () => ({ status: 'ok', data: { movies: [] } })],
+    [/checkcached/, url => ({ data: [...rows,late].filter(r => url.includes(r.infoHash)).map(r => ({
+      hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }],
+    })) })],
+  ]);
+  t.after(() => mock.restore());
+  const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'fixture-straggler', disableUncached: true, preferredLang: ['english'] });
+  const request = { type: 'movie', id, cfg, baseUrl: 'https://test.invalid' };
+  let partial = false;
+  const early = await getStreams({ ...request, onPartial: () => { partial = true; } });
+  assert.equal(partial, true);
+  assert.equal(early.length, 3);
+  assert.ok(early.every(s => s.behaviorHints.cached));
+  assert.equal(getDb().torrents.listForStremId(id).length, 0);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  const later = await getStreams(request);
+  assert.equal(later.length, 4);
+  assert.match(later[0].title, /2160p/);
+  assert.equal(getDb().torrents.listForStremId(id).length, 4);
+});

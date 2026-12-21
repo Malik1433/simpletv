@@ -1,6 +1,6 @@
 {
   "name": "simpletv",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Self-hosted Stremio addon that finds torrents and streams them through your debrid service (Debridio-style configure page).",
   "private": true,
   "type": "module",
