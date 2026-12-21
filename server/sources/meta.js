@@ -9,17 +9,50 @@ const originalTitles = new Map([
   ['tt0018737', 'Die Büchse der Pandora'],
 ]);
 
+async function lookup(type, imdbId, backup) {
+  const host = backup ? 'cinemeta-live.strem.io' : 'v3-cinemeta.strem.io';
+  const data = await fetchJson(`https://${host}/meta/${type}/${imdbId}.json`, {
+    timeout: type === 'movie' ? 3000 : 6000, ttl: 0,
+  });
+  const meta = data?.meta;
+  if (typeof meta?.name !== 'string' || !meta.name.trim() ||
+      (meta.imdb_id && meta.imdb_id !== imdbId) || (meta.id?.startsWith('tt') && meta.id !== imdbId) ||
+      (meta.type && meta.type !== type)) throw Error('Invalid title identity');
+  if (backup) {
+    const year = String(meta.year || meta.releaseInfo || '').slice(0,4);
+    if (meta.imdb_id !== imdbId || meta.type !== 'movie' || !/^[0-9]{4}$/.test(year)) throw Error('Unconfirmed movie');
+    return {...meta, year};
+  }
+  return meta;
+}
+
 const live = memo(HOUR / 12, async (type, imdbId) => {
+  let timer;
   try {
-    const data = await fetchJson(`https://v3-cinemeta.strem.io/meta/${type}/${imdbId}.json`, { timeout: 6000, ttl: 0 });
-    const meta = data?.meta;
-    if (typeof meta?.name !== 'string' || !meta.name.trim() ||
-        (meta.imdb_id && meta.imdb_id !== imdbId) || (meta.id?.startsWith('tt') && meta.id !== imdbId) ||
-        (meta.type && meta.type !== type)) return null;
+    const primary = lookup(type, imdbId, false);
+    let meta;
+    if (type !== 'movie') {
+      meta = await primary;
+    } else {
+      // Only a slow or unavailable primary triggers a second public lookup.
+      // Keep waiting for the primary if the secondary has the wrong identity.
+      let begin;
+      const delay = new Promise(resolve => { begin = resolve; timer = setTimeout(resolve, 220); });
+      primary.catch(begin);
+      const backup = delay.then(() => {
+        inc('index.backup_attempt');
+        return lookup(type, imdbId, true);
+      });
+      const winner = await Promise.any([primary.then(value => ({value})), backup.then(value => ({value, backup:true}))]);
+      if (winner.backup) inc('index.backup_used');
+      meta = winner.value;
+    }
     const original = type === 'movie' && originalTitles.get(imdbId);
     return original ? { ...meta, aliases: [...new Set([...(Array.isArray(meta.aliases) ? meta.aliases : []), original])] } : meta;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }, value => Boolean(value?.name));
 
