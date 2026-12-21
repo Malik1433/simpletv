@@ -484,6 +484,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       addons: '',
     });
     setDisableUncached(s.disableUncached);
+    setVerifyTracks(false);
+    setIncludeAioInstant(false);
     setLangFirst(s.langFirst);
     setHideLineAudio(s.hideLineAudio);
     setMaxSize(s.maxSize ? String(s.maxSize) : '');
@@ -860,7 +862,20 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
           <div className="field-tight">
             <span className="label label-lg">Quick setup</span>
             <span className="hint">Pick one and you are done, or fine-tune below.</span>
-            <div className="presets" role="radiogroup" aria-label="Presets">
+            <div
+              className="presets"
+              role="radiogroup"
+              aria-label="Presets"
+              onKeyDown={(e) => {
+                if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+                e.preventDefault();
+                const dir = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
+                const idx = PRESETS.findIndex((x) => x.id === preset);
+                const next = PRESETS[(idx + dir + PRESETS.length) % PRESETS.length];
+                applyPreset(next.id);
+                requestAnimationFrame(() => document.getElementById(`preset_${next.id}`)?.focus());
+              }}
+            >
               {PRESETS.map((p) => (
                 <button
                   key={p.id}
@@ -1053,13 +1068,19 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                               <span className="capitalize" style={{ flex: 1, fontSize: '0.875rem' }}>{LANGUAGES[l]} {l}</span>
                               <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${l} up`} onClick={() => moveLang(i, -1)}>{Icon.arrowUp}</button>
                               <button type="button" className="icon-btn" disabled={i === selectedLangs.length - 1} aria-label={`Move ${l} down`} onClick={() => moveLang(i, 1)}>{Icon.arrowDown}</button>
+                              <button type="button" className="icon-btn" aria-label={`Remove ${l}`} onClick={() => toggleLang(l, false)}>{Icon.close}</button>
                             </li>
                           ))}
                         </ul>
                       </>
                     )}
                     <div className="grid-2 scroll-box">
-                      {filteredLangs.map((l) => (
+                      {filteredLangs.length === 0 ? (
+                        <div className="row" style={{ gridColumn: '1 / -1', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <span className="hint" style={{ margin: 0 }}>No matching languages.</span>
+                          <button type="button" className="btn btn-ghost" style={{ height: '1.85rem', fontSize: '0.75rem' }} onClick={() => setLangSearch('')}>Clear filter</button>
+                        </div>
+                      ) : filteredLangs.map((l) => (
                         <Check key={l} id={`lang_${l}`} className="capitalize" checked={langs[l]} onChange={(v) => toggleLang(l, v)}>
                           {LANGUAGES[l]} {l}
                         </Check>
@@ -1471,9 +1492,32 @@ function Pricing({ toast }) {
   const billingEnabled = billing?.billingEnabled === true;
 
   const defaultPlans = [
-    { id: 'monthly', name: 'Monthly', price: '$2.99', per: '/month', note: 'Billed monthly. Cancel anytime.' },
-    { id: 'yearly', name: 'Yearly', price: '$9.99', per: '/year', featured: true, badge: 'Save 72%', note: '$0.83/month equivalent — best value.' },
-    { id: 'lifetime', name: 'Lifetime', price: '$49.99', per: 'one-time', note: 'Single payment. Active forever.' },
+    {
+      id: 'monthly',
+      name: 'Monthly',
+      price: '$2.99',
+      per: '/month',
+      note: 'Billed monthly. Cancel anytime.',
+      bullets: ['Low upfront commitment', 'Full access to all core features', 'Renew or switch plans anytime'],
+    },
+    {
+      id: 'yearly',
+      name: 'Yearly',
+      price: '$9.99',
+      per: '/year',
+      featured: true,
+      badge: 'Save 72%',
+      note: '$0.83/month equivalent — best value.',
+      bullets: ['Save 72% vs monthly billing', 'Full access to all core features', 'Priority 12-month coverage'],
+    },
+    {
+      id: 'lifetime',
+      name: 'Lifetime',
+      price: '$49.99',
+      per: 'one-time',
+      note: 'Single payment. Active forever.',
+      bullets: ['Pay once — zero renewals', 'Full access to all core features', 'Never expires on your account'],
+    },
   ];
   const plans = defaultPlans.map((p) => {
     const apiPlan = Array.isArray(billing?.plans)
@@ -1551,7 +1595,7 @@ function Pricing({ toast }) {
               <div className="plan-price">{p.price} <span>{p.per}</span></div>
               <p className="hint" style={{ margin: 0 }}>{p.note}</p>
               <ul className="plan-list">
-                {SHARED_FEATURES.map((f) => <li key={f}>{f}</li>)}
+                {p.bullets.map((b) => <li key={b}>{b}</li>)}
               </ul>
               <button
                 id={`plan-${p.id}-btn`}
@@ -1574,6 +1618,10 @@ function Pricing({ toast }) {
       </section>
 
       <div className="card">
+        <span className="label">Included in every plan</span>
+        <p className="hint" style={{ margin: '0.4rem 0 0.75rem' }}>
+          {SHARED_FEATURES.join(' · ')}.
+        </p>
         <span className="label">Important notice</span>
         <p className="hint" style={{ margin: '0.4rem 0 0' }}>
           DebridCore is not a debrid provider or IPTV service and hosts no media. You must bring your own active debrid account (Real-Debrid, TorBox, AllDebrid, Premiumize, or Debrid-Link).
@@ -1889,7 +1937,7 @@ function Account({ toast }) {
 
           <form className="field" onSubmit={redeem}>
             <label className="label" htmlFor="invite_code">Redeem invite or gift code</label>
-            <div className="row">
+            <div className="row row-stack-sm">
               <input id="invite_code" className="input" aria-invalid={Boolean(redeemError)} aria-describedby={redeemError ? 'redeem_err' : undefined} value={inviteCode} onChange={(e) => setInviteCode(e.target.value)} placeholder="DC-XXXXXXXX" />
               <button type="submit" className="btn" style={{ width: 'auto' }} disabled={!inviteCode.trim() || busy}>Redeem</button>
             </div>
@@ -1908,7 +1956,9 @@ function Admin({ toast }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [grantError, setGrantError] = useState('');
+  const [grantErrField, setGrantErrField] = useState('');
   const [invError, setInvError] = useState('');
+  const [invErrField, setInvErrField] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [inviteSearch, setInviteSearch] = useState('');
   const [confirmUserId, setConfirmUserId] = useState(null);
@@ -1947,13 +1997,16 @@ function Admin({ toast }) {
   const grant = async (e) => {
     e.preventDefault();
     setGrantError('');
+    setGrantErrField('');
     if (!grantEmail.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(grantEmail.trim())) {
       setGrantError('Enter a valid user email address.');
+      setGrantErrField('email');
       document.getElementById('grant_email')?.focus();
       return;
     }
     if (grantPlan !== 'lifetime' && (!grantDays || Number(grantDays) < 1)) {
       setGrantError('Enter at least 1 day.');
+      setGrantErrField('days');
       document.getElementById('grant_days')?.focus();
       return;
     }
@@ -2007,13 +2060,16 @@ function Admin({ toast }) {
   const makeInvite = async (e) => {
     e.preventDefault();
     setInvError('');
+    setInvErrField('');
     if (invPlan !== 'lifetime' && (!invDays || Number(invDays) < 1)) {
       setInvError('Enter at least 1 day.');
+      setInvErrField('days');
       document.getElementById('inv_days')?.focus();
       return;
     }
     if (!invUses || Number(invUses) < 1) {
       setInvError('Max uses must be at least 1.');
+      setInvErrField('uses');
       document.getElementById('inv_uses')?.focus();
       return;
     }
@@ -2090,7 +2146,7 @@ function Admin({ toast }) {
             <h2 className="label label-lg" style={{ margin: 0 }}>Grant / Update Subscription</h2>
             <div className="field-tight">
               <label className="label" htmlFor="grant_email">User email</label>
-              <input id="grant_email" className="input" type="email" aria-invalid={Boolean(grantError)} placeholder="user@example.com" value={grantEmail} onChange={(e) => { setGrantEmail(e.target.value); setGrantError(''); }} />
+              <input id="grant_email" className="input" type="email" aria-invalid={grantErrField === 'email'} aria-describedby={grantErrField === 'email' ? 'grant_err' : undefined} placeholder="user@example.com" value={grantEmail} onChange={(e) => { setGrantEmail(e.target.value); setGrantError(''); setGrantErrField(''); }} />
             </div>
             <div className="grid-2">
               <div className="field-tight">
@@ -2117,12 +2173,14 @@ function Admin({ toast }) {
                 type="number"
                 min="1"
                 disabled={grantPlan === 'lifetime'}
+                aria-invalid={grantErrField === 'days'}
+                aria-describedby={grantErrField === 'days' ? 'grant_err' : undefined}
                 placeholder={grantPlan === 'lifetime' ? 'Not used for lifetime' : '365'}
                 value={grantPlan === 'lifetime' ? '' : grantDays}
-                onChange={(e) => { setGrantDays(e.target.value); setGrantError(''); }}
+                onChange={(e) => { setGrantDays(e.target.value); setGrantError(''); setGrantErrField(''); }}
               />
             </div>
-            {grantError && <p className="err" role="alert">{grantError}</p>}
+            {grantError && <p id="grant_err" className="err" role="alert">{grantError}</p>}
             <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save subscription'}</button>
           </form>
 
@@ -2145,17 +2203,19 @@ function Admin({ toast }) {
                   type="number"
                   min="1"
                   disabled={invPlan === 'lifetime'}
+                  aria-invalid={invErrField === 'days'}
+                  aria-describedby={invErrField === 'days' ? 'inv_err' : undefined}
                   placeholder={invPlan === 'lifetime' ? 'Lifetime' : '365'}
                   value={invPlan === 'lifetime' ? '' : invDays}
-                  onChange={(e) => { setInvDays(e.target.value); setInvError(''); }}
+                  onChange={(e) => { setInvDays(e.target.value); setInvError(''); setInvErrField(''); }}
                 />
               </div>
               <div className="field-tight">
                 <label className="label" htmlFor="inv_uses">Max uses</label>
-                <input id="inv_uses" className="input" type="number" min="1" value={invUses} onChange={(e) => { setInvUses(e.target.value); setInvError(''); }} />
+                <input id="inv_uses" className="input" type="number" min="1" aria-invalid={invErrField === 'uses'} aria-describedby={invErrField === 'uses' ? 'inv_err' : undefined} value={invUses} onChange={(e) => { setInvUses(e.target.value); setInvError(''); setInvErrField(''); }} />
               </div>
             </div>
-            {invError && <p className="err" role="alert">{invError}</p>}
+            {invError && <p id="inv_err" className="err" role="alert">{invError}</p>}
             <button type="submit" className="btn btn-blue" disabled={busy}>{busy ? 'Creating…' : 'Create invite code'}</button>
           </form>
         </div>
@@ -2261,7 +2321,9 @@ export default function App() {
 
   useEffect(() => {
     const onHash = () => {
-      setPage(window.location.hash.slice(1) in PAGES ? window.location.hash.slice(1) : 'configure');
+      const h = window.location.hash.slice(1);
+      if (h === 'main-content') return;
+      setPage(h in PAGES ? h : 'configure');
       setDrawerOpen(false);
     };
     window.addEventListener('hashchange', onHash);
@@ -2327,7 +2389,7 @@ export default function App() {
 
   return (
     <div className="shell">
-      <a href="#main-content" className="skip-link">Skip to content</a>
+      <a href="#main-content" className="skip-link" onClick={(e) => { e.preventDefault(); document.getElementById('main-content')?.focus(); }}>Skip to content</a>
       <aside className="sidebar">
         <div className="sidebar-inner">
           <a href="#pricing" className="brand">
@@ -2345,7 +2407,7 @@ export default function App() {
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
           <div className="sidebar-foot">
-            <span>Encrypted on server · <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined} style={{ textDecoration: 'underline' }}>Admin</a></span>
+            <span>Encrypted · <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined} style={{ textDecoration: 'underline' }}>Admin</a></span>
             <button id="theme-toggle" type="button" className="btn btn-ghost" aria-pressed={isDark} aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={toggle}>
               {isDark ? Icon.sun : Icon.moon}
             </button>

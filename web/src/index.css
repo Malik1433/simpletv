@@ -78,7 +78,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .nav a:hover { color: hsl(var(--foreground)); background: hsl(var(--muted) / 0.6); }
 .nav a.active { background: hsl(var(--accent)); color: hsl(var(--accent-foreground)); font-weight: 600; }
 .nav-sep { margin: 0.75rem 0; border-top-width: 1px; }
-.sidebar-foot { margin-top: auto; padding: 0.85rem 1.25rem; font-size: 0.75rem; color: hsl(var(--muted-foreground)); border-top-width: 1px; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.sidebar-foot { margin-top: auto; padding: 0.75rem 1rem; font-size: 0.75rem; color: hsl(var(--muted-foreground)); border-top-width: 1px; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; white-space: nowrap; }
 .sidebar-foot a { padding: 0.25rem 0.35rem; border-radius: 4px; }
 .sidebar-foot a.active { color: hsl(var(--accent-foreground)); font-weight: 600; }
 
@@ -153,7 +153,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 }
 .input::placeholder { color: hsl(var(--muted-foreground)); }
 .input[aria-invalid='true'] { border-color: hsl(var(--destructive)); }
-.input:focus-visible, .select:focus-visible, .switch:focus-visible, .check:focus-visible, .btn:focus-visible, .icon-btn:focus-visible, .chip:focus-visible, summary:focus-visible, .nav a:focus-visible, .mobile-drawer a:focus-visible, .link-btn:focus-visible, .seg-btn:focus-visible, .seg-btn.active:focus-visible, .brand:focus-visible, .mobile-brand:focus-visible, .hint a:focus-visible, .prose a:focus-visible, .sidebar-foot a:focus-visible, .notice a:focus-visible {
+.input:focus-visible, .select:focus-visible, .switch:focus-visible, .check:focus-visible, .btn:focus-visible, .icon-btn:focus-visible, .chip:focus-visible, summary:focus-visible, .nav a:focus-visible, .mobile-drawer a:focus-visible, .link-btn:focus-visible, .seg-btn:focus-visible, .seg-btn.active:focus-visible, .brand:focus-visible, .mobile-brand:focus-visible, .hint a:focus-visible, .prose a:focus-visible, .sidebar-foot a:focus-visible, .notice a:focus-visible, .skip-link:focus-visible {
   outline: none; box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring)); border-radius: 4px;
 }
 .input-wrap { position: relative; }
@@ -305,6 +305,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   box-shadow: 0 10px 30px -10px rgb(0 0 0 / 0.35); font-size: 0.875rem; font-weight: 500; transition: all 0.25s ease; z-index: 50;
 }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
+@media (max-width: 1023px) { .toast { bottom: 5.25rem; } }
 
 /* Guide / FAQ pages */
 .prose { max-width: 42rem; margin: 1.25rem auto; }
