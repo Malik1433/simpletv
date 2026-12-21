@@ -633,6 +633,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const hasActiveAccount = Boolean(me?.subscription?.active);
   const needsSubOrKey = Boolean(!editing && info.subscriptionRequired && !hasActiveAccount && !info.accessCodeRequired);
   const noResolutions = config.resolutions.length === 0;
+  const allQualitiesExcluded = QUALITIES.every((q) => excluded[q]);
   const maxSizeErr = maxSize !== '' && Number(maxSize) < 0 ? 'Maximum size cannot be negative.' : '';
   const maxReturnErr = maxReturn !== '' && Number(maxReturn) < 1 ? 'Max return per quality must be at least 1.' : '';
   const minSeedersErr = adv.minSeeders !== '' && Number(adv.minSeeders) < 0 ? 'Min seeders cannot be negative.' : '';
@@ -640,10 +641,10 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const sizeRangeErr = !minSizeErr && !maxSizeErr && adv.minSize && maxSize && Number(adv.minSize) > Number(maxSize) ? 'Minimum size cannot exceed maximum size.' : '';
   const missingBackupIdx = extras.findIndex((e) => e.provider && !e.providerKey.trim());
   const backupErr = missingBackupIdx >= 0 ? `Enter an API key for backup account ${missingBackupIdx + 1} (or set it to None).` : '';
-  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
+  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || allQualitiesExcluded || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
   useEffect(() => {
-    if (noResolutions || reqRegexErr || excRegexErr || addonsErr || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr) setAdvanced(true);
-  }, [noResolutions, reqRegexErr, excRegexErr, addonsErr, maxSizeErr, maxReturnErr, minSeedersErr, minSizeErr, sizeRangeErr, backupErr]);
+    if (noResolutions || allQualitiesExcluded || reqRegexErr || excRegexErr || addonsErr || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr) setAdvanced(true);
+  }, [noResolutions, allQualitiesExcluded, reqRegexErr, excRegexErr, addonsErr, maxSizeErr, maxReturnErr, minSeedersErr, minSizeErr, sizeRangeErr, backupErr]);
 
   useEffect(() => {
     if (editing) return;
@@ -661,7 +662,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     ? 'Select a debrid provider.'
     : !config.providerKey
       ? 'Paste your debrid provider API key.'
-      : editPwErr || maxSizeErr || maxReturnErr || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
+      : editPwErr || maxSizeErr || maxReturnErr
+        || (allQualitiesExcluded ? 'Uncheck at least one quality under Exclude Quality.' : '')
+        || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
         || minSeedersErr || minSizeErr || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr
         || (!editing && info.accessCodeRequired && !accessCode.trim() ? 'Enter your access code.' : '')
         || (needsSubOrKey && !debridcoreKey.trim() ? 'Sign in or enter your DebridCore API key.' : '');
@@ -749,8 +752,10 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                   ? 'maxSize'
                   : maxReturnErr
                     ? 'maxReturnPerQuality'
-                    : noResolutions
-                      ? 'include_4k'
+                    : allQualitiesExcluded
+                      ? `exclude_sort_${QUALITIES[0]}`
+                      : noResolutions
+                        ? 'include_4k'
                       : minSeedersErr
                         ? 'minSeeders'
                         : (minSizeErr || sizeRangeErr)
@@ -2377,6 +2382,7 @@ export default function App() {
       if (h === 'main-content') return;
       setPage(h in PAGES ? h : 'configure');
       setDrawerOpen(false);
+      window.scrollTo(0, 0);
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
@@ -2497,7 +2503,9 @@ export default function App() {
         </header>
 
         {drawerOpen && (
-          <nav ref={drawerRef} className="mobile-drawer" aria-label="Mobile navigation">
+          <>
+            <div className="drawer-backdrop" aria-hidden="true" onClick={() => setDrawerOpen(false)} />
+            <nav ref={drawerRef} className="mobile-drawer" aria-label="Mobile navigation">
             {nav.map((n) => (
               <a key={n.id} href={`#${n.id}`} className={page === n.id ? 'active' : ''} aria-current={page === n.id ? 'page' : undefined} onClick={onNavClick(n.id)}>
                 {n.icon}
@@ -2510,7 +2518,8 @@ export default function App() {
               {Icon.github}
               GitHub
             </a>
-          </nav>
+            </nav>
+          </>
         )}
 
         <main id="main-content" tabIndex={-1} className="content" inert={drawerOpen ? '' : undefined}>
