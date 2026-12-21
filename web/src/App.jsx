@@ -200,7 +200,7 @@ function AccessGate({ me, onUnlockWithKey }) {
 
           <form className="field" onSubmit={verifyKey} style={{ borderTopWidth: '1px', paddingTop: '1rem' }}>
             <label className="label" htmlFor="gate_dc_key">Or unlock with a DebridCore API Key</label>
-            <div className="row">
+            <div className="row row-stack-sm">
               <div style={{ flex: 1 }}>
                 <SecretInput
                   id="gate_dc_key"
@@ -394,6 +394,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       customized,
       adv,
       disableUncached,
+      verifyTracks,
+      includeAioInstant,
       langFirst,
       hideLineAudio,
       maxSize,
@@ -449,6 +451,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
         customized,
         adv,
         disableUncached,
+        verifyTracks,
+        includeAioInstant,
         langFirst,
         hideLineAudio,
         maxSize,
@@ -497,6 +501,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     setCustomized(presetUndo.customized);
     setAdv(presetUndo.adv);
     setDisableUncached(presetUndo.disableUncached);
+    setVerifyTracks(Boolean(presetUndo.verifyTracks));
+    setIncludeAioInstant(Boolean(presetUndo.includeAioInstant));
     setLangFirst(presetUndo.langFirst);
     setHideLineAudio(presetUndo.hideLineAudio);
     setMaxSize(presetUndo.maxSize);
@@ -615,13 +621,17 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const hasActiveAccount = Boolean(me?.subscription?.active);
   const needsSubOrKey = Boolean(!editing && info.subscriptionRequired && !hasActiveAccount && !info.accessCodeRequired);
   const noResolutions = config.resolutions.length === 0;
-  const sizeRangeErr = adv.minSize && maxSize && Number(adv.minSize) > Number(maxSize) ? 'Minimum size cannot exceed maximum size.' : '';
+  const maxSizeErr = maxSize !== '' && Number(maxSize) < 0 ? 'Maximum size cannot be negative.' : '';
+  const maxReturnErr = maxReturn !== '' && Number(maxReturn) < 1 ? 'Max return per quality must be at least 1.' : '';
+  const minSeedersErr = adv.minSeeders !== '' && Number(adv.minSeeders) < 0 ? 'Min seeders cannot be negative.' : '';
+  const minSizeErr = adv.minSize !== '' && Number(adv.minSize) < 0 ? 'Min size cannot be negative.' : '';
+  const sizeRangeErr = !minSizeErr && !maxSizeErr && adv.minSize && maxSize && Number(adv.minSize) > Number(maxSize) ? 'Minimum size cannot exceed maximum size.' : '';
   const missingBackupIdx = extras.findIndex((e) => e.provider && !e.providerKey.trim());
   const backupErr = missingBackupIdx >= 0 ? `Enter an API key for backup account ${missingBackupIdx + 1} (or set it to None).` : '';
-  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || sizeRangeErr || backupErr);
+  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
   useEffect(() => {
-    if (noResolutions || reqRegexErr || excRegexErr || addonsErr || sizeRangeErr || backupErr) setAdvanced(true);
-  }, [noResolutions, reqRegexErr, excRegexErr, addonsErr, sizeRangeErr, backupErr]);
+    if (noResolutions || reqRegexErr || excRegexErr || addonsErr || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr) setAdvanced(true);
+  }, [noResolutions, reqRegexErr, excRegexErr, addonsErr, maxSizeErr, maxReturnErr, minSeedersErr, minSizeErr, sizeRangeErr, backupErr]);
 
   useEffect(() => {
     if (editing) return;
@@ -639,8 +649,8 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     ? 'Select a debrid provider.'
     : !config.providerKey
       ? 'Paste your debrid provider API key.'
-      : editPwErr || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
-        || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr
+      : editPwErr || maxSizeErr || maxReturnErr || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
+        || minSeedersErr || minSizeErr || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr
         || (!editing && info.accessCodeRequired && !accessCode.trim() ? 'Enter your access code.' : '')
         || (needsSubOrKey && !debridcoreKey.trim() ? 'Sign in or enter your DebridCore API key.' : '');
 
@@ -723,19 +733,25 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
               ? 'dc_key'
               : (!editing && info.accessCodeRequired && !accessCode.trim())
                 ? 'access_code'
-                : noResolutions
-                  ? 'include_4k'
-                  : sizeRangeErr
-                    ? 'minSize'
-                    : reqRegexErr
-                      ? 'requireRegex'
-                      : excRegexErr
-                        ? 'excludeRegex'
-                        : backupErr
-                          ? `extra_key_${missingBackupIdx}`
-                          : addonsErr
-                            ? 'addons'
-                            : null;
+                : maxSizeErr
+                  ? 'maxSize'
+                  : maxReturnErr
+                    ? 'maxReturnPerQuality'
+                    : noResolutions
+                      ? 'include_4k'
+                      : minSeedersErr
+                        ? 'minSeeders'
+                        : (minSizeErr || sizeRangeErr)
+                          ? 'minSize'
+                          : reqRegexErr
+                            ? 'requireRegex'
+                            : excRegexErr
+                              ? 'excludeRegex'
+                              : backupErr
+                                ? `extra_key_${missingBackupIdx}`
+                                : addonsErr
+                                  ? 'addons'
+                                  : null;
       if (targetId) {
         requestAnimationFrame(() => {
           const el = document.getElementById(targetId);
@@ -923,11 +939,13 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                   <div className="grid-2">
                     <div className="field">
                       <label className="label" htmlFor="maxSize">Maximum Size (GB)</label>
-                      <input id="maxSize" name="maxSize" className="input" type="number" placeholder="e.g., 5" min="0" step="0.1" value={maxSize} onChange={(e) => custom(setMaxSize)(e.target.value)} />
+                      <input id="maxSize" name="maxSize" className="input" type="number" placeholder="e.g., 5" min="0" step="0.1" aria-invalid={Boolean(maxSizeErr)} aria-describedby={maxSizeErr ? 'max_size_err' : undefined} value={maxSize} onChange={(e) => custom(setMaxSize)(e.target.value)} />
+                      {maxSizeErr && <p id="max_size_err" className="err" role="alert">{maxSizeErr}</p>}
                     </div>
                     <div className="field">
                       <label className="label" htmlFor="maxReturnPerQuality">Max Return Per Quality</label>
-                      <input id="maxReturnPerQuality" name="maxReturnPerQuality" className="input" type="number" placeholder="e.g., 3" min="1" value={maxReturn} onChange={(e) => custom(setMaxReturn)(e.target.value)} />
+                      <input id="maxReturnPerQuality" name="maxReturnPerQuality" className="input" type="number" placeholder="e.g., 3" min="1" aria-invalid={Boolean(maxReturnErr)} aria-describedby={maxReturnErr ? 'max_ret_err' : undefined} value={maxReturn} onChange={(e) => custom(setMaxReturn)(e.target.value)} />
+                      {maxReturnErr && <p id="max_ret_err" className="err" role="alert">{maxReturnErr}</p>}
                     </div>
                   </div>
                   <div className="field-tight">
@@ -1059,7 +1077,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group" open={Boolean(reqRegexErr || excRegexErr || sizeRangeErr) || undefined}>
+              <details className="adv-group" open={Boolean(reqRegexErr || excRegexErr || minSeedersErr || minSizeErr || sizeRangeErr) || undefined}>
                 <summary>Filters &amp; Sorting</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
@@ -1083,14 +1101,15 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                   <div className="grid-2">
                     <div className="field-tight">
                       <label className="label" htmlFor="minSeeders">Min seeders (uncached)</label>
-                      <input id="minSeeders" className="input" type="number" min="0" placeholder="e.g. 3" value={adv.minSeeders} onChange={(e) => setA('minSeeders')(e.target.value)} />
+                      <input id="minSeeders" className="input" type="number" min="0" aria-invalid={Boolean(minSeedersErr)} aria-describedby={minSeedersErr ? 'min_seeders_err' : undefined} placeholder="e.g. 3" value={adv.minSeeders} onChange={(e) => setA('minSeeders')(e.target.value)} />
+                      {minSeedersErr && <p id="min_seeders_err" className="err" role="alert">{minSeedersErr}</p>}
                     </div>
                     <div className="field-tight">
                       <label className="label" htmlFor="minSize">Min size (GB)</label>
-                      <input id="minSize" className="input" type="number" min="0" step="0.1" aria-invalid={Boolean(sizeRangeErr)} aria-describedby={sizeRangeErr ? 'size_range_err' : undefined} placeholder="e.g. 0.5" value={adv.minSize} onChange={(e) => setA('minSize')(e.target.value)} />
+                      <input id="minSize" className="input" type="number" min="0" step="0.1" aria-invalid={Boolean(minSizeErr || sizeRangeErr)} aria-describedby={(minSizeErr || sizeRangeErr) ? 'size_range_err' : undefined} placeholder="e.g. 0.5" value={adv.minSize} onChange={(e) => setA('minSize')(e.target.value)} />
                     </div>
                   </div>
-                  {sizeRangeErr && <p id="size_range_err" className="err" role="alert">{sizeRangeErr}</p>}
+                  {(minSizeErr || sizeRangeErr) && <p id="size_range_err" className="err" role="alert">{minSizeErr || sizeRangeErr}</p>}
                   <div className="field-tight">
                     <span className="label">Hide codecs</span>
                     <div className="grid-2">
@@ -1320,7 +1339,7 @@ function Guide() {
     <div className="card prose">
       <h1>Install guide</h1>
       <ol>
-        <li>Open <a href="#account">Account</a> to sign in or create an account, then choose a plan on <a href="#pricing">Pricing</a> (or redeem an invite code).</li>
+        <li>If subscriptions are enabled on this server, open <a href="#account">Account</a> to sign in and choose a plan on <a href="#pricing">Pricing</a> (or redeem an invite code).</li>
         <li>Open <a href="#configure">Configure</a>, choose your debrid provider, and paste its API key.</li>
         <li>Pick a <b>Quick setup</b> preset or fine-tune <b>Advanced settings</b>, then click <b>Create install link</b>.</li>
         <li>Click <b>Install in Stremio</b> — or click <b>Copy Install URL</b> and paste it in Stremio under <b>Addons → Add addon</b>.</li>
@@ -1330,7 +1349,7 @@ function Guide() {
 
       <form className="field" onSubmit={openEditor} style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTopWidth: '1px' }}>
         <label className="label" htmlFor="guide_edit_url">Edit an existing install</label>
-        <div className="row">
+        <div className="row row-stack-sm">
           <input
             id="guide_edit_url"
             className="input"
@@ -1371,6 +1390,10 @@ const FAQ_ITEMS = [
   {
     q: 'How do subscriptions & API keys work?',
     a: 'Your DebridCore subscription activates your dc_live_... API key. If your subscription expires, Stremio shows a renewal link in place of streams until you renew.',
+  },
+  {
+    q: 'What if I forget my account password?',
+    a: 'Account passwords are stored hashed and cannot be emailed automatically. Contact the server administrator to reset your account access or create a new account.',
   },
   {
     q: 'How do Quick setup presets work?',
@@ -1764,7 +1787,11 @@ function Account({ toast }) {
               onChange={(e) => { setPassword(e.target.value); setFieldErr((f) => ({ ...f, password: '' })); }}
               placeholder={mode === 'register' ? 'At least 8 characters' : 'Enter your password'}
             />
-            {fieldErr.password && <p id="auth_pw_err" className="err" role="alert">{fieldErr.password}</p>}
+            {fieldErr.password ? (
+              <p id="auth_pw_err" className="err" role="alert">{fieldErr.password}</p>
+            ) : mode === 'register' ? (
+              <span className="hint">At least 8 characters.</span>
+            ) : null}
           </div>
           {error && <p className="err" role="alert">{error}</p>}
           <button id="auth-submit-btn" type="submit" className="btn" disabled={busy}>
@@ -1920,16 +1947,26 @@ function Admin({ toast }) {
   const grant = async (e) => {
     e.preventDefault();
     setGrantError('');
+    if (!grantEmail.trim() || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(grantEmail.trim())) {
+      setGrantError('Enter a valid user email address.');
+      document.getElementById('grant_email')?.focus();
+      return;
+    }
+    if (grantPlan !== 'lifetime' && (!grantDays || Number(grantDays) < 1)) {
+      setGrantError('Enter at least 1 day.');
+      document.getElementById('grant_days')?.focus();
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch('/api/admin/grant', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
-        body: JSON.stringify({ email: grantEmail, plan: grantPlan, status: grantStatus, days: grantPlan === 'lifetime' ? undefined : (Number(grantDays) || 365) }),
+        body: JSON.stringify({ email: grantEmail.trim(), plan: grantPlan, status: grantStatus, days: grantPlan === 'lifetime' ? undefined : Number(grantDays) }),
       });
       const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
-      toast(`Updated ${grantEmail}`);
+      toast(`Updated ${grantEmail.trim()}`);
       setGrantEmail('');
       load();
     } catch (err) {
@@ -1970,12 +2007,22 @@ function Admin({ toast }) {
   const makeInvite = async (e) => {
     e.preventDefault();
     setInvError('');
+    if (invPlan !== 'lifetime' && (!invDays || Number(invDays) < 1)) {
+      setInvError('Enter at least 1 day.');
+      document.getElementById('inv_days')?.focus();
+      return;
+    }
+    if (!invUses || Number(invUses) < 1) {
+      setInvError('Max uses must be at least 1.');
+      document.getElementById('inv_uses')?.focus();
+      return;
+    }
     setBusy(true);
     try {
       const res = await fetch('/api/admin/invites', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
-        body: JSON.stringify({ plan: invPlan, days: invPlan === 'lifetime' ? undefined : (Number(invDays) || 365), maxUses: Number(invUses) || 1 }),
+        body: JSON.stringify({ plan: invPlan, days: invPlan === 'lifetime' ? undefined : Number(invDays), maxUses: Number(invUses) }),
       });
       const json = await safeJson(res);
       if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
@@ -2038,12 +2085,12 @@ function Admin({ toast }) {
         </div>
         {error && <p className="err" role="alert">{error}</p>}
 
-        <div className="grid-2" style={{ gap: '1.25rem', marginBottom: '1.5rem' }}>
-          <form className="form" onSubmit={grant}>
+        <div className="admin-grid">
+          <form className="form" noValidate onSubmit={grant}>
             <h2 className="label label-lg" style={{ margin: 0 }}>Grant / Update Subscription</h2>
             <div className="field-tight">
               <label className="label" htmlFor="grant_email">User email</label>
-              <input id="grant_email" className="input" type="email" required placeholder="user@example.com" value={grantEmail} onChange={(e) => setGrantEmail(e.target.value)} />
+              <input id="grant_email" className="input" type="email" aria-invalid={Boolean(grantError)} placeholder="user@example.com" value={grantEmail} onChange={(e) => { setGrantEmail(e.target.value); setGrantError(''); }} />
             </div>
             <div className="grid-2">
               <div className="field-tight">
@@ -2072,14 +2119,14 @@ function Admin({ toast }) {
                 disabled={grantPlan === 'lifetime'}
                 placeholder={grantPlan === 'lifetime' ? 'Not used for lifetime' : '365'}
                 value={grantPlan === 'lifetime' ? '' : grantDays}
-                onChange={(e) => setGrantDays(e.target.value)}
+                onChange={(e) => { setGrantDays(e.target.value); setGrantError(''); }}
               />
             </div>
             {grantError && <p className="err" role="alert">{grantError}</p>}
             <button type="submit" className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save subscription'}</button>
           </form>
 
-          <form className="form" onSubmit={makeInvite}>
+          <form className="form" noValidate onSubmit={makeInvite}>
             <h2 className="label label-lg" style={{ margin: 0 }}>Generate Invite Code</h2>
             <div className="field-tight">
               <label className="label" htmlFor="inv_plan">Plan</label>
@@ -2100,12 +2147,12 @@ function Admin({ toast }) {
                   disabled={invPlan === 'lifetime'}
                   placeholder={invPlan === 'lifetime' ? 'Lifetime' : '365'}
                   value={invPlan === 'lifetime' ? '' : invDays}
-                  onChange={(e) => setInvDays(e.target.value)}
+                  onChange={(e) => { setInvDays(e.target.value); setInvError(''); }}
                 />
               </div>
               <div className="field-tight">
                 <label className="label" htmlFor="inv_uses">Max uses</label>
-                <input id="inv_uses" className="input" type="number" min="1" value={invUses} onChange={(e) => setInvUses(e.target.value)} />
+                <input id="inv_uses" className="input" type="number" min="1" value={invUses} onChange={(e) => { setInvUses(e.target.value); setInvError(''); }} />
               </div>
             </div>
             {invError && <p className="err" role="alert">{invError}</p>}
@@ -2140,7 +2187,7 @@ function Admin({ toast }) {
                         onClick={() => toggleUserSub(u)}
                       >
                         {confirmUserId === u.id
-                          ? (u.status === 'active' ? 'Confirm revoke' : 'Confirm activate')
+                          ? (u.status === 'active' ? 'Confirm revoke' : `Confirm (${u.plan || 'yearly'})`)
                           : (u.status === 'active' ? 'Revoke' : 'Activate')}
                       </button>
                       {confirmUserId === u.id && (
@@ -2223,6 +2270,7 @@ export default function App() {
 
   useEffect(() => {
     if (!drawerOpen) return undefined;
+    requestAnimationFrame(() => drawerRef.current?.querySelector('a')?.focus());
     const onKey = (e) => {
       if (e.key === 'Escape') {
         setDrawerOpen(false);
@@ -2279,6 +2327,7 @@ export default function App() {
 
   return (
     <div className="shell">
+      <a href="#main-content" className="skip-link">Skip to content</a>
       <aside className="sidebar">
         <div className="sidebar-inner">
           <a href="#pricing" className="brand">
@@ -2296,7 +2345,7 @@ export default function App() {
             <a href="https://github.com/Malik1433/simpletv" target="_blank" rel="noreferrer">{Icon.github}GitHub</a>
           </nav>
           <div className="sidebar-foot">
-            <span>Encrypted on server · <a id="nav-admin" href="#admin" aria-current={page === 'admin' ? 'page' : undefined} style={{ textDecoration: 'underline' }}>Admin</a></span>
+            <span>Encrypted on server · <a id="nav-admin" href="#admin" className={page === 'admin' ? 'active' : ''} aria-current={page === 'admin' ? 'page' : undefined} style={{ textDecoration: 'underline' }}>Admin</a></span>
             <button id="theme-toggle" type="button" className="btn btn-ghost" aria-pressed={isDark} aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'} onClick={toggle}>
               {isDark ? Icon.sun : Icon.moon}
             </button>
@@ -2350,7 +2399,7 @@ export default function App() {
           </nav>
         )}
 
-        <main className="content">
+        <main id="main-content" tabIndex={-1} className="content">
           {Page ? <Page toast={toast} /> : (
             <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading DebridCore…</p></div>
           )}
