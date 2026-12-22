@@ -42,7 +42,7 @@ export function parseStremThruXml(xml) {
       source: indexer ? `StremThru|${indexer}` : 'StremThru',
       ...(audioLabels ? { audioLabels } : {}),
     });
-    if (out.length >= 150) break;
+    if (out.length >= 1500) break;
   }
   return out;
 }
