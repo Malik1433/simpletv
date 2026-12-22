@@ -297,3 +297,18 @@ test('detectGerman classifies DL/LD/Dub/Original and formatStream displays it cl
   const out = formatStream(stream, { baseUrl: 'https://addon.test', encodedConfig: 'cfg', providerShort: 'RD' });
   assert.match(out.title, /🇩🇪 German \(Dual\)/);
 });
+
+import { cleanDisplayTitle } from './parse.js';
+
+test('cleanDisplayTitle and bengali regex avoid false matches', () => {
+  assert.equal(
+    cleanDisplayTitle('www.1TamilMV.re - Pushpa 2 The Rule (2024) 4K.mkv'),
+    'Pushpa 2 The Rule (2024) 4K.mkv',
+  );
+  assert.equal(
+    cleanDisplayTitle('www.torrent.to...Verblendung.2009.German.AC3.BDRip.XviD-iNCEPTiON'),
+    'www.torrent.to...Verblendung.2009.German.AC3.BDRip.XviD-iNCEPTiON',
+  );
+  assert.ok(!parseLanguages('Dune.Part.Two.2024.2160p.WEB-DL.ENG.HINDI.H265.MP4-BEN.THE.MEN.mp4').includes('bengali'));
+  assert.ok(parseLanguages('Movie.2024.1080p.[Hin + Ben].mkv').includes('bengali'));
+});

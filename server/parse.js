@@ -64,7 +64,7 @@ const LANG_RULES = {
   urdu: /(?:^|[^\p{L}])(urdu|urd|اردو)(?![\p{L}])/iu,
   malayalam: /\b(mal(ayalam)?)\b/i,
   kannada: /\b(kan(nada)?)\b/i,
-  bengali: /\b(ben(gali)?|bangla)\b/i,
+  bengali: /\b(bengali|bangla)\b/i,
   punjabi: /\b(pun(jabi)?|panjabi)\b/i,
   marathi: /\b(mar(athi)?)\b/i,
   telugu: /\b(tel(ugu)?)\b/i,
@@ -145,7 +145,7 @@ export function parseAudioLabel(name) {
 }
 
 export function cleanDisplayTitle(name) {
-  return String(name || '').replace(/^www\.[^\s/-]+\s*-\s*/i, '').trim();
+  return String(name || '').replace(/^www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+\s+-\s+(?=\S)/i, '').trim();
 }
 
 export function parseTags(name) {
