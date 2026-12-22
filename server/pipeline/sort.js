@@ -20,7 +20,7 @@ export function sortStreams(streams, cfg, { season, episode } = {}) {
   };
   const kindRank = (t) => {
     const best = t.languages.filter((l) => pref.includes(l)).sort((a, b) => pref.indexOf(a) - pref.indexOf(b))[0];
-    const info = best === 'hindi' ? t.hindi : best === 'urdu' ? t.urdu : null;
+    const info = best === 'hindi' ? t.hindi : best === 'urdu' ? t.urdu : best === 'german' ? t.german : null;
     return info ? (KIND_RANK[info.kind] ?? 3) : 3;
   };
   const seedBucket = (t) => Math.floor(Math.log2((t.seeders || 0) + 1));

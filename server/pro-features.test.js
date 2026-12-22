@@ -230,3 +230,70 @@ test('StremThru Torznab XML, TorrentsDB, Peerflix, and Nyaa RSS parsers work cle
   assert.equal(ny[0].seeders, 99);
   assert.equal(ny[0].source, 'Nyaa');
 });
+
+import { detectGerman } from './lang.js';
+import { parseTheRarbg } from './sources/therarbg.js';
+import { parseTorrentDownloadsRss } from './sources/torrentdownloads.js';
+import { parseLimeTorrentsRss } from './sources/limetorrents.js';
+import { parseBitsearchHtml } from './sources/bitsearch.js';
+
+test('TheRarBG, TorrentDownloads, LimeTorrents, and Bitsearch parsers work cleanly', () => {
+  const trb = parseTheRarbg({ results: [{ h: H1.toUpperCase(), n: 'Inception.2010.German.DL.1080p.BluRay.mkv', s: 9 * GB, se: 15 }] });
+  assert.equal(trb.length, 1);
+  assert.equal(trb[0].infoHash, H1);
+  assert.equal(trb[0].seeders, 15);
+  assert.equal(trb[0].source, 'TheRarBG');
+
+  const td = parseTorrentDownloadsRss(`
+    <rss><channel><item>
+      <title>Inception German AC3D DL 1080p</title>
+      <size>8589934592</size>
+      <seeders>12</seeders>
+      <info_hash>${H2}</info_hash>
+    </item></channel></rss>
+  `);
+  assert.equal(td.length, 1);
+  assert.equal(td[0].infoHash, H2);
+  assert.equal(td[0].seeders, 12);
+  assert.equal(td[0].source, 'TorrentDownloads');
+
+  const lime = parseLimeTorrentsRss(`
+    <rss><channel><item>
+      <title>Dark S01 German DL 1080p</title>
+      <size>4294967296</size>
+      <description>Seeds: 7 , Leechers 2</description>
+      <enclosure url="https://itorrents.net/torrent/${H3.toUpperCase()}.torrent?title=Dark" />
+    </item></channel></rss>
+  `);
+  assert.equal(lime.length, 1);
+  assert.equal(lime[0].infoHash, H3);
+  assert.equal(lime[0].seeders, 7);
+  assert.equal(lime[0].source, 'LimeTorrents');
+
+  const bs = parseBitsearchHtml(`
+    <a href="magnet:?xt&#x3D;urn:btih:${H1.toUpperCase()}&amp;dn&#x3D;%5Bbitsearch.to%5D%20Inception.2010.German.1080p">Magnet</a>
+    <a href="magnet:?xt&#x3D;urn:btih:${H1.toUpperCase()}&amp;dn&#x3D;dup">Dup</a>
+  `);
+  assert.equal(bs.length, 1);
+  assert.equal(bs[0].infoHash, H1);
+  assert.equal(bs[0].title, 'Inception.2010.German.1080p');
+  assert.equal(bs[0].source, 'Bitsearch');
+});
+
+test('detectGerman classifies DL/LD/Dub/Original and formatStream displays it clearly', () => {
+  assert.equal(detectGerman('Inception.2010.German.DL.1080p.BluRay.x264').kind, 'dual');
+  assert.equal(detectGerman('Inception.2010.German.LD.DVDRip.XviD').kind, 'line');
+  assert.equal(detectGerman('Breaking.Bad.S05E12.German.Dubbed.HDTV').kind, 'dubbed');
+  assert.equal(detectGerman('Dark.S01E01.German.1080p.NF.WEB-DL', { originCountry: 'Germany' }).kind, 'original');
+  assert.equal(detectGerman('Movie.2024.1080p.GER.Subs').kind, 'subs');
+
+  const [stream] = enrich([{
+    infoHash: H1,
+    title: 'Inception.2010.German.DL.1080p.BluRay.x264.mkv',
+    size: 8 * GB,
+    seeders: 20,
+    source: 'TorrentDownloads',
+  }], { cachedMap: new Map([[H1, true]]), runtimeMin: 148 });
+  const out = formatStream(stream, { baseUrl: 'https://addon.test', encodedConfig: 'cfg', providerShort: 'RD' });
+  assert.match(out.title, /🇩🇪 German \(Dual\)/);
+});

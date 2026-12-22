@@ -19,6 +19,12 @@ export const PRESETS = [
     settings: { preferredLang: ['urdu', 'hindi', 'english'], langFirst: true, hideLineAudio: true, resolutions: ALL_RES, excludedQualities: LOW_Q, maxReturnPerQuality: 3, maxSize: 0, disableUncached: false },
   },
   {
+    id: 'german',
+    label: 'German first',
+    hint: 'German & Dual Language (DL) on top, English next.',
+    settings: { preferredLang: ['german', 'english'], langFirst: true, hideLineAudio: false, resolutions: ALL_RES, excludedQualities: LOW_Q, maxReturnPerQuality: 3, maxSize: 0, disableUncached: false, useStremThruCache: true },
+  },
+  {
     id: 'instant',
     label: 'Instant only',
     hint: 'Only links that play right away (already cached). Hindi preferred.',

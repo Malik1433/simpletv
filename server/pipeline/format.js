@@ -47,6 +47,8 @@ export function formatStream(t, ctx) {
       suffix = ` (${KIND_LABEL[t.hindi.kind]})`;
     } else if (l === 'urdu' && t.urdu?.kind && !['subs', 'none', 'unknown'].includes(t.urdu.kind) && KIND_LABEL[t.urdu.kind]) {
       suffix = ` (${KIND_LABEL[t.urdu.kind]})`;
+    } else if (l === 'german' && t.german?.kind && !['subs', 'none', 'unknown'].includes(t.german.kind) && KIND_LABEL[t.german.kind]) {
+      suffix = ` (${KIND_LABEL[t.german.kind]})`;
     }
     return `${flag}${cap(l)}${suffix}`;
   });

@@ -29,12 +29,17 @@ export function parsePeerflixStreams(streams) {
 }
 
 async function search(type, id) {
-  const data = await fetchJson(`https://peerflix.mov/stream/${type}/${encodeURIComponent(id)}.json`, {
-    ttl: HOUR,
-    timeout: 4000,
-    headers: { 'user-agent': 'Mozilla/5.0' },
-  });
-  return parsePeerflixStreams(data?.streams);
+  try {
+    const data = await fetchJson(`https://peerflix.mov/stream/${type}/${encodeURIComponent(id)}.json`, {
+      ttl: HOUR,
+      timeout: 4000,
+      headers: { 'user-agent': 'Mozilla/5.0' },
+    });
+    return parsePeerflixStreams(data?.streams);
+  } catch (err) {
+    if (err.status === 404) return [];
+    throw err;
+  }
 }
 
 export default {

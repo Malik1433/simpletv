@@ -88,6 +88,21 @@ export function detectUrdu(name, { originCountry = '' } = {}) {
   return { kind: 'unknown', confidence: 'low' };
 }
 
+/** Classify German audio: DL/Multi -> dual, LD/MD -> line, Dubbed -> dubbed, German origin -> original. */
+export function detectGerman(name, { originCountry = '' } = {}) {
+  const audioText = stripSubtitlePhrases(name);
+  if (!/\b(ger(?:man)?|deu|deutsch)\b/i.test(audioText)) {
+    return parseSubtitleLanguages(name).includes('german') ? { kind: 'subs', confidence: 'high' } : { kind: 'none', confidence: 'high' };
+  }
+  const raw = clean(name);
+  if (/\b(ld|md|line[ -]?dub(?:bed)?|mic[ -]?dub(?:bed)?)\b/i.test(raw)) return { kind: 'line', confidence: 'high' };
+  const withoutWebDl = raw.replace(/\bweb[ -]?dl\b/gi, ' ');
+  if (/\b(dl|dual[ -]?audio|dual[ -]?lang(?:uage)?|ml|multi)\b/i.test(withoutWebDl)) return { kind: 'dual', confidence: 'high' };
+  if (/\bdub(?:bed)?\b/i.test(raw)) return { kind: 'dubbed', confidence: 'high' };
+  if (/\b(germany|austria|switzerland|deutschland)\b/i.test(originCountry)) return { kind: 'original', confidence: 'medium' };
+  return { kind: 'unknown', confidence: 'low' };
+}
+
 // Rank inside "has the preferred language": real audio first, line audio last.
 export const KIND_RANK = { original: 0, dual: 1, dubbed: 2, unknown: 3, line: 4, subs: 5, none: 6 };
 

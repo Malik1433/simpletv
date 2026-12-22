@@ -101,7 +101,7 @@ test('series: keeps the right episode and season packs, validates IMDb-keyed sou
   const zileanUrl = mock.urls(/zilean/)[0];
   assert.match(zileanUrl, /ImdbId=tt9000002&Season=1&Episode=2/);
   const tpbQueries = mock.urls(/apibay/).map((u) => decodeURIComponent(new URL(u).searchParams.get('q')));
-  assert.deepEqual(tpbQueries.sort(), ['Some Show S01', 'Some Show S01E02']);
+  assert.deepEqual(tpbQueries.sort(), ['Some Show German', 'Some Show Hindi', 'Some Show S01', 'Some Show S01E02']);
 });
 
 test('a failing source is skipped and the rest still answer', async (t) => {

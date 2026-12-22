@@ -20,15 +20,22 @@ export default {
   id: 'tpb',
   tasks(ctx) {
     if (ctx.type === 'movie') {
-      return [
+      const tasks = [
         { label: 'tpb', run: () => search(ctx.imdbId) },
         ...ctx.movieQueries.map((q) => ({ label: 'tpb-title', run: () => search(q) })),
       ];
+      if (ctx.name) {
+        tasks.push({ label: 'tpb-de', run: () => search(`${ctx.name} German`) });
+        tasks.push({ label: 'tpb-hi', run: () => search(`${ctx.name} Hindi`) });
+      }
+      return tasks;
     }
     if (!ctx.name) return [];
     return [
       { label: 'tpb', run: () => search(ctx.episodeQuery) },
       { label: 'tpb-pack', run: () => search(ctx.seasonQuery) },
+      { label: 'tpb-de', run: () => search(`${ctx.name} German`) },
+      { label: 'tpb-hi', run: () => search(`${ctx.name} Hindi`) },
     ];
   },
 };
