@@ -39,7 +39,8 @@ export default {
     }
     if (!ctx.name) return out;
     out.push({ label: 'therarbg-ep', run: () => search(ctx.episodeQuery) });
-    out.push({ label: 'therarbg-de', run: () => search(`${ctx.name} German`) });
+    out.push({ label: 'therarbg-ep-de', run: () => search(`${ctx.episodeQuery} German`) });
+    out.push({ label: 'therarbg-season-de', run: () => search(`${ctx.seasonQuery} German`) });
     out.push({ label: 'therarbg-hi', run: () => search(`${ctx.name} Hindi`) });
     return out;
   },

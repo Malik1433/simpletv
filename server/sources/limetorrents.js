@@ -51,7 +51,8 @@ export default {
       ];
     }
     return [
-      { label: 'lime-de', run: () => search(`${ctx.name} German`) },
+      { label: 'lime-ep-de', run: () => search(`${ctx.episodeQuery} German`) },
+      { label: 'lime-season-de', run: () => search(`${ctx.seasonQuery} German`) },
       { label: 'lime-ep', run: () => search(ctx.episodeQuery) },
     ];
   },

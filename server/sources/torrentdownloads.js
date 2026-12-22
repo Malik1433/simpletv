@@ -44,13 +44,15 @@ export default {
       const qTitle = ctx.year ? `${ctx.name} ${ctx.year}` : ctx.name;
       return [
         { label: 'td-de', run: () => search(`${ctx.name} German`) },
+        { label: 'td-de-dl', run: () => search(`${ctx.name} German DL`) },
         { label: 'td-hi', run: () => search(`${ctx.name} Hindi`) },
         { label: 'td', run: () => search(qTitle) },
       ];
     }
     return [
+      { label: 'td-ep-de', run: () => search(`${ctx.episodeQuery} German`) },
+      { label: 'td-season-de', run: () => search(`${ctx.seasonQuery} German`) },
       { label: 'td-ep', run: () => search(ctx.episodeQuery) },
-      { label: 'td-de', run: () => search(`${ctx.name} German`) },
       { label: 'td-hi', run: () => search(`${ctx.name} Hindi`) },
     ];
   },

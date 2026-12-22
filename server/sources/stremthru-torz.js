@@ -47,10 +47,15 @@ export function parseStremThruXml(xml) {
   return out;
 }
 
-async function search(ctx) {
+async function search(ctx, withEp = true) {
   const base = (process.env.STREMTHRU_TORZ_URL || 'https://stremthru.13377001.xyz').replace(/\/+$/, '').replace(/\/stremio\/torz$/i, '');
   const qs = ctx.type === 'series'
-    ? new URLSearchParams({ t: 'tvsearch', imdbid: ctx.imdbId, season: String(Number(ctx.season)), ep: String(Number(ctx.episode)) })
+    ? new URLSearchParams({
+        t: 'tvsearch',
+        imdbid: ctx.imdbId,
+        season: String(Number(ctx.season)),
+        ...(withEp ? { ep: String(Number(ctx.episode)) } : {}),
+      })
     : new URLSearchParams({ t: 'search', imdbid: ctx.imdbId });
   const data = await fetchJson(`${base}/v0/torznab/api?${qs}`, {
     ttl: HOUR,
@@ -63,5 +68,14 @@ async function search(ctx) {
 export default {
   id: 'stremthru-torz',
   byImdb: true,
-  tasks: (ctx) => (ctx.imdbId?.startsWith('tt') ? [{ label: 'stremthru-torz', run: () => search(ctx) }] : []),
+  tasks(ctx) {
+    if (!ctx.imdbId?.startsWith('tt')) return [];
+    if (ctx.type === 'series') {
+      return [
+        { label: 'stremthru-torz', run: () => search(ctx, true) },
+        { label: 'stremthru-pack', run: () => search(ctx, false) },
+      ];
+    }
+    return [{ label: 'stremthru-torz', run: () => search(ctx, true) }];
+  },
 };

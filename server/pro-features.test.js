@@ -312,3 +312,29 @@ test('cleanDisplayTitle and bengali regex avoid false matches', () => {
   assert.ok(!parseLanguages('Dune.Part.Two.2024.2160p.WEB-DL.ENG.HINDI.H265.MP4-BEN.THE.MEN.mp4').includes('bengali'));
   assert.ok(parseLanguages('Movie.2024.1080p.[Hin + Ben].mkv').includes('bengali'));
 });
+
+import { matchesEpisode, pickFile } from './parse.js';
+import stremthruTorz from './sources/stremthru-torz.js';
+
+test('German Staffel/Folge packs, ┈➤ separator cleanup, and StremThru season-pack tasks work', () => {
+  assert.equal(matchesEpisode('Dark.Staffel.01.German.1080p', 1, 5), true);
+  assert.equal(matchesEpisode('Dark.Staffel.01.German.1080p', 2, 5), false);
+  assert.equal(matchesEpisode('Dark.Staffel.1-3.German', 2, 1), true);
+  assert.equal(matchesEpisode('Dark.Staffel.1-3.German', 4, 1), false);
+  assert.equal(matchesEpisode('Dark.Alle.Staffeln.German', 3, 2), true);
+
+  const picked = pickFile([
+    { id: 1, name: 'Folge 04.mkv', path: 'Dark/Staffel 01/Folge 04.mkv', size: 100 },
+    { id: 2, name: 'Folge 05.mkv', path: 'Dark/Staffel 01/Folge 05.mkv', size: 100 },
+  ], { season: 1, episode: 5, strict: true });
+  assert.equal(picked?.id, 2);
+
+  assert.equal(
+    cleanDisplayTitle('Tulsa King S01E01 GERMAN DL 2160P WEB H265-RiLE ┈➤ tulsa king s01e01 german dl 2160p web h265-rile mkv'),
+    'tulsa king s01e01 german dl 2160p web h265-rile mkv',
+  );
+
+  const tasks = stremthruTorz.tasks({ type: 'series', imdbId: 'tt16358384', season: '1', episode: '4' });
+  assert.equal(tasks.length, 2);
+  assert.deepEqual(tasks.map((t) => t.label), ['stremthru-torz', 'stremthru-pack']);
+});
