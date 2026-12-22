@@ -39,3 +39,36 @@ export const PRESETS = [
 ];
 
 export const presetById = (id) => PRESETS.find((p) => p.id === id) || null;
+
+export const FORMATTER_PRESETS = [
+  {
+    id: 'default',
+    label: 'DebridCore',
+    nameTemplate: '',
+    titleTemplate: '',
+  },
+  {
+    id: 'torrentio',
+    label: 'Torrentio',
+    nameTemplate: 'DebridCore {provider}{cached}\\n{res}[ {hdr}]',
+    titleTemplate: '{title}\\n[👤 {seeders} ][💾 {size}][ ⚙️ {source}]\\n[{langs}]',
+  },
+  {
+    id: 'compact',
+    label: 'AIOStreams Compact',
+    nameTemplate: '[{provider}{cached}] {res}[ · {hdr}]',
+    titleTemplate: '{title}\\n[💾 {size}][ · ⚡ {bitrate}][ · {codec}][ · {audio} {channels}][ · {langs}]',
+  },
+  {
+    id: 'detailed',
+    label: 'MediaFusion Detailed',
+    nameTemplate: 'DebridCore {res}[ {quality}]',
+    titleTemplate: '🎬 {title}\\n[💾 {size}][ | 📡 {bitrate}][ | 🎞️ {codec}][ | 🔊 {audio} {channels}]\\n[🌐 {languages}][ | 🏷️ {group}][ | ⚙️ {source}]',
+  },
+  {
+    id: 'minimal',
+    label: 'Minimal',
+    nameTemplate: '{res}{cached}',
+    titleTemplate: '{title}\\n[{size}][ · {bitrate}][ · {langs}]',
+  },
+];

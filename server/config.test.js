@@ -24,8 +24,20 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     excludeRegex: '',
     minSeeders: 0,
     minSize: 0,
+    maxSizeEpisode: 0,
+    maxTotalResults: 0,
     excludeEncodes: [],
     excludeTags: [],
+    excludeAudio: [],
+    exclude3D: false,
+    excludePacks: false,
+    excludeUnknownSize: false,
+    dedupeMode: 'smart',
+    proxyType: '',
+    proxyUrl: '',
+    proxyPassword: '',
+    useStremThruCache: false,
+    enableCatalog: false,
     sortOrder: [],
     nameTemplate: '',
     titleTemplate: '',
@@ -37,7 +49,7 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
 test('normalizeConfig lower-cases provider and rejects unknown ones', () => {
   assert.equal(normalizeConfig({ provider: 'TorBox' }).provider, 'torbox');
   assert.equal(normalizeConfig({ provider: 'nope' }).provider, '');
-  assert.deepEqual(Object.keys(PROVIDERS), ['realdebrid', 'alldebrid', 'premiumize', 'torbox', 'debridlink']);
+  assert.deepEqual(Object.keys(PROVIDERS), ['realdebrid', 'alldebrid', 'premiumize', 'torbox', 'debridlink', 'easydebrid', 'offcloud', 'p2p']);
 });
 
 test('normalizeConfig parses Debridio string numbers and drops junk', () => {

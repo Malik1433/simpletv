@@ -4,9 +4,12 @@
 export const PROVIDERS = [
   { value: 'alldebrid', label: 'AllDebrid', keyUrl: 'https://alldebrid.com/apikeys/' },
   { value: 'debridlink', label: 'DebridLink', keyUrl: 'https://debrid-link.com/webapp/apikey' },
+  { value: 'easydebrid', label: 'EasyDebrid', keyUrl: 'https://easydebrid.com' },
+  { value: 'offcloud', label: 'Offcloud', keyUrl: 'https://offcloud.com/#/account' },
   { value: 'premiumize', label: 'Premiumize', keyUrl: 'https://www.premiumize.me/account' },
   { value: 'realdebrid', label: 'RealDebrid', keyUrl: 'https://real-debrid.com/apitoken' },
   { value: 'torbox', label: 'TorBox', keyUrl: 'https://torbox.app/settings' },
+  { value: 'p2p', label: 'Direct P2P (No Debrid)', keyUrl: '' },
 ];
 
 export const RESOLUTIONS = ['8k', '4k', '1440p', '1080p', '720p', '480p', '360p', 'unknown'];
@@ -83,6 +86,9 @@ export async function api(method, path, body) {
 // Advanced filters (keep in sync with server/config.js).
 export const ENCODES = ['AV1', 'HEVC', 'AVC', 'VC-1', 'XviD', 'DivX'];
 export const VIDEO_TAGS = ['DV', 'HDR10+', 'HDR'];
+export const AUDIO_FORMATS = ['Atmos', 'TrueHD', 'DTS:X', 'DTS-HD MA', 'DTS-HD', 'DTS', 'DD+', 'DD', 'AAC', 'FLAC', 'OPUS'];
+export const DEDUPE_MODES = ['smart', 'hash', 'none'];
+export const PROXY_TYPES = ['mediaflow', 'stremthru'];
 export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'hdr', 'audio', 'episode', 'seeders', 'size'];
 export const SORT_LABELS = {
   resolution: 'Resolution', language: 'Preferred language', cached: 'Cached (instant) first', quality: 'Source quality (REMUX > BluRay > WEB…)',
@@ -90,6 +96,6 @@ export const SORT_LABELS = {
   episode: 'Exact episode before season pack', seeders: 'Most seeders', size: 'Biggest file',
 };
 export const TEMPLATE_FIELDS = [
-  'provider', 'cached', 'res', 'quality', 'size', 'seeders', 'langs', 'languages', 'hindi', 'urdu',
+  'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'hindi', 'urdu',
   'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack',
 ];

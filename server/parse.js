@@ -276,3 +276,12 @@ export function formatSize(bytes) {
   const gb = bytes / 1024 ** 3;
   return gb >= 1 ? `${gb.toFixed(2)} GB` : `${(bytes / 1024 ** 2).toFixed(2)} MB`;
 }
+
+export function is3D(name) {
+  return /\b(3d|hsbs|sbs|hou|half-?sbs|half-?ou|mvc)\b/i.test(clean(name));
+}
+
+export function calcBitrateMbps(bytes, runtimeMin) {
+  if (!bytes || !runtimeMin || runtimeMin <= 0) return 0;
+  return (bytes * 8) / (runtimeMin * 60 * 1_000_000);
+}

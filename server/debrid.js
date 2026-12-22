@@ -66,6 +66,12 @@ const realdebrid = (key) => {
       const un = await post('/unrestrict/link', { link });
       return un.download;
     },
+    async listLibrary() {
+      const rows = (await get('/torrents?limit=50')) || [];
+      return rows
+        .filter((t) => t.status === 'downloaded' && t.hash)
+        .map((t) => ({ hash: String(t.hash).toLowerCase(), name: t.filename || t.hash, size: Number(t.bytes) || 0 }));
+    },
   };
 };
 
@@ -144,6 +150,14 @@ const premiumize = (key) => {
       const file = pickFile(files, { ...ep, strict: true });
       if (!file) throw new NoVideoError();
       return file.link;
+    },
+    async listLibrary() {
+      const data = await fetchJson(`${base}/item/listall?apikey=${encodeURIComponent(key)}`);
+      const files = Array.isArray(data?.files) ? data.files : [];
+      return files
+        .filter((f) => f.link && /\.(mkv|mp4|avi|mov|wmv|m4v|ts|m2ts|webm)$/i.test(f.name || ''))
+        .slice(0, 50)
+        .map((f) => ({ id: f.id, name: f.name, size: Number(f.size) || 0, url: f.link }));
     },
   };
 };
@@ -337,6 +351,13 @@ const torbox = (key) => {
       }
       return dl.data;
     },
+    async listLibrary() {
+      const rows = await tbList(tag, key);
+      return rows
+        .filter((t) => ready(t) && t.hash)
+        .slice(0, 50)
+        .map((t) => ({ hash: String(t.hash).toLowerCase(), name: t.name || t.hash, size: Number(t.size) || 0 }));
+    },
   };
 };
 
@@ -364,7 +385,145 @@ const debridlink = (key) => {
   };
 };
 
-const FACTORIES = { realdebrid, alldebrid, premiumize, torbox, debridlink };
+// ---------------- EasyDebrid ----------------
+const easydebrid = (key) => {
+  const base = 'https://easydebrid.com/api/v1';
+  const headers = { authorization: `Bearer ${key}`, 'content-type': 'application/json' };
+  return {
+    async checkCached(hashes) {
+      const out = new Map(hashes.map((h) => [h, null]));
+      if (!hashes.length) return out;
+      try {
+        const data = await fetchJson(`${base}/link/lookup`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ urls: hashes.map(magnet) }),
+          timeout: 5000,
+        });
+        if (Array.isArray(data?.cached)) {
+          hashes.forEach((h, i) => out.set(h, Boolean(data.cached[i])));
+        }
+      } catch {
+        // Leave unknown on lookup failure.
+      }
+      return out;
+    },
+    async resolve(hash, ep) {
+      const data = await fetchJson(`${base}/link/generate`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ url: magnet(hash) }),
+        timeout: 12000,
+      });
+      const files = Array.isArray(data?.files)
+        ? data.files.map((f) => ({
+            name: f.filename || f.name || '',
+            path: f.directory ? `${f.directory}/${f.filename || f.name || ''}` : (f.filename || f.name || ''),
+            size: Number(f.size) || 0,
+            url: f.url,
+          }))
+        : [];
+      if (!files.length) throw new NotReadyError();
+      const file = pickFile(files, { ...ep, strict: true });
+      if (!file?.url) throw new NoVideoError();
+      return file.url;
+    },
+  };
+};
+
+// ---------------- Offcloud ----------------
+const offcloud = (key) => {
+  const base = 'https://offcloud.com/api';
+  return {
+    async checkCached(hashes) {
+      const out = new Map(hashes.map((h) => [h, null]));
+      if (!hashes.length) return out;
+      try {
+        const data = await fetchJson(`${base}/cache?key=${encodeURIComponent(key)}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ hashes }),
+          timeout: 5000,
+        });
+        if (Array.isArray(data?.cachedItems)) {
+          const cached = new Set(data.cachedItems.map((h) => String(h).toLowerCase()));
+          hashes.forEach((h) => out.set(h, cached.has(h.toLowerCase())));
+        }
+      } catch {
+        // Leave unknown on failure.
+      }
+      return out;
+    },
+    async resolve(hash, ep) {
+      const data = await fetchJson(`${base}/cloud?key=${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: magnet(hash) }),
+        timeout: 12000,
+      });
+      if (data?.status === 'error' || !data?.requestId) {
+        throw new Error(data?.error || 'Offcloud error');
+      }
+      if (data.isDirectory) {
+        const list = await fetchJson(`${base}/cloud/explore/${encodeURIComponent(data.requestId)}?key=${encodeURIComponent(key)}`, { timeout: 8000 });
+        const urls = Array.isArray(list) ? list : [];
+        const files = urls.map((u) => {
+          const name = decodeURIComponent(String(u).split('/').pop() || '');
+          return { name, path: name, size: 0, url: u };
+        });
+        const file = pickFile(files, { ...ep, strict: true });
+        if (!file?.url) throw new NoVideoError();
+        return file.url;
+      }
+      if (!data.url) throw new NotReadyError();
+      return data.url;
+    },
+  };
+};
+
+// ---------------- Direct P2P (No Debrid) ----------------
+const p2p = () => ({
+  async checkCached(hashes) {
+    return new Map(hashes.map((h) => [h, null]));
+  },
+  async resolve() {
+    throw new NotReadyError('Direct P2P streams play natively in Stremio.');
+  },
+});
+
+// ---------------- StremThru Shared Cache Check ----------------
+const STREMTHRU_STORE = {
+  realdebrid: 'realdebrid',
+  alldebrid: 'alldebrid',
+  debridlink: 'debridlink',
+  easydebrid: 'easydebrid',
+  offcloud: 'offcloud',
+  premiumize: 'premiumize',
+  torbox: 'torbox',
+};
+
+export async function checkStremThruCache(providerName, hashes, apiKey) {
+  const out = new Map();
+  const store = STREMTHRU_STORE[providerName];
+  if (!store || !hashes?.length) return out;
+  const list = hashes.slice(0, 50).map((h) => h.toLowerCase());
+  const url = `https://stremthru.13377001.xyz/v0/store/magnets/check?magnet=${list.join(',')}`;
+  const headers = { 'X-StremThru-Store-Name': store };
+  if (apiKey) headers['X-StremThru-Store-Authorization'] = `Bearer ${apiKey}`;
+  try {
+    const data = await fetchJson(url, { headers, timeout: 3500 });
+    const items = data?.data?.items || data?.items || [];
+    for (const item of items) {
+      const h = String(item.hash || '').toLowerCase();
+      if (/^[a-f0-9]{40}$/.test(h) && item.status === 'cached') out.set(h, true);
+    }
+  } catch {
+    // Public cache check is best-effort; never fail stream responses.
+  }
+  return out;
+}
+
+const FACTORIES = { realdebrid, alldebrid, premiumize, torbox, debridlink, easydebrid, offcloud, p2p };
 
 export function getProvider(name, key) {
   const f = FACTORIES[name];
@@ -378,4 +537,7 @@ export const PROVIDER_SHORT = {
   premiumize: 'PM',
   torbox: 'TB',
   debridlink: 'DL',
+  easydebrid: 'ED',
+  offcloud: 'OC',
+  p2p: 'P2P',
 };

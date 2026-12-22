@@ -2,11 +2,11 @@
 // and, for cached torrents with a file list, the file that will actually play.
 import {
   parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, parseEncode, parseAudio, parseChannels, parseReleaseGroup,
-  pickFile, cleanDisplayTitle,
+  pickFile, cleanDisplayTitle, is3D, calcBitrateMbps,
 } from '../parse.js';
 import { detectHindi, detectUrdu } from '../lang.js';
 
-export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '', matchContent } = {}) {
+export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '', runtimeMin = 0, matchContent } = {}) {
   const out = [];
   for (let t of torrents) {
     let tracks;
@@ -31,11 +31,14 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
     const languageText = [metaText, selectedName !== displayTitle && selectedName,
       ...(t.audioLabels || [])].filter(Boolean).join('\n');
     const resolution = parseResolution(metaText);
+    const estRuntime = runtimeMin > 0 ? runtimeMin : (season ? 45 : 120);
     out.push({
       ...t,
       displayTitle: cleanDisplayTitle(displayTitle),
       size,
       isPack,
+      is3d: is3D(metaText),
+      bitrateMbps: calcBitrateMbps(size, estRuntime),
       resolution: resolution === 'unknown' && t.listedResolution ? t.listedResolution : resolution,
       quality: parseQuality(metaText),
       tracks,

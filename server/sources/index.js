@@ -19,10 +19,13 @@ import torrentscsv from './torrentscsv.js';
 import torboxSearch, { torboxSearchMode } from './torbox-search.js';
 import addons from './addons.js';
 import torznab from './torznab.js';
+import animetosho from './animetosho.js';
+import stremthruTorz from './stremthru-torz.js';
+import comet from './comet.js';
 
 export { getMeta };
 
-export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torznab, torboxSearch, addons];
+export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torznab, animetosho, stremthruTorz, comet, torboxSearch, addons];
 
 /** Everything a source needs to build its queries for one Stremio id. */
 export function buildContext(type, id, meta, user = null) {

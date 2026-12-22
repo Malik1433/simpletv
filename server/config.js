@@ -11,6 +11,9 @@ export const PROVIDERS = {
   premiumize: 'Premiumize',
   torbox: 'TorBox',
   debridlink: 'DebridLink',
+  easydebrid: 'EasyDebrid',
+  offcloud: 'Offcloud',
+  p2p: 'Direct P2P (No Debrid)',
 };
 
 export const RESOLUTIONS = ['8k', '4k', '1440p', '1080p', '720p', '480p', '360p', 'unknown'];
@@ -24,6 +27,9 @@ export const DEFAULT_EXCLUDED = ['TeleCine', 'SCR', 'TeleSync', 'CAM'];
 
 export const ENCODES = ['AV1', 'HEVC', 'AVC', 'VC-1', 'XviD', 'DivX'];
 export const VIDEO_TAGS = ['DV', 'HDR10+', 'HDR'];
+export const AUDIO_FORMATS = ['Atmos', 'TrueHD', 'DTS:X', 'DTS-HD MA', 'DTS-HD', 'DTS', 'DD+', 'DD', 'AAC', 'FLAC', 'OPUS'];
+export const DEDUPE_MODES = ['smart', 'hash', 'none'];
+export const PROXY_TYPES = ['mediaflow', 'stremthru'];
 // Stackable sort: the user orders these; an empty list keeps the classic order.
 export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'hdr', 'audio', 'episode', 'seeders', 'size'];
 export const MAX_ADDONS = 5;
@@ -36,6 +42,20 @@ const strList = (v, { max = 20, len = 40 } = {}) =>
     .slice(0, max);
 const subset = (v, allowed) => (Array.isArray(v) ? [...new Set(v.filter((x) => allowed.includes(x)))] : []);
 const text = (v, len) => String(v || '').slice(0, len);
+
+/** Safe http(s) URL normalized without trailing slash, or ''. */
+export function safeHttpUrl(raw) {
+  if (!raw) return '';
+  try {
+    const u = new URL(String(raw).trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    u.hash = '';
+    u.search = '';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
 
 /** An addon manifest URL -> its base (without /manifest.json). Shape only; the SSRF guard runs at fetch time. */
 export function addonBase(raw) {
@@ -75,7 +95,9 @@ export function normalizeConfig(raw = {}) {
     ? raw.excludedQualities.filter((q) => QUALITIES.includes(q))
     : [...DEFAULT_EXCLUDED];
   const maxSize = parseFloat(raw.maxSize);
+  const maxSizeEpisode = parseFloat(raw.maxSizeEpisode);
   const maxReturn = parseInt(raw.maxReturnPerQuality, 10);
+  const maxTotal = parseInt(raw.maxTotalResults, 10);
   return {
     provider: PROVIDERS[provider] ? provider : '',
     providerKey: String(raw.providerKey || '').trim(),
@@ -83,7 +105,9 @@ export function normalizeConfig(raw = {}) {
     includeAioInstant: raw.includeAioInstant === true,
     verifyTracks: raw.verifyTracks === true,
     maxSize: Number.isFinite(maxSize) && maxSize > 0 ? maxSize : 0,
+    maxSizeEpisode: Number.isFinite(maxSizeEpisode) && maxSizeEpisode > 0 ? maxSizeEpisode : 0,
     maxReturnPerQuality: Number.isFinite(maxReturn) && maxReturn > 0 ? maxReturn : 0,
+    maxTotalResults: Number.isFinite(maxTotal) && maxTotal > 0 ? maxTotal : 0,
     resolutions,
     excludedQualities,
     preferredLang: Array.isArray(raw.preferredLang) ? raw.preferredLang.map(String) : [],
@@ -102,6 +126,16 @@ export function normalizeConfig(raw = {}) {
     minSize: Math.max(0, parseFloat(raw.minSize) || 0),
     excludeEncodes: subset(raw.excludeEncodes, ENCODES),
     excludeTags: subset(raw.excludeTags, VIDEO_TAGS),
+    excludeAudio: subset(raw.excludeAudio, AUDIO_FORMATS),
+    exclude3D: Boolean(raw.exclude3D),
+    excludePacks: Boolean(raw.excludePacks),
+    excludeUnknownSize: Boolean(raw.excludeUnknownSize),
+    dedupeMode: DEDUPE_MODES.includes(raw.dedupeMode) ? raw.dedupeMode : 'smart',
+    proxyType: PROXY_TYPES.includes(raw.proxyType) ? raw.proxyType : '',
+    proxyUrl: safeHttpUrl(raw.proxyUrl).slice(0, 200),
+    proxyPassword: text(raw.proxyPassword, 120),
+    useStremThruCache: Boolean(raw.useStremThruCache),
+    enableCatalog: Boolean(raw.enableCatalog),
     sortOrder: subset(raw.sortOrder, SORT_KEYS),
     nameTemplate: text(raw.nameTemplate, 300),
     titleTemplate: text(raw.titleTemplate, 600),
@@ -118,7 +152,7 @@ function normalizeExtras(list, primary) {
   for (const e of Array.isArray(list) ? list : []) {
     const provider = String(e?.provider || '').toLowerCase();
     const providerKey = String(e?.providerKey || '').trim();
-    if (!PROVIDERS[provider] || !providerKey || seen.has(provider)) continue;
+    if (!PROVIDERS[provider] || provider === 'p2p' || !providerKey || seen.has(provider)) continue;
     seen.add(provider);
     out.push({ provider, providerKey });
     if (out.length >= MAX_EXTRA_PROVIDERS) break;
@@ -132,5 +166,5 @@ export function accounts(cfg) {
 }
 
 export function isUsable(cfg) {
-  return Boolean(cfg && cfg.provider && cfg.providerKey);
+  return Boolean(cfg && cfg.provider && (cfg.provider === 'p2p' || cfg.providerKey));
 }

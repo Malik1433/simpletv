@@ -14,13 +14,15 @@ import { isUsable, accounts } from './config.js';
 import { isKitsuId, kitsuToImdb } from './kitsu.js';
 import { renderPreview } from './pipeline/preview.js';
 import { getStreams } from './addon.js';
-import { getProvider, NotReadyError } from './debrid.js';
+import { getProvider, NotReadyError, PROVIDER_SHORT } from './debrid.js';
 import { getDb, getDbSafe } from './db.js';
 import { startRefresher } from './refresher.js';
 import { log } from './log.js';
 import { inc, observe, snapshot } from './metrics.js';
 import { ipLimit } from './ratelimit.js';
 import { maskKey } from './secure-config.js';
+import { wrapProxyUrl } from './proxy.js';
+import { formatSize } from './parse.js';
 import {
   resolveConfig, accessPolicy, checkAccessCode, createStoredConfig, readForEdit, updateStoredConfig, revokeStoredConfig, ConfigError,
 } from './config-store.js';
@@ -36,17 +38,18 @@ const WEB_DIST = path.resolve(__dirname, '../web/dist');
 const PORT = Number(process.env.PORT) || 7000;
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
 
-function manifest(configured) {
+export function manifest(configured, cfg = null) {
+  const showCatalog = Boolean(configured && cfg?.enableCatalog && cfg.provider !== 'p2p');
   return {
     id: 'community.debridcore',
     version: pkg.version,
     name: 'DebridCore',
-    description: 'Movies & series from public torrent indexes, streamed through your debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link).',
+    description: 'Movies & series from public torrent indexes, streamed through your debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link, EasyDebrid, Offcloud) or Direct P2P.',
     logo: `${process.env.PUBLIC_URL || ''}/logo.svg`,
-    resources: ['stream'],
-    types: ['movie', 'series'],
-    idPrefixes: ['tt', 'kitsu'],
-    catalogs: [],
+    resources: showCatalog ? ['stream', 'catalog'] : ['stream'],
+    types: showCatalog ? ['movie', 'series', 'other'] : ['movie', 'series'],
+    idPrefixes: showCatalog ? ['tt', 'kitsu', 'dc:'] : ['tt', 'kitsu'],
+    catalogs: showCatalog ? [{ type: 'other', id: 'debridcore-library', name: 'DebridCore Library' }] : [],
     behaviorHints: { configurable: true, configurationRequired: !configured },
   };
 }
@@ -109,7 +112,8 @@ app.get('/manifest.json', (req, res) => {
 });
 
 app.get('/:config/manifest.json', (req, res) => {
-  const m = manifest(Boolean(usable(req.params.config)));
+  const resolved = usable(req.params.config);
+  const m = manifest(Boolean(resolved), resolved?.cfg || null);
   m.logo = `${baseUrl(req)}/logo.svg`;
   res.json(m);
 });
@@ -327,6 +331,30 @@ function getClientIp(req) {
   return raw.replace(/^::ffff:/, '');
 }
 
+app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.json'], ipLimit({ name: 'catalog', capacity: 30, perMs: 60_000 }), async (req, res) => {
+  const resolved = usable(req.params.config);
+  if (!resolved || req.params.id !== 'debridcore-library' || !resolved.cfg.enableCatalog || resolved.cfg.provider === 'p2p') {
+    return res.json({ metas: [] });
+  }
+  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+    return res.set('cache-control', 'private, no-store').json({ metas: [] });
+  }
+  try {
+    const provider = getProvider(resolved.cfg.provider, resolved.cfg.providerKey);
+    const items = provider.listLibrary ? await provider.listLibrary() : [];
+    const metas = items.map((item) => ({
+      id: `dc:${item.hash || item.id}`,
+      type: 'other',
+      name: item.name,
+      description: item.size ? formatSize(item.size) : undefined,
+    }));
+    res.set('cache-control', 'private, max-age=60').json({ metas });
+  } catch (err) {
+    log.warn('[catalog]', err.message);
+    res.set('cache-control', 'private, no-store').json({ metas: [] });
+  }
+});
+
 app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
@@ -341,6 +369,21 @@ app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60
   }
   let { type } = req.params;
   let id = req.params.id;
+  if (id.startsWith('dc:') && resolved.cfg.provider !== 'p2p') {
+    const itemKey = id.slice(3);
+    if (/^[a-f0-9]{40}$/i.test(itemKey)) {
+      const short = PROVIDER_SHORT[resolved.cfg.provider] || 'DC';
+      return res.set('cache-control', 'private, max-age=60').json({
+        streams: [{
+          name: `[${short} ⚡]\nDebridCore Library`,
+          title: `Library item ${itemKey.slice(0, 8)}`,
+          url: `${baseUrl(req)}/resolve/${resolved.token}/${itemKey.toLowerCase()}`,
+          behaviorHints: { cached: true },
+        }],
+      });
+    }
+    return res.json({ streams: [] });
+  }
   if (!['movie', 'series', 'anime'].includes(type)) return res.json({ streams: [] });
   if (isKitsuId(id)) {
     const mapped = await kitsuToImdb(id).catch(() => null);
@@ -410,7 +453,7 @@ async function resolveHandler(req, res, cachedOnly) {
   const cacheKey = `${cfg.verifyTracks && req.method === 'GET'}:${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
-    res.status(302).set('location', url).end();
+    res.status(302).set('location', wrapProxyUrl(url, cfg)).end();
   };
   const started = Date.now();
   inc('resolve.requests');
@@ -441,6 +484,11 @@ async function resolveHandler(req, res, cachedOnly) {
           verifyTracks: req.method === 'GET' && cfg.verifyTracks && cfg.disableUncached && !!contentId })
         .then((url) => {
           if (!url) throw new NotReadyError();
+          try {
+            if (cfg.provider !== 'p2p') getDbSafe()?.cache.set(cfg.provider, 'shared', [[h, true]]);
+          } catch {
+            // Shared cache write is best-effort.
+          }
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);
           resolveCache.set(cacheKey, { url, exp: Date.now() + RESOLVE_TTL });
           return url;

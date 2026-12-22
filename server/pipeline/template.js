@@ -8,7 +8,7 @@ import { formatSize, LANGUAGES } from '../parse.js';
 import { KIND_LABEL } from '../lang.js';
 
 export const TEMPLATE_FIELDS = [
-  'provider', 'cached', 'res', 'quality', 'size', 'seeders', 'langs', 'languages', 'hindi', 'urdu',
+  'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'hindi', 'urdu',
   'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack',
 ];
 
@@ -22,6 +22,7 @@ export function templateValues(t, ctx) {
     res: RES_LABEL[t.resolution] || '',
     quality: t.quality || '',
     size: t.size ? formatSize(t.size) : '',
+    bitrate: t.bitrateMbps ? `${t.bitrateMbps.toFixed(1)} Mbps` : '',
     seeders: t.cached === true || !t.seeders ? '' : String(t.seeders),
     langs: [...new Set((t.languages || []).map((l) => LANGUAGES[l]).filter(Boolean))].join(''),
     languages: (t.languages || []).map((l) => l[0].toUpperCase() + l.slice(1)).join(', '),

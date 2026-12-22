@@ -46,11 +46,25 @@ export function formatStream(t, ctx) {
   ].filter(Boolean).join(' · ') : ctx.verifyTracks && langParts.length ? 'Release label · ' + langParts.join('|') : '';
   const epPath = ctx.season ? `/${ctx.season}/${ctx.episode}` : '';
   const values = ctx.nameTemplate || ctx.titleTemplate ? templateValues(t, ctx) : null;
+  const name = ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nDebridCore${nameSuffix(t)}`;
+  const title = ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, trackLine || (langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '')]
+    .filter(Boolean)
+    .join('\n');
+  if (ctx.providerShort === 'P2P') {
+    return {
+      name,
+      title,
+      infoHash: t.infoHash,
+      behaviorHints: {
+        bingeGroup: `simpletv-${t.infoHash}`,
+        videoSize: t.size || undefined,
+        filename: t.displayTitle,
+      },
+    };
+  }
   return {
-    name: ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nDebridCore${nameSuffix(t)}`,
-    title: ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, trackLine || (langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '')]
-      .filter(Boolean)
-      .join('\n'),
+    name,
+    title,
     url: `${ctx.baseUrl}/${route}/${ctx.encodedConfig}/${t.infoHash}${epPath}${ctx.contentId ? `?id=${encodeURIComponent(ctx.contentId)}` : ''}`,
     behaviorHints: {
       bingeGroup: `simpletv-${t.infoHash}`,

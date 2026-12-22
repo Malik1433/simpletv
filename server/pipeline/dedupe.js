@@ -14,10 +14,13 @@ export function fingerprint(t) {
 
 const cacheRank = (t) => (t.cached === true ? 0 : t.cached === null || t.cached === undefined ? 1 : 2);
 
-export function dedupe(streams) {
+export function dedupe(streams, mode = 'smart') {
+  if (mode === 'none') return streams;
   const best = new Map();
   for (const t of streams) {
-    const key = fingerprint(t);
+    const key = mode === 'hash'
+      ? (t.directUrl ? 'direct:' + t.directUrl : t.infoHash)
+      : fingerprint(t);
     const prev = best.get(key);
     if (!prev || cacheRank(t) < cacheRank(prev) || (cacheRank(t) === cacheRank(prev) && (t.seeders || 0) > (prev.seeders || 0))) {
       best.set(key, t);

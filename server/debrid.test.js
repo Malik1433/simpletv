@@ -7,7 +7,10 @@ import { mockFetch, hash } from './test/fetch-mock.js';
 
 test('getProvider rejects unknown providers and short labels are stable', () => {
   assert.throws(() => getProvider('nope', 'k'), /Unsupported provider/);
-  assert.deepEqual(PROVIDER_SHORT, { realdebrid: 'RD', alldebrid: 'AD', premiumize: 'PM', torbox: 'TB', debridlink: 'DL' });
+  assert.deepEqual(PROVIDER_SHORT, {
+    realdebrid: 'RD', alldebrid: 'AD', premiumize: 'PM', torbox: 'TB', debridlink: 'DL',
+    easydebrid: 'ED', offcloud: 'OC', p2p: 'P2P',
+  });
 });
 
 test('Real-Debrid, AllDebrid and Debrid-Link report unknown cache state without calling the API', async (t) => {

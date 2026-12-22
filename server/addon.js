@@ -6,26 +6,32 @@ import { knownTracks } from './track-probe.js';
 import { accountTag } from './account-tag.js';
 import { invalidFile } from './unplayable.js';
 import { findTorrents } from './sources/index.js';
-import { getProvider, PROVIDER_SHORT } from './debrid.js';
+import { getProvider, checkStremThruCache, PROVIDER_SHORT } from './debrid.js';
 import { encodeConfig, accounts } from './config.js';
 import { enrich } from './pipeline/enrich.js';
 import { applyFilters } from './pipeline/filter.js';
 import { dedupe } from './pipeline/dedupe.js';
 import { sortStreams } from './pipeline/sort.js';
-import { limitPerResolution } from './pipeline/limit.js';
+import { limitStreams } from './pipeline/limit.js';
 import { formatStream } from './pipeline/format.js';
 import { log } from './log.js';
 import { inc, observe } from './metrics.js';
 import { fileMatchesContent } from './content-match.js';
 import { getDbSafe } from './db.js';
 
-export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, episode, filesMap = null, originCountry = '', matchContent } = {}) {
-  const parsed = enrich(torrents, { cachedMap, season, episode, filesMap, originCountry, matchContent });
-  const enriched = dedupe(parsed);
+function parseRuntimeMin(runtime) {
+  if (typeof runtime === 'number' && runtime > 0) return runtime;
+  const m = String(runtime || '').match(/(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+export function filterAndSort(torrents, cfg, cachedMap = new Map(), { season, episode, filesMap = null, originCountry = '', runtimeMin = 0, matchContent } = {}) {
+  const parsed = enrich(torrents, { cachedMap, season, episode, filesMap, originCountry, runtimeMin, matchContent });
+  const enriched = dedupe(parsed, cfg.dedupeMode || 'smart');
   inc('match.rejected_file', torrents.length - parsed.length);
   inc('stream.duplicates_removed', parsed.length - enriched.length);
-  const sorted = sortStreams(applyFilters(enriched, cfg), cfg, { season, episode });
-  return limitPerResolution(sorted, cfg.maxReturnPerQuality);
+  const sorted = sortStreams(applyFilters(enriched, cfg, { isEpisode: Boolean(season && episode) }), cfg, { season, episode });
+  return limitStreams(sorted, { maxPerResolution: cfg.maxReturnPerQuality, maxTotal: cfg.maxTotalResults });
 }
 
 export async function getStreams(request) {
@@ -74,23 +80,47 @@ export async function getStreams(request) {
   return finish(await prepareStreams(batch, request, false));
 }
 
-async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, baseUrl, configToken }, preview, allowVerified = false) {
+async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, baseUrl, configToken, useDb = true }, preview, allowVerified = false) {
   if (!torrents.length && !direct.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first
   // account (in the user's order) that has it cached, else from the primary.
   const hashes = torrents.map((t) => t.infoHash);
   const accts = accounts(cfg);
+  const db = useDb ? getDbSafe() : null;
   const cacheStart = Date.now();
   const checks = await Promise.all(
     accts.map(async (a) => {
       const filesMap = new Map();
+      let cachedMap = new Map();
       try {
-        return { cachedMap: await getProvider(a.provider, a.providerKey).checkCached(hashes, filesMap), filesMap };
+        cachedMap = await getProvider(a.provider, a.providerKey).checkCached(hashes, filesMap);
       } catch (err) {
         log.warn('[cache-check]', a.provider, err.message);
-        return { cachedMap: new Map(), filesMap };
       }
+      if (a.provider !== 'p2p') {
+        const unknown = hashes.filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null);
+        if (unknown.length && db) {
+          try {
+            const local = db.cache.get(a.provider, 'shared', unknown, { maxAgeMs: 24 * 3600_000 });
+            for (const [h, info] of local) {
+              if (info.cached) cachedMap.set(h, true);
+            }
+          } catch {
+            // Shared cache lookup is best-effort.
+          }
+        }
+        if (cfg.useStremThruCache) {
+          const stillUnknown = hashes.filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null);
+          if (stillUnknown.length) {
+            const st = await checkStremThruCache(a.provider, stillUnknown, a.providerKey);
+            for (const [h, val] of st) {
+              if (val === true) cachedMap.set(h, true);
+            }
+          }
+        }
+      }
+      return { cachedMap, filesMap };
     }),
   );
   observe('debrid.cache_check', Date.now() - cacheStart);
@@ -124,7 +154,8 @@ async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, 
   const candidates = torrents.filter(t => pick.has(t.infoHash));
   // These inputs have no torrent hash and are never sent to a debrid provider.
   candidates.push(...direct);
-  const list = filterAndSort(candidates, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', matchContent: f => fileMatchesContent(f, meta, type) });
+  const runtimeMin = parseRuntimeMin(meta?.runtime);
+  const list = filterAndSort(candidates, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', runtimeMin, matchContent: f => fileMatchesContent(f, meta, type) });
   let good = false;
   if (preview) {
     const cached = list.filter(t => t.cached === true && filesMap.get(t.infoHash)?.length);

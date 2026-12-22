@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { PRESETS, presetById } from './presets.js';
+import { PRESETS, FORMATTER_PRESETS, presetById } from './presets.js';
 import {
   PROVIDERS, RESOLUTIONS, QUALITIES, DEFAULT_EXCLUDED, LANGUAGES,
-  ENCODES, VIDEO_TAGS, SORT_KEYS, SORT_LABELS, TEMPLATE_FIELDS,
+  ENCODES, VIDEO_TAGS, AUDIO_FORMATS, SORT_KEYS, SORT_LABELS, TEMPLATE_FIELDS,
   configFromLocation, storedIdFromLocation, api,
 } from './options.js';
 
-const CACHE_CHECK_PROVIDERS = new Set(['torbox', 'premiumize']);
+const CACHE_CHECK_PROVIDERS = new Set(['torbox', 'premiumize', 'easydebrid', 'offcloud']);
 
 function isValidRegex(pattern) {
   if (!pattern.trim()) return true;
@@ -297,6 +297,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const [activeTemplate, setActiveTemplate] = useState('titleTemplate');
   const nameTplRef = useRef(null);
   const titleTplRef = useRef(null);
+  const importFileRef = useRef(null);
 
   const [provider, setProvider] = useState(initial.provider || '');
   const [providerKey, setProviderKey] = useState(initial.providerKey || '');
@@ -333,8 +334,20 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     excludeRegex: initial.excludeRegex || '',
     minSeeders: initial.minSeeders ? String(initial.minSeeders) : '',
     minSize: initial.minSize ? String(initial.minSize) : '',
+    maxSizeEpisode: initial.maxSizeEpisode ? String(initial.maxSizeEpisode) : '',
+    maxTotalResults: initial.maxTotalResults ? String(initial.maxTotalResults) : '',
     excludeEncodes: initial.excludeEncodes || [],
     excludeTags: initial.excludeTags || [],
+    excludeAudio: initial.excludeAudio || [],
+    exclude3D: Boolean(initial.exclude3D),
+    excludePacks: Boolean(initial.excludePacks),
+    excludeUnknownSize: Boolean(initial.excludeUnknownSize),
+    dedupeMode: initial.dedupeMode || 'smart',
+    proxyType: initial.proxyType || '',
+    proxyUrl: initial.proxyUrl || '',
+    proxyPassword: initial.proxyPassword || '',
+    useStremThruCache: Boolean(initial.useStremThruCache),
+    enableCatalog: Boolean(initial.enableCatalog),
     sortOrder: initial.sortOrder || [],
     nameTemplate: initial.nameTemplate || '',
     titleTemplate: initial.titleTemplate || '',
@@ -430,8 +443,20 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       excludeRegex: '',
       minSeeders: '',
       minSize: '',
+      maxSizeEpisode: '',
+      maxTotalResults: '',
       excludeEncodes: [],
       excludeTags: [],
+      excludeAudio: [],
+      exclude3D: false,
+      excludePacks: false,
+      excludeUnknownSize: false,
+      dedupeMode: 'smart',
+      proxyType: '',
+      proxyUrl: '',
+      proxyPassword: '',
+      useStremThruCache: false,
+      enableCatalog: false,
       sortOrder: [],
       nameTemplate: '',
       titleTemplate: '',
@@ -444,7 +469,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     if (!p) return;
     const hasCustomWork = customized || Boolean(preset) || Boolean(
       adv.includeKeywords || adv.excludeKeywords || adv.requireRegex || adv.excludeRegex
-      || adv.minSeeders || adv.minSize || adv.excludeEncodes.length || adv.excludeTags.length
+      || adv.minSeeders || adv.minSize || adv.maxSizeEpisode || adv.maxTotalResults
+      || adv.excludeEncodes.length || adv.excludeTags.length || adv.excludeAudio.length
+      || adv.exclude3D || adv.excludePacks || adv.excludeUnknownSize || adv.proxyType
       || adv.nameTemplate || adv.titleTemplate || adv.addons,
     );
     if (hasCustomWork) {
@@ -472,20 +499,28 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     const s = p.settings;
     setPreset(id);
     setCustomized(false);
-    setAdv({
+    setAdv((prev) => ({
+      ...prev,
       includeKeywords: '',
       excludeKeywords: '',
       requireRegex: '',
       excludeRegex: '',
       minSeeders: '',
       minSize: '',
+      maxSizeEpisode: '',
+      maxTotalResults: '',
       excludeEncodes: [],
       excludeTags: [],
+      excludeAudio: [],
+      exclude3D: false,
+      excludePacks: false,
+      excludeUnknownSize: false,
+      dedupeMode: 'smart',
       sortOrder: s.sortOrder || [],
       nameTemplate: '',
       titleTemplate: '',
       addons: '',
-    });
+    }));
     setDisableUncached(s.disableUncached);
     setVerifyTracks(false);
     setIncludeAioInstant(false);
@@ -586,15 +621,19 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
 
   const providerInfo = PROVIDERS.find((p) => p.value === provider);
 
+  const isP2P = provider === 'p2p';
+
   const config = useMemo(
     () => ({
       provider,
-      providerKey: providerKey.trim(),
+      providerKey: isP2P ? '' : providerKey.trim(),
       disableUncached,
       verifyTracks,
       includeAioInstant: provider === 'torbox' && includeAioInstant,
       maxSize,
+      maxSizeEpisode: adv.maxSizeEpisode,
       maxReturnPerQuality: maxReturn,
+      maxTotalResults: adv.maxTotalResults,
       resolutions: resOrder.filter((r) => resOn[r]),
       excludedQualities: QUALITIES.filter((q) => excluded[q]),
       preferredLang: selectedLangs,
@@ -609,15 +648,110 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       minSize: adv.minSize,
       excludeEncodes: adv.excludeEncodes,
       excludeTags: adv.excludeTags,
+      excludeAudio: adv.excludeAudio,
+      exclude3D: adv.exclude3D,
+      excludePacks: adv.excludePacks,
+      excludeUnknownSize: adv.excludeUnknownSize,
+      dedupeMode: adv.dedupeMode,
+      proxyType: adv.proxyType,
+      proxyUrl: adv.proxyUrl.trim(),
+      proxyPassword: adv.proxyPassword,
+      useStremThruCache: !isP2P && adv.useStremThruCache,
+      enableCatalog: !isP2P && adv.enableCatalog,
       sortOrder: adv.sortOrder,
       nameTemplate: adv.nameTemplate,
       titleTemplate: adv.titleTemplate,
       addons: adv.addons.split('\n').map((x) => x.trim()).filter(Boolean),
-      extraProviders: extras.filter((e) => e.provider && e.providerKey.trim()).map((e) => ({ provider: e.provider, providerKey: e.providerKey.trim() })),
+      extraProviders: isP2P ? [] : extras.filter((e) => e.provider && e.provider !== 'p2p' && e.providerKey.trim()).map((e) => ({ provider: e.provider, providerKey: e.providerKey.trim() })),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, providerKey, disableUncached, verifyTracks, includeAioInstant, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
+    [provider, isP2P, providerKey, disableUncached, verifyTracks, includeAioInstant, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
   );
+
+  const applyFormatterPreset = (fp) => {
+    setPreset('');
+    setPresetUndo(null);
+    setCustomized(true);
+    setAdv((s) => ({ ...s, nameTemplate: fp.nameTemplate, titleTemplate: fp.titleTemplate }));
+  };
+
+  const exportConfigJson = () => {
+    const safe = { ...config };
+    delete safe.providerKey;
+    delete safe.proxyPassword;
+    delete safe.extraProviders;
+    const blob = new Blob([JSON.stringify(safe, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'debridcore-config.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('Config JSON exported (keys excluded)');
+  };
+
+  const importConfigJson = (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid JSON');
+        if (parsed.provider && PROVIDERS.some((p) => p.value === parsed.provider)) setProvider(parsed.provider);
+        if (typeof parsed.disableUncached === 'boolean') setDisableUncached(parsed.disableUncached);
+        if (typeof parsed.langFirst === 'boolean') setLangFirst(parsed.langFirst);
+        if (typeof parsed.hideLineAudio === 'boolean') setHideLineAudio(parsed.hideLineAudio);
+        if (parsed.maxSize !== undefined) setMaxSize(parsed.maxSize ? String(parsed.maxSize) : '');
+        if (parsed.maxReturnPerQuality !== undefined) setMaxReturn(parsed.maxReturnPerQuality ? String(parsed.maxReturnPerQuality) : '');
+        if (Array.isArray(parsed.resolutions)) {
+          const validRes = parsed.resolutions.filter((r) => RESOLUTIONS.includes(r));
+          setResOrder([...validRes, ...RESOLUTIONS.filter((r) => !validRes.includes(r))]);
+          setResOn(Object.fromEntries(RESOLUTIONS.map((r) => [r, validRes.includes(r)])));
+        }
+        if (Array.isArray(parsed.excludedQualities)) {
+          setExcluded(Object.fromEntries(QUALITIES.map((q) => [q, parsed.excludedQualities.includes(q)])));
+        }
+        if (Array.isArray(parsed.preferredLang)) {
+          setLangs(Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, parsed.preferredLang.includes(l)])));
+          setLangPriority(parsed.preferredLang.filter((l) => Object.hasOwn(LANGUAGES, l)));
+        }
+        setAdv((prev) => ({
+          ...prev,
+          includeKeywords: Array.isArray(parsed.includeKeywords) ? parsed.includeKeywords.join(', ') : prev.includeKeywords,
+          excludeKeywords: Array.isArray(parsed.excludeKeywords) ? parsed.excludeKeywords.join(', ') : prev.excludeKeywords,
+          requireRegex: typeof parsed.requireRegex === 'string' ? parsed.requireRegex : prev.requireRegex,
+          excludeRegex: typeof parsed.excludeRegex === 'string' ? parsed.excludeRegex : prev.excludeRegex,
+          minSeeders: parsed.minSeeders ? String(parsed.minSeeders) : '',
+          minSize: parsed.minSize ? String(parsed.minSize) : '',
+          maxSizeEpisode: parsed.maxSizeEpisode ? String(parsed.maxSizeEpisode) : '',
+          maxTotalResults: parsed.maxTotalResults ? String(parsed.maxTotalResults) : '',
+          excludeEncodes: Array.isArray(parsed.excludeEncodes) ? parsed.excludeEncodes : prev.excludeEncodes,
+          excludeTags: Array.isArray(parsed.excludeTags) ? parsed.excludeTags : prev.excludeTags,
+          excludeAudio: Array.isArray(parsed.excludeAudio) ? parsed.excludeAudio : prev.excludeAudio,
+          exclude3D: typeof parsed.exclude3D === 'boolean' ? parsed.exclude3D : prev.exclude3D,
+          excludePacks: typeof parsed.excludePacks === 'boolean' ? parsed.excludePacks : prev.excludePacks,
+          excludeUnknownSize: typeof parsed.excludeUnknownSize === 'boolean' ? parsed.excludeUnknownSize : prev.excludeUnknownSize,
+          dedupeMode: ['smart', 'hash', 'none'].includes(parsed.dedupeMode) ? parsed.dedupeMode : prev.dedupeMode,
+          proxyType: ['', 'mediaflow', 'stremthru'].includes(parsed.proxyType) ? parsed.proxyType : prev.proxyType,
+          proxyUrl: typeof parsed.proxyUrl === 'string' ? parsed.proxyUrl : prev.proxyUrl,
+          useStremThruCache: typeof parsed.useStremThruCache === 'boolean' ? parsed.useStremThruCache : prev.useStremThruCache,
+          enableCatalog: typeof parsed.enableCatalog === 'boolean' ? parsed.enableCatalog : prev.enableCatalog,
+          sortOrder: Array.isArray(parsed.sortOrder) ? parsed.sortOrder : prev.sortOrder,
+          nameTemplate: typeof parsed.nameTemplate === 'string' ? parsed.nameTemplate : prev.nameTemplate,
+          titleTemplate: typeof parsed.titleTemplate === 'string' ? parsed.titleTemplate : prev.titleTemplate,
+          addons: Array.isArray(parsed.addons) ? parsed.addons.join('\n') : prev.addons,
+        }));
+        setPreset('');
+        setCustomized(true);
+        toast('Config JSON imported');
+      } catch {
+        toast('Invalid config JSON file');
+      }
+    };
+    reader.readAsText(file);
+  };
 
   // Inline client validation
   const editPwErr = !editing && editPassword.length > 0 && editPassword.length < 6 ? 'Edit password must be at least 6 characters.' : '';
@@ -635,34 +769,39 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const noResolutions = config.resolutions.length === 0;
   const allQualitiesExcluded = QUALITIES.every((q) => excluded[q]);
   const maxSizeErr = maxSize !== '' && Number(maxSize) < 0 ? 'Maximum size cannot be negative.' : '';
+  const maxSizeEpErr = adv.maxSizeEpisode !== '' && Number(adv.maxSizeEpisode) < 0 ? 'Max episode size cannot be negative.' : '';
   const maxReturnErr = maxReturn !== '' && Number(maxReturn) < 1 ? 'Max return per quality must be at least 1.' : '';
+  const maxTotalErr = adv.maxTotalResults !== '' && Number(adv.maxTotalResults) < 1 ? 'Max total streams must be at least 1.' : '';
+  const proxyUrlErr = adv.proxyType && adv.proxyUrl.trim() && !/^https?:\/\/.+/i.test(adv.proxyUrl.trim())
+    ? 'Proxy URL must start with http:// or https://'
+    : '';
   const minSeedersErr = adv.minSeeders !== '' && Number(adv.minSeeders) < 0 ? 'Min seeders cannot be negative.' : '';
   const minSizeErr = adv.minSize !== '' && Number(adv.minSize) < 0 ? 'Min size cannot be negative.' : '';
   const sizeRangeErr = !minSizeErr && !maxSizeErr && adv.minSize && maxSize && Number(adv.minSize) > Number(maxSize) ? 'Minimum size cannot exceed maximum size.' : '';
-  const missingBackupIdx = extras.findIndex((e) => e.provider && !e.providerKey.trim());
+  const missingBackupIdx = isP2P ? -1 : extras.findIndex((e) => e.provider && !e.providerKey.trim());
   const backupErr = missingBackupIdx >= 0 ? `Enter an API key for backup account ${missingBackupIdx + 1} (or set it to None).` : '';
-  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || allQualitiesExcluded || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
+  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || allQualitiesExcluded || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
   useEffect(() => {
-    if (noResolutions || allQualitiesExcluded || reqRegexErr || excRegexErr || addonsErr || maxSizeErr || maxReturnErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr) setAdvanced(true);
-  }, [noResolutions, allQualitiesExcluded, reqRegexErr, excRegexErr, addonsErr, maxSizeErr, maxReturnErr, minSeedersErr, minSizeErr, sizeRangeErr, backupErr]);
+    if (noResolutions || allQualitiesExcluded || reqRegexErr || excRegexErr || addonsErr || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr) setAdvanced(true);
+  }, [noResolutions, allQualitiesExcluded, reqRegexErr, excRegexErr, addonsErr, maxSizeErr, maxSizeEpErr, maxReturnErr, maxTotalErr, proxyUrlErr, minSeedersErr, minSizeErr, sizeRangeErr, backupErr]);
 
   useEffect(() => {
     if (editing) return;
     try {
-      const { providerKey: _pk, extraProviders: _ep, ...safeDraft } = config;
+      const { providerKey: _pk, proxyPassword: _pp, extraProviders: _ep, ...safeDraft } = config;
       sessionStorage.setItem('dc_draft_cfg', JSON.stringify(safeDraft));
     } catch { /* ignore storage quota */ }
   }, [editing, config]);
 
   const ready = Boolean(
-    provider && config.providerKey && !hasFieldErrors
+    provider && (isP2P || config.providerKey) && !hasFieldErrors
     && (editing || hasActiveAccount || debridcoreKey.trim() || (!needsSubOrKey && (!info.accessCodeRequired || accessCode.trim()))),
   );
   const blocker = !provider
     ? 'Select a debrid provider.'
-    : !config.providerKey
+    : !isP2P && !config.providerKey
       ? 'Paste your debrid provider API key.'
-      : editPwErr || maxSizeErr || maxReturnErr
+      : editPwErr || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr
         || (allQualitiesExcluded ? 'Uncheck at least one quality under Exclude Quality.' : '')
         || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
         || minSeedersErr || minSizeErr || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr
@@ -729,7 +868,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   };
 
   const providerErr = submitted && !provider ? 'Select a debrid provider.' : '';
-  const providerKeyErr = submitted && !config.providerKey ? 'Paste your debrid provider API key.' : '';
+  const providerKeyErr = submitted && !isP2P && !config.providerKey ? 'Paste your debrid provider API key.' : '';
   const dcKeyErr = submitted && needsSubOrKey && !debridcoreKey.trim() ? 'Sign in or enter your DebridCore API key.' : '';
   const accessCodeErr = submitted && !editing && info.accessCodeRequired && !accessCode.trim() ? 'Enter your access code.' : '';
 
@@ -740,7 +879,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       setSubmitted(true);
       const targetId = !provider
         ? 'provider'
-        : !config.providerKey
+        : !isP2P && !config.providerKey
           ? 'prov_api'
           : editPwErr
             ? 'edit_pw'
@@ -822,24 +961,31 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
             {providerErr && <p id="provider_err" className="err" role="alert">{providerErr}</p>}
           </div>
 
-          <div className="field">
-            <label className="label" htmlFor="prov_api">Provider API Key</label>
-            <SecretInput
-              id="prov_api"
-              ariaInvalid={Boolean(providerKeyErr)}
-              ariaDescribedBy={providerKeyErr ? 'prov_api_err' : undefined}
-              placeholder={providerInfo ? `Paste your ${providerInfo.label} API key` : 'Paste your debrid API key'}
-              value={providerKey}
-              onChange={(e) => setProviderKey(e.target.value)}
-            />
-            {providerKeyErr && <p id="prov_api_err" className="err" role="alert">{providerKeyErr}</p>}
-            {providerInfo && (
-              <span className="hint">
-                Get it from <a href={providerInfo.keyUrl} target="_blank" rel="noreferrer">{providerInfo.keyUrl.replace(/^https:\/\/(www\.)?/, '')}</a>
-              </span>
-            )}
-            {editing && <span className="hint">Leave the key as it is to keep your saved key.</span>}
-          </div>
+          {isP2P ? (
+            <div className="field">
+              <span className="label">Direct P2P Mode</span>
+              <span className="hint">Direct P2P streams play via BitTorrent in Stremio — no debrid key needed.</span>
+            </div>
+          ) : (
+            <div className="field">
+              <label className="label" htmlFor="prov_api">Provider API Key</label>
+              <SecretInput
+                id="prov_api"
+                ariaInvalid={Boolean(providerKeyErr)}
+                ariaDescribedBy={providerKeyErr ? 'prov_api_err' : undefined}
+                placeholder={providerInfo ? `Paste your ${providerInfo.label} API key` : 'Paste your debrid API key'}
+                value={providerKey}
+                onChange={(e) => setProviderKey(e.target.value)}
+              />
+              {providerKeyErr && <p id="prov_api_err" className="err" role="alert">{providerKeyErr}</p>}
+              {providerInfo?.keyUrl && (
+                <span className="hint">
+                  Get it from <a href={providerInfo.keyUrl} target="_blank" rel="noreferrer">{providerInfo.keyUrl.replace(/^https:\/\/(www\.)?/, '')}</a>
+                </span>
+              )}
+              {editing && <span className="hint">Leave the key as it is to keep your saved key.</span>}
+            </div>
+          )}
 
           {!editing && info.subscriptionRequired && (
             hasActiveAccount ? (
@@ -1166,6 +1312,54 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     </div>
                   </div>
                   <div className="field-tight">
+                    <span className="label">Hide audio formats</span>
+                    <div className="chips">
+                      {AUDIO_FORMATS.map((x) => {
+                        const on = adv.excludeAudio.includes(x);
+                        return (
+                          <button
+                            key={x}
+                            id={`noaudio_${x.replace(/[^a-z0-9]/gi, '_')}`}
+                            type="button"
+                            className={`chip${on ? ' chip-on' : ''}`}
+                            aria-pressed={on}
+                            onClick={() => toggleIn('excludeAudio', x)(!on)}
+                          >
+                            {x}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="grid-2">
+                    <div className="field-tight">
+                      <label className="label" htmlFor="maxSizeEpisode">Max episode size (GB)</label>
+                      <input id="maxSizeEpisode" className="input" type="number" min="0" step="0.5" placeholder="Same as max size" aria-invalid={Boolean(maxSizeEpErr)} aria-describedby={maxSizeEpErr ? 'maxSizeEp_err' : undefined} value={adv.maxSizeEpisode} onChange={(e) => setA('maxSizeEpisode')(e.target.value)} />
+                      {maxSizeEpErr && <p id="maxSizeEp_err" className="err" role="alert">{maxSizeEpErr}</p>}
+                    </div>
+                    <div className="field-tight">
+                      <label className="label" htmlFor="maxTotalResults">Max total streams</label>
+                      <input id="maxTotalResults" className="input" type="number" min="1" step="1" placeholder="No limit" aria-invalid={Boolean(maxTotalErr)} aria-describedby={maxTotalErr ? 'maxTotal_err' : undefined} value={adv.maxTotalResults} onChange={(e) => setA('maxTotalResults')(e.target.value)} />
+                      {maxTotalErr && <p id="maxTotal_err" className="err" role="alert">{maxTotalErr}</p>}
+                    </div>
+                  </div>
+                  <div className="field-tight">
+                    <span className="label">Extra filters</span>
+                    <div className="grid-2">
+                      <Check id="exclude3D" checked={adv.exclude3D} onChange={(on) => setA('exclude3D')(on)}>Exclude 3D releases</Check>
+                      <Check id="excludePacks" checked={adv.excludePacks} onChange={(on) => setA('excludePacks')(on)}>Exclude season packs</Check>
+                      <Check id="excludeUnknownSize" checked={adv.excludeUnknownSize} onChange={(on) => setA('excludeUnknownSize')(on)}>Exclude unknown file size</Check>
+                    </div>
+                  </div>
+                  <div className="field-tight">
+                    <label className="label" htmlFor="dedupeMode">Deduplication</label>
+                    <select id="dedupeMode" className="select" value={adv.dedupeMode} onChange={(e) => setA('dedupeMode')(e.target.value)}>
+                      <option value="smart">Smart fingerprint</option>
+                      <option value="hash">InfoHash only</option>
+                      <option value="none">Off</option>
+                    </select>
+                  </div>
+                  <div className="field-tight">
                     <span className="label">Sorting order</span>
                     <ul className="res-list">
                       {[...adv.sortOrder, ...SORT_KEYS.filter((k) => !adv.sortOrder.includes(k))].map((k) => {
@@ -1188,9 +1382,80 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
+              <details className="adv-group" open={Boolean(proxyUrlErr) || undefined}>
+                <summary>Cache, Library &amp; Stream Proxy</summary>
+                <div className="adv-group-body">
+                  {!isP2P && (
+                    <div className="field-tight">
+                      <Check id="useStremThruCache" checked={adv.useStremThruCache} onChange={(on) => setA('useStremThruCache')(on)}>
+                        Check StremThru shared cache (for RD / AD / DL)
+                      </Check>
+                      <Check id="enableCatalog" checked={adv.enableCatalog} onChange={(on) => setA('enableCatalog')(on)}>
+                        Show Debrid Library catalog in Stremio
+                      </Check>
+                      <span className="hint">Adds a DebridCore Library row in Stremio Discover for Real-Debrid, Premiumize, and TorBox accounts.</span>
+                    </div>
+                  )}
+                  <div className="field-tight">
+                    <label className="label" htmlFor="proxyType">Stream proxy (multi-IP protection)</label>
+                    <select id="proxyType" className="select" value={adv.proxyType} onChange={(e) => setA('proxyType')(e.target.value)}>
+                      <option value="">None</option>
+                      <option value="mediaflow">MediaFlow Proxy</option>
+                      <option value="stremthru">StremThru Proxy</option>
+                    </select>
+                  </div>
+                  {adv.proxyType && (
+                    <>
+                      <div className="field-tight">
+                        <label className="label" htmlFor="proxyUrl">Proxy URL</label>
+                        <input
+                          id="proxyUrl"
+                          className="input"
+                          placeholder={adv.proxyType === 'mediaflow' ? 'https://mediaflow.example.com' : 'https://stremthru.example.com'}
+                          aria-invalid={Boolean(proxyUrlErr)}
+                          aria-describedby={proxyUrlErr ? 'proxyUrl_err' : undefined}
+                          value={adv.proxyUrl}
+                          onChange={(e) => setA('proxyUrl')(e.target.value)}
+                        />
+                        {proxyUrlErr && <p id="proxyUrl_err" className="err" role="alert">{proxyUrlErr}</p>}
+                      </div>
+                      <div className="field-tight">
+                        <label className="label" htmlFor="proxyPassword">Proxy password / token</label>
+                        <SecretInput
+                          id="proxyPassword"
+                          placeholder="Optional password or bearer token"
+                          value={adv.proxyPassword}
+                          onChange={(e) => setA('proxyPassword')(e.target.value)}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              </details>
+
               <details className="adv-group" open={Boolean(addonsErr || backupErr) || undefined}>
                 <summary>Stream Text, Backup Debrid &amp; Addons</summary>
                 <div className="adv-group-body">
+                  <div className="field-tight">
+                    <span className="label">Formatter presets</span>
+                    <div className="chips">
+                      {FORMATTER_PRESETS.map((fp) => {
+                        const active = adv.nameTemplate === fp.nameTemplate && adv.titleTemplate === fp.titleTemplate;
+                        return (
+                          <button
+                            key={fp.id}
+                            id={`fmt_${fp.id}`}
+                            type="button"
+                            className={`chip${active ? ' chip-on' : ''}`}
+                            aria-pressed={active}
+                            onClick={() => applyFormatterPreset(fp)}
+                          >
+                            {fp.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <div className="field-tight">
                     <label className="label" htmlFor="nameTemplate">Name template (left column in Stremio)</label>
                     <input ref={nameTplRef} id="nameTemplate" className="input" placeholder="{provider}{cached} {res}" value={adv.nameTemplate} onFocus={() => setActiveTemplate('nameTemplate')} onChange={(e) => setA('nameTemplate')(e.target.value)} />
@@ -1219,31 +1484,33 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     )}
                   </div>
 
-                  <div className="field-tight">
-                    <span className="label">Backup debrid accounts</span>
-                    <span className="hint">Optional fallback if a torrent is cached on a secondary account.</span>
-                    {extras.map((e, i) => (
-                      <div key={i} className="grid-2">
-                        <select id={`extra_provider_${i}`} className="select" aria-label={`Backup account ${i + 1} provider`} value={e.provider} onChange={(ev) => setExtra(i, 'provider')(ev.target.value)}>
-                          <option value="">None</option>
-                          {PROVIDERS.filter((p) => p.value !== provider && !extras.some((other, j) => j !== i && other.provider === p.value)).map((p) => (
-                            <option key={p.value} value={p.value}>{p.label}</option>
-                          ))}
-                        </select>
-                        <SecretInput
-                          id={`extra_key_${i}`}
-                          ariaLabel={`Backup account ${i + 1} API key`}
-                          ariaInvalid={Boolean(e.provider && !e.providerKey.trim())}
-                          ariaDescribedBy={e.provider && !e.providerKey.trim() ? 'backup_err' : undefined}
-                          placeholder="API key"
-                          disabled={!e.provider}
-                          value={e.providerKey}
-                          onChange={(ev) => setExtra(i, 'providerKey')(ev.target.value)}
-                        />
-                      </div>
-                    ))}
-                    {backupErr && <p id="backup_err" className="err" role="alert">{backupErr}</p>}
-                  </div>
+                  {!isP2P && (
+                    <div className="field-tight">
+                      <span className="label">Backup debrid accounts</span>
+                      <span className="hint">Optional fallback if a torrent is cached on a secondary account.</span>
+                      {extras.map((e, i) => (
+                        <div key={i} className="grid-2">
+                          <select id={`extra_provider_${i}`} className="select" aria-label={`Backup account ${i + 1} provider`} value={e.provider} onChange={(ev) => setExtra(i, 'provider')(ev.target.value)}>
+                            <option value="">None</option>
+                            {PROVIDERS.filter((p) => p.value !== 'p2p' && p.value !== provider && !extras.some((other, j) => j !== i && other.provider === p.value)).map((p) => (
+                              <option key={p.value} value={p.value}>{p.label}</option>
+                            ))}
+                          </select>
+                          <SecretInput
+                            id={`extra_key_${i}`}
+                            ariaLabel={`Backup account ${i + 1} API key`}
+                            ariaInvalid={Boolean(e.provider && !e.providerKey.trim())}
+                            ariaDescribedBy={e.provider && !e.providerKey.trim() ? 'backup_err' : undefined}
+                            placeholder="API key"
+                            disabled={!e.provider}
+                            value={e.providerKey}
+                            onChange={(ev) => setExtra(i, 'providerKey')(ev.target.value)}
+                          />
+                        </div>
+                      ))}
+                      {backupErr && <p id="backup_err" className="err" role="alert">{backupErr}</p>}
+                    </div>
+                  )}
 
                   <div className="field-tight">
                     <label className="label" htmlFor="addons">Extra Stremio addons (one HTTPS URL per line, max 5)</label>
@@ -1258,6 +1525,16 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                       </>
                     )}
                     {addonsErr && <p id="addons_err" className="err" role="alert">{addonsErr}</p>}
+                  </div>
+
+                  <div className="field-tight">
+                    <span className="label">Backup &amp; Restore (Config JSON)</span>
+                    <span className="hint">Exports settings without API keys or proxy passwords.</span>
+                    <div className="row" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
+                      <button id="export-json-btn" type="button" className="btn btn-ghost" style={{ width: 'auto' }} onClick={exportConfigJson}>Export JSON</button>
+                      <button id="import-json-btn" type="button" className="btn btn-ghost" style={{ width: 'auto' }} onClick={() => importFileRef.current?.click()}>Import JSON</button>
+                      <input ref={importFileRef} id="import-json-file" type="file" accept=".json,application/json" style={{ display: 'none' }} aria-label="Import config JSON file" onChange={importConfigJson} />
+                    </div>
                   </div>
                 </div>
               </details>

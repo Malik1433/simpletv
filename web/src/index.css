@@ -255,6 +255,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   font-size: 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer;
 }
 .chip:hover { border-color: hsl(var(--primary)); color: hsl(var(--primary)); }
+.chip-on, .chip-on:hover {
+  background: hsl(var(--primary)); border-color: hsl(var(--primary)); color: hsl(var(--primary-foreground));
+}
 
 /* Summary & Notices */
 .summary-list { display: grid; gap: 0.55rem; margin: 0; padding: 0; list-style: none; font-size: 0.8125rem; }
