@@ -346,7 +346,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     proxyType: initial.proxyType || '',
     proxyUrl: initial.proxyUrl || '',
     proxyPassword: initial.proxyPassword || '',
-    useStremThruCache: Boolean(initial.useStremThruCache),
+    useStremThruCache: initial.useStremThruCache === undefined ? !editing : Boolean(initial.useStremThruCache),
     enableCatalog: Boolean(initial.enableCatalog),
     sortOrder: initial.sortOrder || [],
     nameTemplate: initial.nameTemplate || '',

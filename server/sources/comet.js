@@ -37,5 +37,5 @@ async function search(type, id) {
 export default {
   id: 'comet',
   byImdb: true,
-  tasks: (ctx) => [{ label: 'comet', run: () => search(ctx.type, ctx.id) }],
+  tasks: (ctx) => (process.env.COMET_URL ? [{ label: 'comet', run: () => search(ctx.type, ctx.id) }] : []),
 };

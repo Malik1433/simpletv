@@ -32,13 +32,13 @@ test('getStreams builds Debridio-style stream objects for TorBox', async (t) => 
   assert.deepEqual(streams, [
     {
       name: '[TB ⚡] \nDebridCore 4k DV|HDR10+',
-      title: `${BIG}\n⚡ 📺 4k 💾 8.00 GB  \n🌐 🇬🇧|🇮🇳|English, Hindi · Hindi Dual`,
+      title: `${BIG}\n⚡ · 📺 4k · 💾 8.00 GB · 📡 9.5 Mbps · ⚙️ Torrentio\n🎞️ WEB-DL\n🗣️ 🇬🇧 English · 🇮🇳 Hindi (Dual)`,
       url: `https://addon.test/playback/${encoded}/${hash('a')}?id=tt9100001`,
       behaviorHints: { bingeGroup: `simpletv-${hash('a')}`, videoSize: 8 * 1024 ** 3, filename: BIG, cached: true },
     },
     {
       name: '[TB] \nDebridCore 1080p',
-      title: 'Big.Film.2024.1080p.BluRay.x264.mkv\n 📺 1080p 💾 2.00 GB 👤 30  ',
+      title: `Big.Film.2024.1080p.BluRay.x264.mkv\n📺 1080p · 💾 2.00 GB · 📡 2.4 Mbps · 👤 30 · ⚙️ Torrentio\n🎞️ BluRay · AVC`,
       url: `https://addon.test/resolve/${encoded}/${hash('b')}?id=tt9100001`,
       behaviorHints: { bingeGroup: `simpletv-${hash('b')}`, videoSize: 2 * 1024 ** 3, filename: 'Big.Film.2024.1080p.BluRay.x264.mkv' },
     },

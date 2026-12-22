@@ -96,6 +96,6 @@ export const SORT_LABELS = {
   episode: 'Exact episode before season pack', seeders: 'Most seeders', size: 'Biggest file',
 };
 export const TEMPLATE_FIELDS = [
-  'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'hindi', 'urdu',
+  'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'subs', 'hindi', 'urdu',
   'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack',
 ];

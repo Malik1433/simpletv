@@ -62,11 +62,11 @@ const LANG_RULES = {
   dutch: /\b(dut(ch)?|nl)\b/i,
   hindi: /(?:^|[^\p{L}])(hin(di)?|हिंदी|हिन्दी)(?![\p{L}])/iu,
   urdu: /(?:^|[^\p{L}])(urdu|urd|اردو)(?![\p{L}])/iu,
-  malayalam: /\bmalayalam\b/i,
-  kannada: /\bkannada\b/i,
-  bengali: /\b(bengali|bangla)\b/i,
-  punjabi: /\bpunjabi\b/i,
-  marathi: /\bmarathi\b/i,
+  malayalam: /\b(mal(ayalam)?)\b/i,
+  kannada: /\b(kan(nada)?)\b/i,
+  bengali: /\b(ben(gali)?|bangla)\b/i,
+  punjabi: /\b(pun(jabi)?|panjabi)\b/i,
+  marathi: /\b(mar(athi)?)\b/i,
   telugu: /\b(tel(ugu)?)\b/i,
   tamil: /\b(tam(il)?)\b/i,
   polish: /\b(pol(ish)?|pl)\b/i,
@@ -115,11 +115,20 @@ export function parseQuality(name) {
 export function parseLanguages(name) {
   const n = stripSubtitlePhrases(name);
   const langs = Object.keys(LANG_RULES).filter((l) => LANG_RULES[l].test(n));
-  // Handle compact release tags like [En+Hi+], [En+Ta+Te], (Hi+Te)
-  const bracketed = n.match(/[\[(]([a-z]{2}(?:\+[a-z]{2})*\+?)[\])]/gi) || [];
-  const tokenMap = { en: 'english', hi: 'hindi', te: 'telugu', ta: 'tamil', de: 'german', fr: 'french', es: 'spanish', it: 'italian', pt: 'portuguese', ru: 'russian', ja: 'japanese', ko: 'korean', ur: 'urdu', ml: 'malayalam', kn: 'kannada', bn: 'bengali', pa: 'punjabi', mr: 'marathi' };
+  // Handle compact/spaced release tags like [En+Hi+], [Tam + Tel + Hin + Mal + Kan], (Hin-Eng)
+  const bracketed = n.match(/[\[(]([a-z]{2,4}(?:\s*[+/|-]\s*[a-z]{2,4})+\+?)[\])]/gi) || [];
+  const tokenMap = {
+    en: 'english', eng: 'english', hi: 'hindi', hin: 'hindi', ur: 'urdu', urd: 'urdu',
+    te: 'telugu', tel: 'telugu', ta: 'tamil', tam: 'tamil', ml: 'malayalam', mal: 'malayalam',
+    kn: 'kannada', kan: 'kannada', bn: 'bengali', ben: 'bengali', pa: 'punjabi', pun: 'punjabi',
+    mr: 'marathi', mar: 'marathi', de: 'german', ger: 'german', deu: 'german',
+    fr: 'french', fre: 'french', fra: 'french', es: 'spanish', spa: 'spanish', esp: 'spanish',
+    it: 'italian', ita: 'italian', pt: 'portuguese', por: 'portuguese', ru: 'russian', rus: 'russian',
+    ja: 'japanese', jpn: 'japanese', ko: 'korean', kor: 'korean', zh: 'chinese', chi: 'chinese',
+    ar: 'arabic', ara: 'arabic', tr: 'turkish', tur: 'turkish',
+  };
   for (const grp of bracketed) {
-    for (const code of grp.replace(/[\[\]()+]/g, '+').toLowerCase().split('+').filter(Boolean)) {
+    for (const code of grp.replace(/[\[\]()]/g, '').toLowerCase().split(/\s*[+/|-]\s*/).filter(Boolean)) {
       const lang = tokenMap[code];
       if (lang && !langs.includes(lang)) langs.push(lang);
     }

@@ -149,3 +149,84 @@ test('local SQLite shared cache and manifest catalog toggle', () => {
   const p2p = manifest(true, normalizeConfig({ provider: 'p2p', enableCatalog: true }));
   assert.deepEqual(p2p.resources, ['stream']);
 });
+
+import { parseLanguages } from './parse.js';
+import { parseStremThruXml } from './sources/stremthru-torz.js';
+import { parseTorrentsDbStreams } from './sources/torrentsdb.js';
+import { parsePeerflixStreams } from './sources/peerflix.js';
+import { parseNyaaRss } from './sources/nyaa.js';
+
+test('parseLanguages extracts spaced 3-letter Indian audio tags', () => {
+  const langs = parseLanguages('Pushpa.2.2024.4K.HEVC.[Tam + Tel + Hin + Mal + Kan].DDP5.1.ESub.mkv');
+  for (const expected of ['tamil', 'telugu', 'hindi', 'malayalam', 'kannada']) {
+    assert.ok(langs.includes(expected), `missing ${expected} in ${langs.join(',')}`);
+  }
+  assert.ok(!langs.includes('english'), 'ESub must not be counted as English audio');
+});
+
+test('formatStream shows paired flag+name audio, tech line, and separate subtitles', () => {
+  const [stream] = enrich([{
+    infoHash: H1,
+    title: 'Big.Movie.2024.2160p.WEB-DL.HEVC.DDP5.1.Hindi.English.ESub.mkv',
+    size: 10 * GB,
+    seeders: 40,
+    source: 'TorrentsDB|TGx',
+  }], { cachedMap: new Map([[H1, true]]), runtimeMin: 120 });
+  const out = formatStream(stream, { baseUrl: 'https://addon.test', encodedConfig: 'cfg', providerShort: 'RD' });
+  assert.match(out.title, /⚙️ TorrentsDB\|TGx/);
+  assert.match(out.title, /🎞️ WEB-DL · HEVC · 🔊 DD\+ 5\.1/);
+  assert.match(out.title, /🗣️ 🇬🇧 English · 🇮🇳 Hindi \(Dual\)/);
+  assert.match(out.title, /📝 Subs: English/);
+});
+
+test('StremThru Torznab XML, TorrentsDB, Peerflix, and Nyaa RSS parsers work cleanly', () => {
+  const st = parseStremThruXml(`
+    <rss><channel>
+      <item><title>Invalid Magnet</title></item>
+      <item>
+        <title>Dune.Part.Two.2024.2160p.Remux.HEVC.mkv</title>
+        <guid>${H1}</guid>
+        <enclosure length="68700102921" />
+        <torznab:attr name="indexername" value="1337x" />
+        <torznab:attr name="seeders" value="42" />
+      </item>
+    </channel></rss>
+  `);
+  assert.equal(st.length, 1);
+  assert.equal(st[0].infoHash, H1);
+  assert.equal(st[0].size, 68700102921);
+  assert.equal(st[0].seeders, 42);
+  assert.equal(st[0].source, 'StremThru|1337x');
+
+  const tdb = parseTorrentsDbStreams([{
+    infoHash: H2,
+    title: 'Dune.2024.1080p.WEB-DL.mkv\n👤 120 💾 8.5 GB ⚙️ rargb',
+  }]);
+  assert.equal(tdb.length, 1);
+  assert.equal(tdb[0].seeders, 120);
+  assert.equal(tdb[0].source, 'TorrentsDB|rargb');
+  assert.ok(tdb[0].size > 8 * GB);
+
+  const pf = parsePeerflixStreams([{
+    infoHash: H3,
+    description: 'Dune 2024 4K\n🇪🇸\n👤 45 💾 30 GB',
+    seed: 45,
+    sizebytes: 30 * GB,
+  }]);
+  assert.equal(pf.length, 1);
+  assert.equal(pf[0].source, 'Peerflix');
+  assert.deepEqual(pf[0].audioLabels, ['Spanish']);
+
+  const ny = parseNyaaRss(`
+    <rss><channel><item>
+      <title>[SubsPlease] Attack on Titan - 01 (1080p).mkv</title>
+      <nyaa:infoHash>${H1}</nyaa:infoHash>
+      <nyaa:size>1.4 GiB</nyaa:size>
+      <nyaa:seeders>99</nyaa:seeders>
+    </item></channel></rss>
+  `);
+  assert.equal(ny.length, 1);
+  assert.equal(ny[0].infoHash, H1);
+  assert.equal(ny[0].seeders, 99);
+  assert.equal(ny[0].source, 'Nyaa');
+});

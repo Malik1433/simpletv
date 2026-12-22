@@ -4,7 +4,7 @@ import {
   parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, parseEncode, parseAudio, parseChannels, parseReleaseGroup,
   pickFile, cleanDisplayTitle, is3D, calcBitrateMbps,
 } from '../parse.js';
-import { detectHindi, detectUrdu } from '../lang.js';
+import { detectHindi, detectUrdu, parseSubtitleLanguages } from '../lang.js';
 
 export function enrich(torrents, { cachedMap = new Map(), season, episode, filesMap = null, originCountry = '', runtimeMin = 0, matchContent } = {}) {
   const out = [];
@@ -43,6 +43,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       quality: parseQuality(metaText),
       tracks,
       languages: tracks ? tracks.audio : parseLanguages(languageText),
+      subtitles: tracks ? tracks.subtitles : parseSubtitleLanguages(metaText),
       audioLabel: tracks ? null : parseAudioLabel(languageText),
       hindi: detectHindi(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),
       urdu: detectUrdu(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),

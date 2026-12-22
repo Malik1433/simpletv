@@ -24,32 +24,49 @@ export function formatStream(t, ctx) {
   const route = isCached && ctx.providerShort === 'TB' ? 'playback' : 'resolve';
   const badge = isCached ? `[${ctx.providerShort} ⚡] ` : `[${ctx.providerShort}] `;
   const resPart = RES_LABEL[t.resolution] || 'SD';
+  const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
   const metaParts = [
     isCached ? '⚡' : '',
     t.isPack ? '📦' : '',
     `📺 ${resPart}`,
     `💾 ${formatSize(t.size)}`,
+    t.bitrateMbps ? `📡 ${t.bitrateMbps.toFixed(1)} Mbps` : '',
     isCached || t.directUrl ? '' : `👤 ${t.seeders || '???'}`,
+    t.source ? `⚙️ ${t.source}` : '',
   ].filter(Boolean);
-  const flags = [...new Set(t.languages.map((l) => LANGUAGES[l]).filter(Boolean))];
-  // A country flag alone cannot distinguish Hindi from Tamil or Telugu.
-  const labels = t.languages.map(l => l[0].toUpperCase() + l.slice(1));
-  const langParts = [t.audioLabel || '', ...flags, labels.join(', ')].filter(Boolean);
-  const kinds = [
-    t.hindi && KIND_LABEL[t.hindi.kind] && t.hindi.kind !== 'subs' ? `Hindi ${KIND_LABEL[t.hindi.kind]}` : '',
-    t.urdu && KIND_LABEL[t.urdu.kind] && t.urdu.kind !== 'subs' ? `Urdu ${KIND_LABEL[t.urdu.kind]}` : '',
-  ].filter(Boolean);
+  const videoTech = [t.quality, t.encode].filter(Boolean).join(' · ');
+  const audioTech = [...(t.audio || []), t.channels].filter(Boolean).join(' ');
+  const techLine = [
+    videoTech ? `🎞️ ${videoTech}` : '',
+    audioTech ? `🔊 ${audioTech}` : '',
+  ].filter(Boolean).join(' · ');
+  const formattedLangs = (t.languages || []).map((l) => {
+    const flag = LANGUAGES[l] ? `${LANGUAGES[l]} ` : '';
+    let suffix = '';
+    if (l === 'hindi' && t.hindi?.kind && !['subs', 'none', 'unknown'].includes(t.hindi.kind) && KIND_LABEL[t.hindi.kind]) {
+      suffix = ` (${KIND_LABEL[t.hindi.kind]})`;
+    } else if (l === 'urdu' && t.urdu?.kind && !['subs', 'none', 'unknown'].includes(t.urdu.kind) && KIND_LABEL[t.urdu.kind]) {
+      suffix = ` (${KIND_LABEL[t.urdu.kind]})`;
+    }
+    return `${flag}${cap(l)}${suffix}`;
+  });
+  const langParts = [t.audioLabel || '', ...formattedLangs].filter(Boolean);
+  const subsText = t.subtitles?.length ? `📝 Subs: ${t.subtitles.map(cap).join(', ')}` : '';
   const tags = t.tracks;
   const trackLine = tags ? [
     'Audio tags: ' + [...tags.audio, ...(tags.unknown ? [tags.unknown + ' unknown'] : [])].join(', '),
     tags.subtitles.length ? 'Subtitles: ' + tags.subtitles.join(', ') : '',
-  ].filter(Boolean).join(' · ') : ctx.verifyTracks && langParts.length ? 'Release label · ' + langParts.join('|') : '';
+  ].filter(Boolean).join(' · ') : ctx.verifyTracks && langParts.length ? 'Release label · ' + langParts.join(' · ') : '';
+  const langLine = trackLine || [
+    langParts.length ? `🗣️ ${langParts.join(' · ')}` : '',
+    subsText,
+  ].filter(Boolean).join(' · ');
   const epPath = ctx.season ? `/${ctx.season}/${ctx.episode}` : '';
   const values = ctx.nameTemplate || ctx.titleTemplate ? templateValues(t, ctx) : null;
   const name = ctx.nameTemplate ? renderTemplate(ctx.nameTemplate, values) : `${badge}\nDebridCore${nameSuffix(t)}`;
-  const title = ctx.titleTemplate ? renderTemplate(ctx.titleTemplate, values) : [t.displayTitle, `${isCached ? '' : ' '}${metaParts.join(' ')}  `, trackLine || (langParts.length ? `🌐 ${langParts.join('|')}${kinds.length ? ` · ${kinds.join(', ')}` : ''}` : '')]
-    .filter(Boolean)
-    .join('\n');
+  const title = ctx.titleTemplate
+    ? renderTemplate(ctx.titleTemplate, values)
+    : [t.displayTitle, metaParts.join(' · '), techLine, langLine].filter(Boolean).join('\n');
   if (ctx.providerShort === 'P2P') {
     return {
       name,

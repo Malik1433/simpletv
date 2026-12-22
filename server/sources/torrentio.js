@@ -15,12 +15,20 @@ async function search(type, id) {
       const metaLine = lines.find((l) => l.includes('💾') || l.includes('👤')) || '';
       const seedMatch = metaLine.match(/👤\s*(\d+)/);
       const sizeMatch = metaLine.match(/💾\s*([\d.]+\s*(?:TB|GB|MB|KB))/i);
+      const FLAG_LANG = [
+        ['🇩🇪', 'German'], ['🇵🇰', 'Urdu'], ['🇬🇧', 'English'], ['🇺🇸', 'English'],
+        ['🇪🇸', 'Spanish'], ['🇲🇽', 'Latino'], ['🇫🇷', 'French'], ['🇮🇹', 'Italian'],
+        ['🇵🇹', 'Portuguese'], ['🇧🇷', 'Portuguese'], ['🇷🇺', 'Russian'], ['🇯🇵', 'Japanese'],
+        ['🇰🇷', 'Korean'], ['🇨🇳', 'Chinese'], ['🇹🇷', 'Turkish'], ['🇸🇦', 'Arabic'],
+        ['🇵🇱', 'Polish'], ['🇳🇱', 'Dutch'],
+      ];
       // Preserve explicit language metadata when the selected filename is
       // generic. Do not equate an Indian flag with a specific language.
       const audioLabels = lines.filter(line => !/\b(?:sub(?:s|titles?)?|cc)\b/i.test(line))
         .flatMap(line => [
-          ...(line.includes('🇩🇪') ? ['German'] : []),
-          ...(line.match(/^\s*(?:🎧\s*|audio\s*:\s*)(.*)$/i)?.[1]?.match(/\b(?:Hindi|German|Deutsch|English)\b/gi) || []),
+          ...FLAG_LANG.filter(([flag]) => line.includes(flag)).map(([, label]) => label),
+          ...(line.match(/\b(?:Multi|Dual)\s+Audio\b/gi) || []),
+          ...(line.match(/^\s*(?:🎧\s*|audio\s*:\s*)(.*)$/i)?.[1]?.match(/\b(?:Hindi|Urdu|German|Deutsch|English|Tamil|Telugu|Malayalam|Kannada|Bengali|Punjabi|Marathi|Spanish|French|Italian|Portuguese|Russian|Japanese|Korean|Chinese|Turkish|Arabic)\b/gi) || []),
         ]);
       return {
         ...(audioLabels.length ? { audioLabels:[...new Set(audioLabels)] } : {}),

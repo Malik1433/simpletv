@@ -8,7 +8,7 @@ import { formatSize, LANGUAGES } from '../parse.js';
 import { KIND_LABEL } from '../lang.js';
 
 export const TEMPLATE_FIELDS = [
-  'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'hindi', 'urdu',
+  'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'subs', 'hindi', 'urdu',
   'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack',
 ];
 
@@ -16,6 +16,7 @@ const RES_LABEL = { '8k': '8K', '4k': '4K', '1440p': '1440p', '1080p': '1080p', 
 
 export function templateValues(t, ctx) {
   const kind = (info) => (info && info.kind !== 'subs' && info.kind !== 'none' ? KIND_LABEL[info.kind] || '' : '');
+  const cap = (l) => (l ? l[0].toUpperCase() + l.slice(1) : '');
   return {
     provider: ctx.providerShort || '',
     cached: t.cached === true ? '⚡' : '',
@@ -25,7 +26,8 @@ export function templateValues(t, ctx) {
     bitrate: t.bitrateMbps ? `${t.bitrateMbps.toFixed(1)} Mbps` : '',
     seeders: t.cached === true || !t.seeders ? '' : String(t.seeders),
     langs: [...new Set((t.languages || []).map((l) => LANGUAGES[l]).filter(Boolean))].join(''),
-    languages: (t.languages || []).map((l) => l[0].toUpperCase() + l.slice(1)).join(', '),
+    languages: (t.languages || []).map(cap).join(', '),
+    subs: (t.subtitles || []).map(cap).join(', '),
     hindi: kind(t.hindi),
     urdu: kind(t.urdu),
     codec: t.encode || '',

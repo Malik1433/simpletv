@@ -20,7 +20,7 @@ test('buildContext prepares movie and series queries', () => {
 
 test('every registered source has an id and returns tasks for both types', () => {
   const ids = SOURCES.map((s) => s.id);
-  assert.deepEqual(ids, ['torrentio', 'zilean', 'yts', 'eztv', 'tpb', 'solidtorrents', 'knaben', 'torrentscsv', 'torznab', 'animetosho', 'stremthru-torz', 'comet', 'torbox-search', 'addons']);
+  assert.deepEqual(ids, ['torrentio', 'zilean', 'yts', 'eztv', 'tpb', 'solidtorrents', 'knaben', 'torrentscsv', 'torznab', 'animetosho', 'stremthru-torz', 'torrentsdb', 'peerflix', 'nyaa', 'comet', 'torbox-search', 'addons']);
   for (const type of ['movie', 'series']) {
     const ctx = buildContext(type, type === 'movie' ? 'tt1' : 'tt1:1:1', { name: 'X', year: 2020 });
     for (const s of SOURCES) {

@@ -506,20 +506,24 @@ export async function checkStremThruCache(providerName, hashes, apiKey) {
   const out = new Map();
   const store = STREMTHRU_STORE[providerName];
   if (!store || !hashes?.length) return out;
-  const list = hashes.slice(0, 50).map((h) => h.toLowerCase());
-  const url = `https://stremthru.13377001.xyz/v0/store/magnets/check?magnet=${list.join(',')}`;
+  const list = [...new Set(hashes.map((h) => h.toLowerCase()))].slice(0, 150);
+  const chunks = [];
+  for (let i = 0; i < list.length; i += 50) chunks.push(list.slice(i, i + 50));
   const headers = { 'X-StremThru-Store-Name': store };
   if (apiKey) headers['X-StremThru-Store-Authorization'] = `Bearer ${apiKey}`;
-  try {
-    const data = await fetchJson(url, { headers, timeout: 3500 });
-    const items = data?.data?.items || data?.items || [];
-    for (const item of items) {
-      const h = String(item.hash || '').toLowerCase();
-      if (/^[a-f0-9]{40}$/.test(h) && item.status === 'cached') out.set(h, true);
+  await Promise.all(chunks.map(async (chunk) => {
+    const url = `https://stremthru.13377001.xyz/v0/store/magnets/check?magnet=${chunk.join(',')}`;
+    try {
+      const data = await fetchJson(url, { headers, timeout: 3500 });
+      const items = data?.data?.items || data?.items || [];
+      for (const item of items) {
+        const h = String(item.hash || '').toLowerCase();
+        if (/^[a-f0-9]{40}$/.test(h) && item.status === 'cached') out.set(h, true);
+      }
+    } catch {
+      // Public cache check is best-effort; never fail stream responses.
     }
-  } catch {
-    // Public cache check is best-effort; never fail stream responses.
-  }
+  }));
   return out;
 }
 

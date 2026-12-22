@@ -22,7 +22,7 @@ export const PRESETS = [
     id: 'instant',
     label: 'Instant only',
     hint: 'Only links that play right away (already cached). Hindi preferred.',
-    settings: { preferredLang: ['hindi', 'english'], langFirst: false, hideLineAudio: true, resolutions: ALL_RES, excludedQualities: LOW_Q, maxReturnPerQuality: 3, maxSize: 0, disableUncached: true },
+    settings: { preferredLang: ['hindi', 'english'], langFirst: false, hideLineAudio: true, resolutions: ALL_RES, excludedQualities: LOW_Q, maxReturnPerQuality: 3, maxSize: 0, disableUncached: true, useStremThruCache: true },
   },
   {
     id: 'best',

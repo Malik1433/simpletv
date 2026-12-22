@@ -98,6 +98,13 @@ async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, 
       } catch (err) {
         log.warn('[cache-check]', a.provider, err.message);
       }
+      if (a.provider === 'torbox') {
+        for (const t of torrents) {
+          if (t.tbCached === true && cachedMap.get(t.infoHash) !== true) {
+            cachedMap.set(t.infoHash, true);
+          }
+        }
+      }
       if (a.provider !== 'p2p') {
         const unknown = hashes.filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null);
         if (unknown.length && db) {
@@ -111,7 +118,10 @@ async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, 
           }
         }
         if (cfg.useStremThruCache) {
-          const stillUnknown = hashes.filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null);
+          const seedByHash = new Map(torrents.map((t) => [t.infoHash, t.seeders || 0]));
+          const stillUnknown = hashes
+            .filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null)
+            .sort((h1, h2) => (seedByHash.get(h2) || 0) - (seedByHash.get(h1) || 0));
           if (stillUnknown.length) {
             const st = await checkStremThruCache(a.provider, stillUnknown, a.providerKey);
             for (const [h, val] of st) {

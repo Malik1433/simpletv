@@ -1,42 +1,67 @@
-// StremThru Torz public Stremio stream scraper.
+// StremThru Torznab XML API scraper (movies & TV episodes by IMDb id).
 import { fetchJson } from '../http.js';
-import { HOUR, parseSizeText } from './util.js';
+import { HOUR } from './util.js';
 
-function extractHash(s) {
-  if (/^[a-f0-9]{40}$/i.test(String(s?.infoHash || ''))) return String(s.infoHash).toLowerCase();
-  const hay = `${s?.url || ''} ${s?.behaviorHints?.bingeGroup || ''}`;
-  const m = hay.match(/\b([a-f0-9]{40})\b/i);
-  return m ? m[1].toLowerCase() : '';
+function decodeXml(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'");
 }
 
-async function search(type, id) {
-  const base = (process.env.STREMTHRU_TORZ_URL || 'https://stremthru.13377001.xyz/stremio/torz').replace(/\/+$/, '');
-  const data = await fetchJson(`${base}/stream/${type}/${encodeURIComponent(id)}.json`, {
+export function parseStremThruXml(xml) {
+  const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
+  const out = [];
+  for (const block of items) {
+    const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+    const title = titleMatch ? decodeXml(titleMatch[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')).trim() : '';
+    if (!title || title === 'Invalid Magnet') continue;
+
+    const attrs = {};
+    for (const m of block.matchAll(/<torznab:attr[^>]*\bname="([^"]+)"[^>]*\bvalue="([^"]*)"/gi)) {
+      attrs[m[1].toLowerCase()] = decodeXml(m[2]);
+    }
+    const guidHash = block.match(/<guid[^>]*>\s*([a-f0-9]{40})\s*<\/guid>/i)?.[1];
+    const btihHash = block.match(/btih:([a-f0-9]{40})/i)?.[1];
+    const infoHash = String(attrs.infohash || guidHash || btihHash || '').toLowerCase();
+    if (!/^[a-f0-9]{40}$/.test(infoHash)) continue;
+
+    const encLen = block.match(/<enclosure[^>]*\blength="(\d+)"/i)?.[1];
+    const size = Number(attrs.size || encLen) || 0;
+    const seeders = Number(attrs.seeders) || 1;
+    const indexer = (attrs.indexername || '').trim();
+    const audioLabels = attrs.audio ? [attrs.audio] : undefined;
+
+    out.push({
+      infoHash,
+      title,
+      size,
+      seeders,
+      source: indexer ? `StremThru|${indexer}` : 'StremThru',
+      ...(audioLabels ? { audioLabels } : {}),
+    });
+    if (out.length >= 150) break;
+  }
+  return out;
+}
+
+async function search(ctx) {
+  const base = (process.env.STREMTHRU_TORZ_URL || 'https://stremthru.13377001.xyz').replace(/\/+$/, '').replace(/\/stremio\/torz$/i, '');
+  const qs = ctx.type === 'series'
+    ? new URLSearchParams({ t: 'tvsearch', imdbid: ctx.imdbId, season: String(Number(ctx.season)), ep: String(Number(ctx.episode)) })
+    : new URLSearchParams({ t: 'search', imdbid: ctx.imdbId });
+  const data = await fetchJson(`${base}/v0/torznab/api?${qs}`, {
     ttl: HOUR,
     timeout: 4500,
-    headers: { 'user-agent': 'Mozilla/5.0' },
+    headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/xml, text/xml, */*' },
   });
-  return (data?.streams || [])
-    .map((s) => {
-      const infoHash = extractHash(s);
-      if (!infoHash) return null;
-      const text = String(s.description || s.title || '');
-      const lines = text.split('\n');
-      const sizeMatch = text.match(/💾\s*([\d.]+\s*(?:TB|GB|MB|KB))/i);
-      const seedMatch = text.match(/👤\s*(\d+)/);
-      return {
-        infoHash,
-        title: s.behaviorHints?.filename || lines[0] || '',
-        size: Number(s.behaviorHints?.videoSize) || (sizeMatch ? parseSizeText(sizeMatch[1]) : 0),
-        seeders: seedMatch ? Number(seedMatch[1]) : 0,
-        source: 'StremThru',
-      };
-    })
-    .filter(Boolean);
+  return parseStremThruXml(data?.raw || '');
 }
 
 export default {
   id: 'stremthru-torz',
   byImdb: true,
-  tasks: (ctx) => [{ label: 'stremthru-torz', run: () => search(ctx.type, ctx.id) }],
+  tasks: (ctx) => (ctx.imdbId?.startsWith('tt') ? [{ label: 'stremthru-torz', run: () => search(ctx) }] : []),
 };
