@@ -9,7 +9,7 @@ async function search(query) {
   try {
     const data = await fetchJson(`https://solidtorrents.to/api/v1/search?q=${encodeURIComponent(query)}&category=Video&limit=50`, {
       ttl: HOUR,
-      timeout: 3500,
+      timeout: 5500,
       headers: { 'user-agent': 'Mozilla/5.0' },
     });
     return (data?.results || [])
@@ -22,7 +22,10 @@ async function search(query) {
         source: 'SolidTorrents',
       }));
   } catch (err) {
-    if (err.status === 429) cooldownUntil = Date.now() + 60_000;
+    if (err.status === 429 || err.status === 503 || err.name === 'AbortError' || err.name === 'TimeoutError') {
+      cooldownUntil = Date.now() + 60_000;
+      return [];
+    }
     throw err;
   }
 }

@@ -31,13 +31,24 @@ export function parseLimeTorrentsRss(xml) {
   return out;
 }
 
+let cooldownUntil = 0;
+
 async function search(query) {
-  const data = await fetchJson(`https://www.limetorrents.fun/searchrss/${encodeURIComponent(query)}/`, {
-    ttl: HOUR,
-    timeout: 4500,
-    headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, text/xml, */*' },
-  });
-  return parseLimeTorrentsRss(data?.raw || '');
+  if (Date.now() < cooldownUntil) return [];
+  try {
+    const data = await fetchJson(`https://www.limetorrents.fun/searchrss/${encodeURIComponent(query)}/`, {
+      ttl: HOUR,
+      timeout: 6500,
+      headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, text/xml, */*' },
+    });
+    return parseLimeTorrentsRss(data?.raw || '');
+  } catch (err) {
+    if (err.status === 429 || err.status === 503 || err.name === 'AbortError' || err.name === 'TimeoutError') {
+      cooldownUntil = Date.now() + 60_000;
+      return [];
+    }
+    throw err;
+  }
 }
 
 export default {
@@ -53,7 +64,6 @@ export default {
     return [
       { label: 'lime-ep-de', run: () => search(`${ctx.episodeQuery} German`) },
       { label: 'lime-season-de', run: () => search(`${ctx.seasonQuery} German`) },
-      { label: 'lime-ep', run: () => search(ctx.episodeQuery) },
     ];
   },
 };

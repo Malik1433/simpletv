@@ -27,13 +27,24 @@ export function parseTorrentDownloadsRss(xml) {
   return out;
 }
 
+let cooldownUntil = 0;
+
 async function search(query) {
-  const data = await fetchJson(`https://www.torrentdownloads.pro/rss.xml?type=search&search=${encodeURIComponent(query)}`, {
-    ttl: HOUR,
-    timeout: 4500,
-    headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, text/xml, */*' },
-  });
-  return parseTorrentDownloadsRss(data?.raw || '');
+  if (Date.now() < cooldownUntil) return [];
+  try {
+    const data = await fetchJson(`https://www.torrentdownloads.pro/rss.xml?type=search&search=${encodeURIComponent(query)}`, {
+      ttl: HOUR,
+      timeout: 6500,
+      headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, text/xml, */*' },
+    });
+    return parseTorrentDownloadsRss(data?.raw || '');
+  } catch (err) {
+    if (err.status === 429 || err.status === 503 || err.name === 'AbortError' || err.name === 'TimeoutError') {
+      cooldownUntil = Date.now() + 60_000;
+      return [];
+    }
+    throw err;
+  }
 }
 
 export default {
@@ -41,19 +52,14 @@ export default {
   tasks(ctx) {
     if (!ctx.name) return [];
     if (ctx.type === 'movie') {
-      const qTitle = ctx.year ? `${ctx.name} ${ctx.year}` : ctx.name;
       return [
         { label: 'td-de', run: () => search(`${ctx.name} German`) },
-        { label: 'td-de-dl', run: () => search(`${ctx.name} German DL`) },
         { label: 'td-hi', run: () => search(`${ctx.name} Hindi`) },
-        { label: 'td', run: () => search(qTitle) },
       ];
     }
     return [
       { label: 'td-ep-de', run: () => search(`${ctx.episodeQuery} German`) },
       { label: 'td-season-de', run: () => search(`${ctx.seasonQuery} German`) },
-      { label: 'td-ep', run: () => search(ctx.episodeQuery) },
-      { label: 'td-hi', run: () => search(`${ctx.name} Hindi`) },
     ];
   },
 };
