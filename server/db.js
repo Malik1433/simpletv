@@ -345,6 +345,18 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       getById(id) {
         return db.prepare('SELECT id, email, role, created_at AS createdAt FROM users WHERE id = ?').get(id) || null;
       },
+      getWithPasswordById(id) {
+        return db.prepare('SELECT id, email, password_hash AS passwordHash, role, created_at AS createdAt FROM users WHERE id = ?').get(id) || null;
+      },
+      deleteById(id) {
+        return transaction(db, () => {
+          db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
+          db.prepare('DELETE FROM api_keys WHERE user_id = ?').run(id);
+          db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(id);
+          db.prepare('UPDATE payment_events SET user_id = NULL, payload = NULL WHERE user_id = ?').run(id);
+          return db.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
+        });
+      },
       listWithSubs(limit = 100) {
         return db.prepare(`
           SELECT u.id, u.email, u.role, u.created_at AS createdAt,
@@ -365,6 +377,9 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       },
       remove(tokenHash) {
         db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+      },
+      pruneExpired(now = Date.now()) {
+        return db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now).changes;
       },
     },
 
@@ -396,6 +411,9 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       getActiveForUser(userId) {
         return db.prepare('SELECT id, key_prefix AS keyPrefix, created_at AS createdAt FROM api_keys WHERE user_id = ? AND revoked = 0 ORDER BY created_at DESC LIMIT 1').get(userId) || null;
       },
+      listForUser(userId) {
+        return db.prepare('SELECT id, key_prefix AS keyPrefix, revoked, created_at AS createdAt FROM api_keys WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+      },
       lookup(keyHash) {
         return db.prepare(`
           SELECT k.id, k.user_id AS userId, k.revoked, s.plan, s.status, s.expires_at AS expiresAt
@@ -412,6 +430,12 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       },
       listRecent(limit = 30) {
         return db.prepare('SELECT event_id AS eventId, provider, user_id AS userId, created_at AS createdAt FROM payment_events ORDER BY created_at DESC LIMIT ?').all(limit);
+      },
+      listForUser(userId) {
+        return db.prepare('SELECT event_id AS eventId, provider, created_at AS createdAt FROM payment_events WHERE user_id = ? ORDER BY created_at DESC').all(userId);
+      },
+      pruneOlderThan(cutoffMs) {
+        return db.prepare('DELETE FROM payment_events WHERE created_at < ?').run(cutoffMs).changes;
       },
     },
 

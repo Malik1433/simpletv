@@ -30,6 +30,7 @@ import {
 import {
   PLANS, AuthError, subscriptionRequired, formatSubscription, sessionCookieHeader,
   registerUser, loginUser, getSessionUser, logoutUser, rotateApiKey, verifyApiKey, isUserActive,
+  exportUserData, deleteUserAccount,
   redeemInvite, checkAdminSecret, adminGrant, adminCreateInvite,
   checkoutCapabilities, createCheckout, handleStripeWebhook, handleLemonWebhook,
 } from './billing.js';
@@ -242,6 +243,23 @@ api.post('/account/verify-key', authLimit, (req, res) => {
   if (!v.valid) throw new ConfigError(v.reason, 403);
   if (subscriptionRequired() && !v.active) throw new ConfigError(v.reason, 403);
   res.json({ valid: true, active: v.active, plan: v.plan });
+});
+
+api.get('/account/export', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  res.set({
+    'cache-control': 'private, no-store',
+    'content-disposition': 'attachment; filename="debridcore-account-export.json"',
+  }).json(exportUserData(session.userId));
+});
+
+api.delete('/account', authLimit, (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  deleteUserAccount(session.userId, req.body?.password);
+  res.set('Set-Cookie', sessionCookieHeader('', { maxAgeSec: 0, secure: isHttps(req) }));
+  res.status(204).end();
 });
 
 api.post('/billing/checkout', async (req, res, next) => {

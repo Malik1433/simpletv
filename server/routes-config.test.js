@@ -177,3 +177,26 @@ test('security headers are set and wildcard CORS is scoped to Stremio/health rou
   const manifestRes = await call('GET', '/manifest.json', undefined, { origin: 'https://web.stremio.com' });
   assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
 });
+
+test('GDPR export and password-confirmed account deletion over HTTP', async () => {
+  const ip = { 'x-real-ip': '203.0.113.91' };
+  assert.equal((await call('GET', '/api/account/export', undefined, ip)).status, 401);
+
+  const email = `gdpr_http_${Date.now()}@example.com`;
+  const reg = await call('POST', '/api/auth/register', { email, password: 'strongpass123' }, ip);
+  assert.equal(reg.status, 201);
+  const cookie = (reg.headers.get('set-cookie') || '').split(';')[0];
+  const authHeaders = { ...ip, cookie };
+
+  const exp = await call('GET', '/api/account/export', undefined, authHeaders);
+  assert.equal(exp.status, 200);
+  assert.match(exp.headers.get('content-disposition') || '', /attachment/);
+  const exported = await exp.json();
+  assert.equal(exported.user.email, email);
+  assert.equal('passwordHash' in exported.user, false);
+
+  assert.equal((await call('DELETE', '/api/account', { password: 'wrong' }, authHeaders)).status, 401);
+  assert.equal((await call('DELETE', '/api/account', { password: 'strongpass123' }, authHeaders)).status, 204);
+  const meAfter = await (await call('GET', '/api/auth/me', undefined, authHeaders)).json();
+  assert.equal(meAfter.user, null);
+});

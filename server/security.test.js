@@ -3,7 +3,7 @@ import { accountTag } from './account-tag.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { encrypt, decrypt, newId, hashPassword, verifyPassword, maskKey, ID_RE } from './secure-config.js';
+import { encrypt, decrypt, newId, hashPassword, verifyPassword, maskKey, serverKey, _resetServerKeyCache, ID_RE } from './secure-config.js';
 import { redact } from './log.js';
 import { createLimiter, createBreaker, RateLimitError } from './ratelimit.js';
 import { getProvider, checkStremThruCache, _torboxLimits } from './debrid.js';
@@ -131,4 +131,22 @@ test('checkStremThruCache never forwards a user debrid API key', async (t) => {
   const headers = call.init?.headers || {};
   assert.equal(headers['X-StremThru-Store-Authorization'], undefined);
   assert.ok(!JSON.stringify(headers).includes('my-real-key'));
+});
+
+test('serverKey supports exact 32-byte base64: CONFIG_SECRET and rejects invalid length', (t) => {
+  const prev = process.env.CONFIG_SECRET;
+  t.after(() => {
+    if (prev === undefined) delete process.env.CONFIG_SECRET;
+    else process.env.CONFIG_SECRET = prev;
+    _resetServerKeyCache();
+  });
+
+  const rawKey = crypto.randomBytes(32);
+  process.env.CONFIG_SECRET = `base64:${rawKey.toString('base64')}`;
+  _resetServerKeyCache();
+  assert.deepEqual(serverKey(), rawKey);
+
+  process.env.CONFIG_SECRET = `base64:${crypto.randomBytes(16).toString('base64')}`;
+  _resetServerKeyCache();
+  assert.throws(() => serverKey(), /32 bytes/);
 });

@@ -27,12 +27,26 @@ export async function refreshOnce(db, { staleMs = 6 * 3600_000, limit = 5, pause
   return done;
 }
 
+function pruneAuth(db, paymentRetentionDays = 180) {
+  try {
+    const sessionsRemoved = db?.sessions?.pruneExpired?.() || 0;
+    const eventsRemoved = db?.paymentEvents?.pruneOlderThan?.(Date.now() - paymentRetentionDays * 86_400_000) || 0;
+    if (sessionsRemoved + eventsRemoved > 0) {
+      log.info(`[refresh] pruned ${sessionsRemoved} expired sessions, ${eventsRemoved} old payment events`);
+    }
+  } catch (err) {
+    log.warn('[refresh] auth cleanup failed', err.message);
+  }
+}
+
 export function startRefresher(db, { everyMs = 30 * 60_000, pauseMs = 4000, ...opts } = {}) {
   let running = false;
+  pruneAuth(db);
   const timer = setInterval(async () => {
     if (running) return;
     running = true;
     try {
+      pruneAuth(db);
       const n = await refreshOnce(db, { pauseMs, ...opts });
       if (n) log.info(`[refresh] refreshed ${n} popular ids`);
     } catch {

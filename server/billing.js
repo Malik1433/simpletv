@@ -125,6 +125,37 @@ export function logoutUser(req) {
   } catch { /* ignore */ }
 }
 
+export function exportUserData(userId) {
+  const db = getDb();
+  const user = db.users.getById(userId);
+  if (!user) throw new AuthError('Account not found.', 404);
+  return {
+    exportedAt: new Date().toISOString(),
+    user,
+    subscription: formatSubscription(db.subscriptions.get(userId)),
+    apiKeys: db.apiKeys.listForUser(userId),
+    paymentEvents: db.paymentEvents.listForUser(userId),
+  };
+}
+
+export function deleteUserAccount(userId, password) {
+  const db = getDb();
+  const user = db.users.getWithPasswordById(userId);
+  if (!user) throw new AuthError('Account not found.', 404);
+  if (!verifyPassword(String(password || ''), user.passwordHash)) {
+    throw new AuthError('Current password is required to delete your account.', 401);
+  }
+  db.users.deleteById(userId);
+  return { deleted: true };
+}
+
+export function pruneAuthData({ now = Date.now(), paymentRetentionDays = 180 } = {}) {
+  const db = getDb();
+  const sessionsRemoved = db.sessions.pruneExpired(now);
+  const eventsRemoved = db.paymentEvents.pruneOlderThan(now - paymentRetentionDays * DAY_MS);
+  return { sessionsRemoved, eventsRemoved };
+}
+
 // ---------------- API Keys ----------------
 export function rotateApiKey(userId) {
   const db = getDb();

@@ -6,6 +6,7 @@ import {
   PLANS, isSubscriptionActive, registerUser, loginUser, rotateApiKey,
   verifyApiKey, redeemInvite, adminGrant, adminCreateInvite,
   verifyStripeSignature, getSessionUser,
+  exportUserData, deleteUserAccount, pruneAuthData,
   handleStripeWebhook, handleLemonWebhook,
 } from './billing.js';
 
@@ -100,4 +101,38 @@ test('verifyStripeSignature rejects stale timestamps and accepts rotated v1 sign
 
 test('getSessionUser handles malformed percent-encoded cookies without throwing', () => {
   assert.equal(getSessionUser({ headers: { cookie: 'dc_session=%E0%A4%A' } }), null);
+});
+
+test('exportUserData omits secrets, deleteUserAccount removes user data, and pruneAuthData clears expired rows', async () => {
+  const { getDb } = await import('./db.js');
+  const db = getDb();
+  const email = `gdpr_${Date.now()}@example.com`;
+  const reg = registerUser(email, 'strongpass123');
+  const now = Date.now();
+  db.sessions.create('expired_tok_hash', reg.user.id, now - 1000, now - 5000);
+  db.sessions.create('active_tok_hash', reg.user.id, now + 60_000, now);
+  db.paymentEvents.recordOnce(`evt_old_${now}`, 'stripe', reg.user.id, { secret: true }, now - 200 * 86_400_000);
+  db.paymentEvents.recordOnce(`evt_new_${now}`, 'stripe', reg.user.id, { secret: false }, now);
+
+  const exported = exportUserData(reg.user.id);
+  const dump = JSON.stringify(exported);
+  assert.equal(exported.user.email, email);
+  assert.ok(!dump.includes('passwordHash'));
+  assert.ok(!dump.includes(reg.apiKey));
+  assert.equal(exported.apiKeys.length, 1);
+  assert.equal(exported.paymentEvents.length, 2);
+
+  const pruned = pruneAuthData({ now, paymentRetentionDays: 180 });
+  assert.ok(pruned.sessionsRemoved >= 1);
+  assert.ok(pruned.eventsRemoved >= 1);
+  assert.equal(db.sessions.get('expired_tok_hash', now), null);
+  assert.ok(db.sessions.get('active_tok_hash', now));
+
+  assert.throws(() => deleteUserAccount(reg.user.id, 'wrongpass'), /Current password/);
+  assert.deepEqual(deleteUserAccount(reg.user.id, 'strongpass123'), { deleted: true });
+  assert.equal(db.users.getById(reg.user.id), null);
+  assert.equal(verifyApiKey(reg.apiKey).valid, false);
+  const evtRow = db.raw.prepare('SELECT user_id, payload FROM payment_events WHERE event_id = ?').get(`evt_new_${now}`);
+  assert.equal(evtRow.user_id, null);
+  assert.equal(evtRow.payload, null);
 });

@@ -13,10 +13,23 @@ export const ID_RE = /^c_[A-Za-z0-9_-]{22}$/;
 
 let cachedKey = null;
 
+export function _resetServerKeyCache() {
+  cachedKey = null;
+}
+
 export function serverKey() {
   if (cachedKey) return cachedKey;
   if (process.env.CONFIG_SECRET) {
-    cachedKey = crypto.createHash('sha256').update(process.env.CONFIG_SECRET).digest();
+    const raw = process.env.CONFIG_SECRET.trim();
+    if (raw.startsWith('base64:')) {
+      const buf = Buffer.from(raw.slice(7), 'base64');
+      if (buf.length !== 32) {
+        throw new Error(`CONFIG_SECRET with base64: prefix must decode to 32 bytes (got ${buf.length})`);
+      }
+      cachedKey = buf;
+      return cachedKey;
+    }
+    cachedKey = crypto.createHash('sha256').update(raw).digest();
     return cachedKey;
   }
   const dbPath = process.env.DB_PATH || 'data/simpletv.db';
