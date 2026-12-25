@@ -19,7 +19,7 @@ import { getDb, getDbSafe } from './db.js';
 import { startRefresher } from './refresher.js';
 import { log } from './log.js';
 import { inc, observe, snapshot } from './metrics.js';
-import { ipLimit } from './ratelimit.js';
+import { ipLimit, getClientIp } from './ratelimit.js';
 import { maskKey } from './secure-config.js';
 import { wrapProxyUrl } from './proxy.js';
 import { formatSize } from './parse.js';
@@ -55,16 +55,35 @@ export function manifest(configured, cfg = null) {
 }
 
 const app = express();
-app.use(cors());
-app.set('trust proxy', true);
+const openCors = cors();
+const isHttps = (req) => req.protocol === 'https' || req.get('x-forwarded-proto') === 'https';
 
-const baseUrl = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+app.disable('x-powered-by');
+app.set('trust proxy', 'loopback');
+app.use((req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  });
+  if (isHttps(req)) res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  next();
+});
+
+const baseUrl = (req) => {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, '');
+  const rawHost = String(req.get('host') || '');
+  const host = /^[a-z0-9.-]+(?::\d+)?$/i.test(rawHost) ? rawHost : `localhost:${PORT}`;
+  return `${req.protocol}://${host}`;
+};
 const usable = (token) => {
   const r = resolveConfig(token);
   return r && isUsable(r.cfg) ? r : null;
 };
 
-app.get('/health', (_req, res) => {
+app.get('/health', openCors, (_req, res) => {
   let db = 'ok';
   try {
     const d = getDbSafe();
@@ -105,13 +124,13 @@ app.get('/metrics', (req, res) => {
   res.set('cache-control', 'no-store').json(snapshot());
 });
 
-app.get('/manifest.json', (req, res) => {
+app.get('/manifest.json', openCors, (req, res) => {
   const m = manifest(false);
   m.logo = `${baseUrl(req)}/logo.svg`;
   res.json(m);
 });
 
-app.get('/:config/manifest.json', (req, res) => {
+app.get('/:config/manifest.json', openCors, (req, res) => {
   const resolved = usable(req.params.config);
   const m = manifest(Boolean(resolved), resolved?.cfg || null);
   m.logo = `${baseUrl(req)}/logo.svg`;
@@ -141,8 +160,8 @@ app.post('/api/billing/lemonsqueezy/webhook', express.raw({ type: 'application/j
 const api = express.Router();
 api.use(express.json({ limit: '32kb' }));
 api.use(ipLimit({ name: 'api', capacity: 30, perMs: 60_000 }));
-
-const isHttps = (req) => req.protocol === 'https' || req.get('x-forwarded-proto') === 'https';
+const authLimit = ipLimit({ name: 'auth', capacity: 10, perMs: 15 * 60_000 });
+const configAuthLimit = ipLimit({ name: 'config-auth', capacity: 12, perMs: 15 * 60_000 });
 
 api.get('/info', (_req, res) => {
   const { required, legacyAllowed } = accessPolicy();
@@ -159,7 +178,7 @@ api.get('/billing/plans', (_req, res) => {
   res.json({ plans: Object.values(PLANS), gateways: checkoutCapabilities() });
 });
 
-api.post('/auth/register', (req, res) => {
+api.post('/auth/register', authLimit, (req, res) => {
   const { email, password } = req.body || {};
   const { user, token, apiKey } = registerUser(email, password);
   res.set('Set-Cookie', sessionCookieHeader(token, { secure: isHttps(req) }));
@@ -171,7 +190,7 @@ api.post('/auth/register', (req, res) => {
   });
 });
 
-api.post('/auth/login', (req, res) => {
+api.post('/auth/login', authLimit, (req, res) => {
   const { email, password } = req.body || {};
   const { user, token } = loginUser(email, password);
   const db = getDb();
@@ -207,14 +226,14 @@ api.post('/account/rotate-key', (req, res) => {
   res.json({ apiKey, apiKeyPrefix: `${apiKey.slice(0, 12)}...${apiKey.slice(-4)}` });
 });
 
-api.post('/account/redeem', (req, res) => {
+api.post('/account/redeem', authLimit, (req, res) => {
   const session = getSessionUser(req);
   if (!session) throw new AuthError('Sign in first.', 401);
   const subscription = redeemInvite(session.userId, req.body?.code);
   res.json({ subscription });
 });
 
-api.post('/account/verify-key', (req, res) => {
+api.post('/account/verify-key', authLimit, (req, res) => {
   const v = verifyApiKey(req.body?.debridcoreKey);
   if (!v.valid) throw new ConfigError(v.reason, 403);
   if (subscriptionRequired() && !v.active) throw new ConfigError(v.reason, 403);
@@ -225,6 +244,9 @@ api.post('/billing/checkout', async (req, res, next) => {
   try {
     const session = getSessionUser(req);
     if (!session) throw new AuthError('Sign in first to subscribe.', 401);
+    if (process.env.NODE_ENV === 'production' && !process.env.PUBLIC_URL) {
+      throw new AuthError('Server PUBLIC_URL is not configured.', 503);
+    }
     const out = await createCheckout({
       user: { id: session.userId, email: session.email },
       planId: req.body?.plan,
@@ -237,7 +259,7 @@ api.post('/billing/checkout', async (req, res, next) => {
   }
 });
 
-api.get('/admin/overview', (req, res) => {
+api.get('/admin/overview', authLimit, (req, res) => {
   checkAdminSecret(req);
   const db = getDb();
   res.json({
@@ -247,13 +269,13 @@ api.get('/admin/overview', (req, res) => {
   });
 });
 
-api.post('/admin/grant', (req, res) => {
+api.post('/admin/grant', authLimit, (req, res) => {
   checkAdminSecret(req);
   const subscription = adminGrant(req.body || {});
   res.json({ subscription });
 });
 
-api.post('/admin/invites', (req, res) => {
+api.post('/admin/invites', authLimit, (req, res) => {
   checkAdminSecret(req);
   const invite = adminCreateInvite(req.body || {});
   res.status(201).json({ invite });
@@ -288,25 +310,26 @@ api.post('/config', (req, res) => {
   res.status(201).json({ id, token, manifestUrl: `${baseUrl(req)}/${token}/manifest.json` });
 });
 
-api.post('/config/:id/read', (req, res) => {
+api.post('/config/:id/read', configAuthLimit, (req, res) => {
   const cfg = readForEdit(req.params.id, req.body?.editPassword);
   res.json({
     manifestUrl: `${baseUrl(req)}/${req.params.id}/manifest.json`,
     config: {
       ...cfg,
       providerKey: maskKey(cfg.providerKey),
+      proxyPassword: maskKey(cfg.proxyPassword),
       extraProviders: (cfg.extraProviders || []).map((e) => ({ ...e, providerKey: maskKey(e.providerKey) })),
     },
   });
 });
 
-api.put('/config/:id', (req, res) => {
+api.put('/config/:id', configAuthLimit, (req, res) => {
   const { id, token } = updateStoredConfig(req.params.id, req.body?.config || {}, req.body?.editPassword);
   inc('config.updated');
   res.json({ id, token, manifestUrl: `${baseUrl(req)}/${token}/manifest.json` });
 });
 
-api.delete('/config/:id', (req, res) => {
+api.delete('/config/:id', configAuthLimit, (req, res) => {
   revokeStoredConfig(req.params.id, req.body?.editPassword);
   inc('config.revoked');
   res.status(204).end();
@@ -326,12 +349,7 @@ const resolveCache = new Map(); // cacheKey -> { url, exp }
 const resolveInFlight = new Map();
 const RESOLVE_TTL = 10 * 60_000;
 
-function getClientIp(req) {
-  const raw = String(req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.ip || '').split(',')[0].trim();
-  return raw.replace(/^::ffff:/, '');
-}
-
-app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.json'], ipLimit({ name: 'catalog', capacity: 30, perMs: 60_000 }), async (req, res) => {
+app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.json'], openCors, ipLimit({ name: 'catalog', capacity: 30, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
   if (!resolved || req.params.id !== 'debridcore-library' || !resolved.cfg.enableCatalog || resolved.cfg.provider === 'p2p') {
     return res.json({ metas: [] });
@@ -355,7 +373,7 @@ app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.j
   }
 });
 
-app.get('/:config/stream/:type/:id.json', ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
+app.get('/:config/stream/:type/:id.json', openCors, ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
   if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
@@ -516,7 +534,13 @@ async function resolveHandler(req, res, cachedOnly) {
     }
     inc('resolve.errors');
     log.error('[resolve]', err.message, err.data || '');
-    res.status(err.status || 502).type('text').send(`Debrid error: ${err.message}`);
+    const status = err.status || 502;
+    const msg = (status === 401 || status === 403)
+      ? 'Debrid authentication failed — check your API key'
+      : status === 404
+        ? 'File not found on debrid provider'
+        : 'Debrid provider error — please try again';
+    res.status(status).type('text').send(msg);
   } finally {
     observe('resolve', Date.now() - started);
   }
@@ -524,10 +548,10 @@ async function resolveHandler(req, res, cachedOnly) {
 const resolveLimit = ipLimit({ name: 'resolve', capacity: 30, perMs: 60_000 });
 const playCached = (req, res) => resolveHandler(req, res, true);
 const resolveLink = (req, res) => resolveHandler(req, res, false);
-app.get('/playback/:config/:hash', resolveLimit, playCached);
-app.get('/playback/:config/:hash/:season/:episode', resolveLimit, playCached);
-app.get('/resolve/:config/:hash', resolveLimit, resolveLink);
-app.get('/resolve/:config/:hash/:season/:episode', resolveLimit, resolveLink);
+app.get('/playback/:config/:hash', openCors, resolveLimit, playCached);
+app.get('/playback/:config/:hash/:season/:episode', openCors, resolveLimit, playCached);
+app.get('/resolve/:config/:hash', openCors, resolveLimit, resolveLink);
+app.get('/resolve/:config/:hash/:season/:episode', openCors, resolveLimit, resolveLink);
 
 // Configure UI (React build). /configure and /:config/configure both open it;
 // the client reads an existing config from the URL to pre-fill the form.

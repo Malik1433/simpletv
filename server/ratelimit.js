@@ -71,11 +71,24 @@ export function createBreaker({ now = () => Date.now() } = {}) {
   };
 }
 
+function isLoopback(addr) {
+  const a = String(addr || '').trim();
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
+export function getClientIp(req) {
+  const remote = req.socket?.remoteAddress || '';
+  const raw = isLoopback(remote)
+    ? String(req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.ip || remote)
+    : String(req.ip || remote);
+  return raw.split(',')[0].trim().replace(/^::ffff:/, '');
+}
+
 /** Express middleware: limit requests per client IP for one route group. */
 export function ipLimit({ capacity, perMs, name }) {
   const limiter = createLimiter({ capacity, perMs });
   return (req, res, next) => {
-    const ip = String(req.headers['cf-connecting-ip'] || req.headers['x-real-ip'] || req.ip || '').split(',')[0].trim();
+    const ip = getClientIp(req);
     const r = limiter.take(`${name}:${ip}`);
     if (r.ok) return next();
     res.set('retry-after', String(Math.ceil(r.retryAfterMs / 1000)));

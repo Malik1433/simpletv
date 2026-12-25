@@ -1,15 +1,6 @@
 // Nyaa public RSS scraper (anime, Asian dramas, and international series/movies).
 import { fetchJson } from '../http.js';
-import { HOUR, parseSizeText } from './util.js';
-
-function decodeXml(str) {
-  return String(str || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'");
-}
+import { HOUR, parseSizeText, decodeXml } from './util.js';
 
 export function parseNyaaRss(xml) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
@@ -18,7 +9,7 @@ export function parseNyaaRss(xml) {
     const infoHash = (block.match(/<nyaa:infoHash>([a-f0-9]{40})<\/nyaa:infoHash>/i)?.[1] || '').toLowerCase();
     if (!infoHash) continue;
     const titleRaw = block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '';
-    const title = decodeXml(titleRaw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')).trim();
+    const title = decodeXml(titleRaw).trim();
     if (!title) continue;
     const sizeRaw = block.match(/<nyaa:size>([^<]+)<\/nyaa:size>/i)?.[1] || '';
     const size = parseSizeText(sizeRaw.replace(/iB/i, 'B'));

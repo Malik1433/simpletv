@@ -5,6 +5,7 @@ import { openDb } from './db.js';
 import {
   PLANS, isSubscriptionActive, registerUser, loginUser, rotateApiKey,
   verifyApiKey, redeemInvite, adminGrant, adminCreateInvite,
+  verifyStripeSignature, getSessionUser,
   handleStripeWebhook, handleLemonWebhook,
 } from './billing.js';
 
@@ -83,4 +84,20 @@ test('Stripe and LemonSqueezy webhooks verify HMAC signatures and are idempotent
   assert.equal(handleLemonWebhook(lsPayload, lsSig).ok, true);
   assert.equal(verifyApiKey(reg.apiKey).plan, 'lifetime');
   openDb(':memory:');
+});
+
+test('verifyStripeSignature rejects stale timestamps and accepts rotated v1 signatures', () => {
+  const secret = 'whsec_rotate_123';
+  const body = '{"id":"evt_rot"}';
+  const now = 1_700_000_000;
+  const sig = (ts) => crypto.createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex');
+
+  assert.equal(verifyStripeSignature(body, `t=${now - 301},v1=${sig(now - 301)}`, secret, { nowSec: now }), false);
+  assert.equal(verifyStripeSignature(body, `t=${now + 301},v1=${sig(now + 301)}`, secret, { nowSec: now }), false);
+  assert.equal(verifyStripeSignature(body, `t=${now},v1=deadbeef,v1=${sig(now)}`, secret, { nowSec: now }), true);
+  assert.equal(verifyStripeSignature(body, `t=${now},v1=deadbeef,v1=cafebabe`, secret, { nowSec: now }), false);
+});
+
+test('getSessionUser handles malformed percent-encoded cookies without throwing', () => {
+  assert.equal(getSessionUser({ headers: { cookie: 'dc_session=%E0%A4%A' } }), null);
 });

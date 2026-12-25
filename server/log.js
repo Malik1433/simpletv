@@ -2,7 +2,7 @@
 
 const PATTERNS = [
   // Query parameters that carry keys.
-  [/(\b(?:token|apikey|api_key|key|password|agent_key)=)[^&\s]+/gi, '$1[redacted]'],
+  [/(\b(?:token|apikey|api_key|api_password|key|password|agent_key)=)[^&\s]+/gi, '$1[redacted]'],
   // Authorization headers.
   [/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[redacted]'],
   // Legacy base64 JSON configs in URL paths ({"... -> eyJ...).

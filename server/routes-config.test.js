@@ -147,3 +147,33 @@ test('a revoked install stays revoked even though the link carries its settings'
   const m = await (await call('GET', `/${token}/manifest.json`)).json();
   assert.equal(m.behaviorHints.configurationRequired, true);
 });
+
+test('proxyPassword is masked on read, preserved when masked, and cleared when explicitly empty', async () => {
+  const ip = { 'x-real-ip': '203.0.113.88' };
+  const withProxy = { ...settings, proxyType: 'mediaflow', proxyUrl: 'https://mfp.example.com', proxyPassword: 'super-secret-proxy-9999' };
+  const { id } = await (await call('POST', '/api/config', { config: withProxy, editPassword: 'family123' }, ip)).json();
+  const read = await (await call('POST', `/api/config/${id}/read`, { editPassword: 'family123' }, ip)).json();
+  assert.equal(read.config.proxyPassword, '••••••••9999');
+
+  const updKeep = await call('PUT', `/api/config/${id}`, { editPassword: 'family123', config: read.config }, ip);
+  assert.equal(updKeep.status, 200);
+  const afterKeep = await (await call('POST', `/api/config/${id}/read`, { editPassword: 'family123' }, ip)).json();
+  assert.equal(afterKeep.config.proxyPassword, '••••••••9999');
+
+  const updClear = await call('PUT', `/api/config/${id}`, { editPassword: 'family123', config: { ...read.config, proxyPassword: '' } }, ip);
+  assert.equal(updClear.status, 200);
+  const afterClear = await (await call('POST', `/api/config/${id}/read`, { editPassword: 'family123' }, ip)).json();
+  assert.equal(afterClear.config.proxyPassword, '');
+});
+
+test('security headers are set and wildcard CORS is scoped to Stremio/health routes', async () => {
+  const apiRes = await call('GET', '/api/info', undefined, { origin: 'https://evil.example' });
+  assert.equal(apiRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(apiRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(apiRes.headers.get('referrer-policy'), 'no-referrer');
+  assert.match(apiRes.headers.get('content-security-policy') || '', /script-src 'self'/);
+  assert.notEqual(apiRes.headers.get('access-control-allow-origin'), '*');
+
+  const manifestRes = await call('GET', '/manifest.json', undefined, { origin: 'https://web.stremio.com' });
+  assert.equal(manifestRes.headers.get('access-control-allow-origin'), '*');
+});

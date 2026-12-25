@@ -4,6 +4,16 @@ import { log } from '../log.js';
 
 export const HOUR = 3600_000;
 
+export function decodeXml(str) {
+  return String(str || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
 export function parseSizeText(str) {
   const m = String(str || '').match(/([\d.]+)\s*(TB|GB|MB|KB)/i);
   if (!m) return 0;

@@ -44,8 +44,9 @@ test('assertPublicUrl: scheme, port, credentials, local names and DNS answers', 
 
 test('compileSafeRegex accepts normal patterns and refuses dangerous ones', () => {
   assert.ok(compileSafeRegex('\\b(hindi|urdu)\\b').test('Movie HINDI 1080p'));
+  assert.ok(compileSafeRegex('(hindi|urdu)?').test('Movie 1080p'));
   assert.equal(compileSafeRegex(''), null);
-  for (const p of ['(a+)+$', '(x|y*)*', '(\\w+\\s?)+', '(a)\\1', '(?<=x)y', 'a'.repeat(121), '(unclosed']) {
+  for (const p of ['(a+)+$', '(x|y*)*', '(\\w+\\s?)+', '(a|aa)+', '(foo|bar)*', '((a|aa))+', '(a)\\1', '(?<=x)y', 'a'.repeat(121), '(unclosed']) {
     assert.throws(() => compileSafeRegex(p), undefined, p);
   }
 });

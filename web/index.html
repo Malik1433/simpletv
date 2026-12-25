@@ -6,13 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Configure and install DebridCore — a self-hosted Stremio addon that streams movies and series through your debrid service." />
     <title>Addon - DebridCore</title>
-    <script>
-      (function () {
-        var m = localStorage.getItem('mode-watcher-mode') || 'system';
-        var dark = m === 'dark' || (m === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
-        if (dark) document.documentElement.classList.add('dark');
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

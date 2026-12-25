@@ -123,7 +123,7 @@ async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, 
             .filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null)
             .sort((h1, h2) => (seedByHash.get(h2) || 0) - (seedByHash.get(h1) || 0));
           if (stillUnknown.length) {
-            const st = await checkStremThruCache(a.provider, stillUnknown, a.providerKey);
+            const st = await checkStremThruCache(a.provider, stillUnknown);
             for (const [h, val] of st) {
               if (val === true) cachedMap.set(h, true);
             }

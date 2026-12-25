@@ -155,6 +155,7 @@ export function updateStoredConfig(id, raw, editPassword) {
   const next = { ...raw };
   if (hit.raw.ownerUserId) next.ownerUserId = hit.raw.ownerUserId;
   if (!next.providerKey || isMasked(next.providerKey)) next.providerKey = hit.raw.providerKey;
+  if (next.proxyPassword === undefined || isMasked(next.proxyPassword)) next.proxyPassword = hit.raw.proxyPassword || '';
   if (Array.isArray(next.extraProviders)) {
     const old = Array.isArray(hit.raw.extraProviders) ? hit.raw.extraProviders : [];
     next.extraProviders = next.extraProviders.map((e) => {

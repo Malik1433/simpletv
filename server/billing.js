@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import { getDb } from './db.js';
 import { hashPassword, verifyPassword } from './secure-config.js';
+import { log } from './log.js';
 
 export const PLANS = {
   monthly: { id: 'monthly', name: 'Monthly', priceCents: 299, priceLabel: '$2.99', interval: 'month', days: 30 },
@@ -53,7 +54,13 @@ function parseCookies(req) {
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (k) {
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
+    }
   }
   return out;
 }
@@ -150,8 +157,9 @@ export function isUserActive(userId) {
   try {
     const sub = getDb().subscriptions.get(userId);
     return isSubscriptionActive(sub);
-  } catch {
-    return true;
+  } catch (err) {
+    log.error('[billing] isUserActive DB error', err);
+    return false;
   }
 }
 
@@ -273,14 +281,26 @@ export async function createCheckout({ user, planId, gateway, origin }) {
   };
 }
 
-export function verifyStripeSignature(rawBody, sigHeader, secret) {
+export function verifyStripeSignature(rawBody, sigHeader, secret, { toleranceSec = 300, nowSec = Math.floor(Date.now() / 1000) } = {}) {
   if (!sigHeader || !secret) return false;
-  const parts = Object.fromEntries(String(sigHeader).split(',').map((kv) => kv.split('=')));
-  if (!parts.t || !parts.v1) return false;
-  const expected = crypto.createHmac('sha256', secret).update(`${parts.t}.${rawBody}`).digest('hex');
+  let t = '';
+  const v1s = [];
+  for (const part of String(sigHeader).split(',')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k === 't') t = v;
+    else if (k === 'v1' && v) v1s.push(v);
+  }
+  if (!/^\d+$/.test(t) || !v1s.length) return false;
+  if (Math.abs(nowSec - Number(t)) > toleranceSec) return false;
+  const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
   const a = Buffer.from(expected);
-  const b = Buffer.from(parts.v1);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  return v1s.some((sig) => {
+    const b = Buffer.from(sig);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  });
 }
 
 export function handleStripeWebhook(rawBody, sigHeader) {

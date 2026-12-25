@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeConfig, isUsable, PROVIDERS } from './config.js';
+import { normalizeConfig, isUsable, PROVIDERS, safeHttpUrl } from './config.js';
 import { wrapProxyUrl } from './proxy.js';
+import { decodeXml } from './sources/util.js';
 import { is3D, calcBitrateMbps } from './parse.js';
 import { enrich } from './pipeline/enrich.js';
 import { applyFilters } from './pipeline/filter.js';
@@ -73,6 +74,14 @@ test('wrapProxyUrl handles MediaFlow, StremThru, and pass-through', () => {
     wrapProxyUrl(raw, { proxyType: 'stremthru', proxyUrl: 'https://st.test', proxyPassword: 'tok' }),
     `https://st.test/v0/proxy?url=${encodeURIComponent(raw)}&token=tok`,
   );
+  assert.equal(safeHttpUrl('https://u:p@proxy.test'), '');
+  assert.equal(safeHttpUrl('javascript:alert(1)'), '');
+  assert.equal(wrapProxyUrl(raw, { proxyType: 'mediaflow', proxyUrl: 'javascript:alert(1)', proxyPassword: 'pw' }), raw);
+  assert.equal(wrapProxyUrl(raw, { proxyType: 'mediaflow', proxyUrl: 'https://u:p@proxy.test', proxyPassword: 'pw' }), raw);
+});
+
+test('decodeXml decodes &amp; last to avoid double-unescaping', () => {
+  assert.equal(decodeXml('&amp;lt;tag&amp;gt; &lt;b&gt; &apos;ok&apos;'), "&lt;tag&gt; <b> 'ok'");
 });
 
 test('is3D and calcBitrateMbps parse correctly', () => {

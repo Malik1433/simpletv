@@ -49,6 +49,7 @@ export function safeHttpUrl(raw) {
   try {
     const u = new URL(String(raw).trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    if (u.username || u.password) return '';
     u.hash = '';
     u.search = '';
     return u.toString().replace(/\/+$/, '');

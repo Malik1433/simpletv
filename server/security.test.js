@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { encrypt, decrypt, newId, hashPassword, verifyPassword, maskKey, ID_RE } from './secure-config.js';
 import { redact } from './log.js';
 import { createLimiter, createBreaker, RateLimitError } from './ratelimit.js';
-import { getProvider, _torboxLimits } from './debrid.js';
+import { getProvider, checkStremThruCache, _torboxLimits } from './debrid.js';
 import { mockFetch, reply, hash } from './test/fetch-mock.js';
 
 test('ids are random 128-bit url-safe tokens', () => {
@@ -101,4 +101,34 @@ test('TorBox: adding uncached torrents stops at the hourly budget', async (t) =>
   t.after(() => mock.restore());
   await assert.rejects(getProvider('torbox', key).resolve(hash('c'), {}), (e) => e.code === 'RATE_LIMITED' && /60 per hour/.test(e.message));
   assert.equal(mock.urls(/createtorrent/).length, 0);
+});
+
+test('redact removes api_password query parameter while keeping non-secret params', () => {
+  const line = redact('https://mfp.example/proxy/stream?d=https%3A%2F%2Fcdn.test&api_password=secret123&mode=fast');
+  assert.ok(!line.includes('secret123'));
+  assert.ok(line.includes('api_password=[redacted]'));
+  assert.ok(line.includes('mode=fast'));
+});
+
+test('checkStremThruCache never forwards a user debrid API key', async (t) => {
+  const prevUrl = process.env.STREMTHRU_URL;
+  const prevAuth = process.env.STREMTHRU_AUTH;
+  delete process.env.STREMTHRU_URL;
+  delete process.env.STREMTHRU_AUTH;
+  const h = hash('a');
+  const mock = mockFetch([[/stremthru\.13377001\.xyz/, () => ({ data: { items: [{ hash: h, status: 'cached' }] } })]]);
+  t.after(() => {
+    mock.restore();
+    if (prevUrl !== undefined) process.env.STREMTHRU_URL = prevUrl;
+    if (prevAuth !== undefined) process.env.STREMTHRU_AUTH = prevAuth;
+  });
+
+  const out = await checkStremThruCache('realdebrid', [h], 'my-real-key');
+  assert.equal(out.get(h), true);
+  assert.equal(mock.calls.length, 1);
+  const call = mock.calls[0];
+  assert.ok(!call.url.includes('my-real-key'));
+  const headers = call.init?.headers || {};
+  assert.equal(headers['X-StremThru-Store-Authorization'], undefined);
+  assert.ok(!JSON.stringify(headers).includes('my-real-key'));
 });

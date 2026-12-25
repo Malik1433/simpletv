@@ -165,8 +165,7 @@ function AccessGate({ me, onUnlockWithKey }) {
     setError('');
     try {
       await api('POST', '/account/verify-key', { debridcoreKey: key.trim() });
-      sessionStorage.setItem('dc_unlocked_key', key.trim());
-      onUnlockWithKey(key.trim());
+      onUnlockWithKey?.(key.trim());
     } catch (err) {
       setError(err.message);
     } finally {
@@ -241,12 +240,11 @@ function AccessGate({ me, onUnlockWithKey }) {
   );
 }
 
-function ConfigurePage({ toast }) {
+function ConfigurePage({ toast, unlockedKey = '', onUnlockKey }) {
   const storedId = useMemo(() => storedIdFromLocation(), []);
   const [info, setInfo] = useState(null);
   const [me, setMe] = useState(null);
   const [unlocked, setUnlocked] = useState(null);
-  const [keyUnlocked, setKeyUnlocked] = useState(() => sessionStorage.getItem('dc_unlocked_key') || '');
 
   useEffect(() => {
     api('GET', '/info').then(setInfo).catch(() => setInfo({}));
@@ -258,8 +256,8 @@ function ConfigurePage({ toast }) {
     return <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading configurator…</p></div>;
   }
   const hasActiveAccount = Boolean(me?.subscription?.active);
-  if (!storedId && info?.subscriptionRequired && !hasActiveAccount && !keyUnlocked && !info?.accessCodeRequired) {
-    return <AccessGate me={me} onUnlockWithKey={setKeyUnlocked} />;
+  if (!storedId && info?.subscriptionRequired && !hasActiveAccount && !unlockedKey && !info?.accessCodeRequired) {
+    return <AccessGate me={me} onUnlockWithKey={onUnlockKey} />;
   }
 
   let draft = null;
@@ -269,11 +267,11 @@ function ConfigurePage({ toast }) {
 
   return (
     <Configure
-      key={unlocked ? 'edit' : keyUnlocked || 'new'}
+      key={unlocked ? 'edit' : unlockedKey || 'new'}
       toast={toast}
       info={info || {}}
       me={me || {}}
-      initialKey={keyUnlocked}
+      initialKey={unlockedKey}
       storedId={unlocked ? storedId : null}
       editPassword={unlocked?.editPassword || ''}
       initialManifestUrl={unlocked?.manifestUrl || ''}
@@ -1390,6 +1388,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                       <Check id="useStremThruCache" checked={adv.useStremThruCache} onChange={(on) => setA('useStremThruCache')(on)}>
                         Check StremThru shared cache (for RD / AD / DL)
                       </Check>
+                      <span className="hint">Only torrent hashes are queried — your debrid API key is never sent to StremThru.</span>
                       <Check id="enableCatalog" checked={adv.enableCatalog} onChange={(on) => setA('enableCatalog')(on)}>
                         Show Debrid Library catalog in Stremio
                       </Check>
@@ -1944,7 +1943,7 @@ function Pricing({ toast }) {
   );
 }
 
-function Account({ toast }) {
+function Account({ toast, unlockedKey, onUnlockKey }) {
   const [loading, setLoading] = useState(true);
   const [me, setMe] = useState(null);
   const [mode, setMode] = useState('login');
@@ -2026,8 +2025,8 @@ function Account({ toast }) {
       const data = await api('POST', '/account/rotate-key', {});
       setRawKey(data.apiKey);
       setConfirmRotate(false);
-      if (sessionStorage.getItem('dc_unlocked_key')) {
-        sessionStorage.setItem('dc_unlocked_key', data.apiKey);
+      if (unlockedKey) {
+        onUnlockKey?.(data.apiKey);
       }
       setMe((m) => (m ? { ...m, apiKeyPrefix: data.apiKeyPrefix } : m));
       toast('New API key generated');
@@ -2058,7 +2057,7 @@ function Account({ toast }) {
 
   const logout = async () => {
     await api('POST', '/auth/logout', {}).catch(() => {});
-    sessionStorage.removeItem('dc_unlocked_key');
+    onUnlockKey?.('');
     sessionStorage.removeItem('dc_draft_cfg');
     sessionStorage.removeItem('dc_pending_plan');
     setMe(null);
@@ -2077,7 +2076,7 @@ function Account({ toast }) {
 
   const copyKeyAndConfigure = async () => {
     if (!rawKey) return;
-    sessionStorage.setItem('dc_unlocked_key', rawKey);
+    onUnlockKey?.(rawKey);
     let copied = false;
     try {
       await navigator.clipboard.writeText(rawKey);
@@ -2277,7 +2276,7 @@ function Account({ toast }) {
 }
 
 function Admin({ toast }) {
-  const [secret, setSecret] = useState(() => sessionStorage.getItem('dc_admin_secret') || '');
+  const [secret, setSecret] = useState('');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -2307,11 +2306,9 @@ function Admin({ toast }) {
       const res = await fetch('/api/admin/overview', { headers: { 'x-admin-secret': sec } });
       const json = await safeJson(res);
       if (!res.ok) {
-        if (res.status === 401 || res.status === 403) sessionStorage.removeItem('dc_admin_secret');
         const msg = res.status === 401 || res.status === 403 ? (json.error || 'Invalid or expired admin secret. Please unlock again.') : (json.error || `HTTP ${res.status}`);
         throw new Error(msg);
       }
-      sessionStorage.setItem('dc_admin_secret', sec);
       setData(json);
     } catch (err) {
       setError(err.message);
@@ -2320,11 +2317,6 @@ function Admin({ toast }) {
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (secret) load(secret);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const grant = async (e) => {
     e.preventDefault();
@@ -2424,7 +2416,6 @@ function Admin({ toast }) {
   };
 
   const lockAdmin = () => {
-    sessionStorage.removeItem('dc_admin_secret');
     setSecret('');
     setData(null);
     toast('Admin locked');
@@ -2636,6 +2627,7 @@ export default function App() {
   const initialStored = useMemo(() => Boolean(storedIdFromLocation()), []);
   const hasExplicitHash = Boolean(window.location.hash.slice(1) in PAGES);
   const [page, setPage] = useState(() => (hasExplicitHash ? window.location.hash.slice(1) : initialStored ? 'configure' : null));
+  const [unlockedKey, setUnlockedKey] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState('');
   const [toastOn, setToastOn] = useState(false);
@@ -2800,7 +2792,7 @@ export default function App() {
         )}
 
         <main id="main-content" tabIndex={-1} className="content" inert={drawerOpen ? '' : undefined}>
-          {Page ? <Page toast={toast} /> : (
+          {Page ? <Page toast={toast} unlockedKey={unlockedKey} onUnlockKey={setUnlockedKey} /> : (
             <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading DebridCore…</p></div>
           )}
         </main>

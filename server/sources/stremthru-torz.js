@@ -1,22 +1,13 @@
 // StremThru Torznab XML API scraper (movies & TV episodes by IMDb id).
 import { fetchJson } from '../http.js';
-import { HOUR } from './util.js';
-
-function decodeXml(str) {
-  return String(str || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'");
-}
+import { HOUR, decodeXml } from './util.js';
 
 export function parseStremThruXml(xml) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
   const out = [];
   for (const block of items) {
     const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
-    const title = titleMatch ? decodeXml(titleMatch[1].replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')).trim() : '';
+    const title = titleMatch ? decodeXml(titleMatch[1]).trim() : '';
     if (!title || title === 'Invalid Magnet') continue;
 
     const attrs = {};

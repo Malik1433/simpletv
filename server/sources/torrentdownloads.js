@@ -1,16 +1,6 @@
 // TorrentDownloads RSS scraper (strong German scene DL/Dub + Hindi coverage).
 import { fetchJson } from '../http.js';
-import { HOUR } from './util.js';
-
-function decodeXml(str) {
-  return String(str || '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'");
-}
+import { HOUR, decodeXml } from './util.js';
 
 export function parseTorrentDownloadsRss(xml) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];

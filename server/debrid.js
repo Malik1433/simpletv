@@ -502,17 +502,21 @@ const STREMTHRU_STORE = {
   torbox: 'torbox',
 };
 
-export async function checkStremThruCache(providerName, hashes, apiKey) {
+export async function checkStremThruCache(providerName, hashes) {
   const out = new Map();
   const store = STREMTHRU_STORE[providerName];
   if (!store || !hashes?.length) return out;
   const list = [...new Set(hashes.map((h) => h.toLowerCase()))].slice(0, 150);
   const chunks = [];
   for (let i = 0; i < list.length; i += 50) chunks.push(list.slice(i, i + 50));
+  const stremThruBase = (process.env.STREMTHRU_URL || 'https://stremthru.13377001.xyz').replace(/\/+$/, '');
   const headers = { 'X-StremThru-Store-Name': store };
-  if (apiKey) headers['X-StremThru-Store-Authorization'] = `Bearer ${apiKey}`;
+  // Never forward user debrid keys to a third-party host; only send operator auth to a self-hosted instance.
+  if (process.env.STREMTHRU_URL && process.env.STREMTHRU_AUTH) {
+    headers['X-StremThru-Store-Authorization'] = `Bearer ${process.env.STREMTHRU_AUTH}`;
+  }
   await Promise.all(chunks.map(async (chunk) => {
-    const url = `https://stremthru.13377001.xyz/v0/store/magnets/check?magnet=${chunk.join(',')}`;
+    const url = `${stremThruBase}/v0/store/magnets/check?magnet=${chunk.join(',')}`;
     try {
       const data = await fetchJson(url, { headers, timeout: 3500 });
       const items = data?.data?.items || data?.items || [];

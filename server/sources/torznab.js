@@ -4,12 +4,7 @@
 //   http://prowlarr:9696/1/api?apikey=XXXX
 // These are the owner's own settings (may point at the LAN), not user input,
 // so they skip the SSRF guard. The URL holds a key: it is never logged.
-import { HOUR } from './util.js';
-
-const decode = (s) =>
-  String(s || '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&');
+import { HOUR, decodeXml as decode } from './util.js';
 
 function tag(xml, name) {
   const m = xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));

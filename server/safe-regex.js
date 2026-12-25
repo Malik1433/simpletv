@@ -14,7 +14,7 @@ export function compileSafeRegex(src) {
   if (s.length > 120) throw new RegexError('Regex too long (max 120 characters)');
   if (/\\[1-9]|\\k</.test(s)) throw new RegexError('Backreferences are not allowed');
   if (/\(\?<[=!]/.test(s)) throw new RegexError('Lookbehind is not allowed');
-  // Nested quantifier: a group containing + * or {n,} that is itself quantified.
+  // Nested quantifier or quantified alternation: (a+)+, (a|b*)*, (a|aa)+.
   const stack = [];
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
@@ -28,12 +28,20 @@ export function compileSafeRegex(src) {
       i = end;
       continue;
     }
-    if (c === '(') stack.push({ quant: false });
-    else if (c === ')') {
+    if (c === '(') stack.push({ quant: false, alt: false });
+    else if (c === '|') {
+      if (stack.length) stack[stack.length - 1].alt = true;
+    } else if (c === ')') {
       const g = stack.pop();
       const next = s[i + 1];
-      if (g && g.quant && (next === '+' || next === '*' || next === '{')) throw new RegexError('Nested repetition like (a+)+ is not allowed');
-      if (g && g.quant && stack.length) stack[stack.length - 1].quant = true;
+      const isQuant = next === '+' || next === '*' || next === '{';
+      if (g && (g.quant || g.alt) && isQuant) {
+        throw new RegexError('Nested repetition or quantified alternation like (a+)+ or (a|aa)+ is not allowed');
+      }
+      if (g && stack.length) {
+        if (g.quant || isQuant) stack[stack.length - 1].quant = true;
+        if (g.alt) stack[stack.length - 1].alt = true;
+      }
     } else if ((c === '+' || c === '*' || c === '{') && stack.length) {
       stack[stack.length - 1].quant = true;
     }

@@ -1,8 +1,10 @@
 // Optional stream proxy URL wrapping for multi-IP protection (MediaFlow Proxy / StremThru Proxy).
 
+import { safeHttpUrl } from './config.js';
+
 export function wrapProxyUrl(directUrl, cfg) {
   if (!directUrl || !cfg?.proxyType || !cfg?.proxyUrl) return directUrl;
-  const base = String(cfg.proxyUrl).trim().replace(/\/+$/, '');
+  const base = safeHttpUrl(cfg.proxyUrl);
   if (!base) return directUrl;
   if (cfg.proxyType === 'mediaflow') {
     const pwd = cfg.proxyPassword ? `&api_password=${encodeURIComponent(cfg.proxyPassword)}` : '';
