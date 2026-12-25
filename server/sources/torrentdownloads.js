@@ -1,6 +1,8 @@
 // TorrentDownloads RSS scraper (strong German scene DL/Dub + Hindi coverage).
-import { fetchJson } from '../http.js';
-import { HOUR, decodeXml } from './util.js';
+import { fetchJson, hasCached } from '../http.js';
+import { HOUR, decodeXml, createHostGuard } from './util.js';
+
+const guard = createHostGuard('torrentdownloads', { maxConcurrent: 1, minGapMs: 250, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
 export function parseTorrentDownloadsRss(xml) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
@@ -17,24 +19,17 @@ export function parseTorrentDownloadsRss(xml) {
   return out;
 }
 
-let cooldownUntil = 0;
-
 async function search(query) {
-  if (Date.now() < cooldownUntil) return [];
-  try {
-    const data = await fetchJson(`https://www.torrentdownloads.pro/rss.xml?type=search&search=${encodeURIComponent(query)}`, {
+  const url = `https://www.torrentdownloads.pro/rss.xml?type=search&search=${encodeURIComponent(query)}`;
+  const data = await guard.run(
+    () => fetchJson(url, {
       ttl: HOUR,
       timeout: 6500,
       headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, text/xml, */*' },
-    });
-    return parseTorrentDownloadsRss(data?.raw || '');
-  } catch (err) {
-    if (err.status === 429 || err.status === 503 || err.name === 'AbortError' || err.name === 'TimeoutError') {
-      cooldownUntil = Date.now() + 60_000;
-      return [];
-    }
-    throw err;
-  }
+    }),
+    { bypass: hasCached(url) },
+  );
+  return parseTorrentDownloadsRss(data?.raw || '');
 }
 
 export default {

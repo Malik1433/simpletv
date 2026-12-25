@@ -2,6 +2,7 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { noteInvalidFile } from './unplayable.js';
 import { torboxSearchMode } from './sources/torbox-search.js';
+import { hostGuardSnapshot } from './sources/util.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
 import { getMeta } from './sources/meta.js';
 import { accountTag } from './account-tag.js';
@@ -115,6 +116,9 @@ app.get('/health', openCors, (_req, res) => {
   for (const s of Object.values(sources)) {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
     s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
+  }
+  for (const [id, state] of Object.entries(hostGuardSnapshot())) {
+    sources[id] = { ...(sources[id] || { ok: 0, fail: 0, status: 'degraded' }), ...state };
   }
   res.set('cache-control', 'no-store').json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
 });

@@ -1,6 +1,8 @@
 // LimeTorrents RSS scraper (strong German & Hindi coverage).
-import { fetchJson } from '../http.js';
-import { HOUR, decodeXml } from './util.js';
+import { fetchJson, hasCached } from '../http.js';
+import { HOUR, decodeXml, createHostGuard } from './util.js';
+
+const guard = createHostGuard('limetorrents', { maxConcurrent: 1, minGapMs: 250, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
 export function parseLimeTorrentsRss(xml) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
@@ -21,24 +23,17 @@ export function parseLimeTorrentsRss(xml) {
   return out;
 }
 
-let cooldownUntil = 0;
-
 async function search(query) {
-  if (Date.now() < cooldownUntil) return [];
-  try {
-    const data = await fetchJson(`https://www.limetorrents.fun/searchrss/${encodeURIComponent(query)}/`, {
+  const url = `https://www.limetorrents.fun/searchrss/${encodeURIComponent(query)}/`;
+  const data = await guard.run(
+    () => fetchJson(url, {
       ttl: HOUR,
       timeout: 6500,
       headers: { 'user-agent': 'Mozilla/5.0', accept: 'application/rss+xml, text/xml, */*' },
-    });
-    return parseLimeTorrentsRss(data?.raw || '');
-  } catch (err) {
-    if (err.status === 429 || err.status === 503 || err.name === 'AbortError' || err.name === 'TimeoutError') {
-      cooldownUntil = Date.now() + 60_000;
-      return [];
-    }
-    throw err;
-  }
+    }),
+    { bypass: hasCached(url) },
+  );
+  return parseLimeTorrentsRss(data?.raw || '');
 }
 
 export default {

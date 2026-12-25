@@ -281,12 +281,15 @@ test('TheRarBG, TorrentDownloads, LimeTorrents, and Bitsearch parsers work clean
 
   const bs = parseBitsearchHtml(`
     <a href="magnet:?xt&#x3D;urn:btih:${H1.toUpperCase()}&amp;dn&#x3D;%5Bbitsearch.to%5D%20Inception.2010.German.1080p">Magnet</a>
+    <a href="magnet:?xt&#x3D;urn:btih:${H2.toUpperCase()}&amp;dn&#x3D;%5Bbitsearch.eu%5D%20Dark.S01E01.German.1080p">Magnet2</a>
     <a href="magnet:?xt&#x3D;urn:btih:${H1.toUpperCase()}&amp;dn&#x3D;dup">Dup</a>
   `);
-  assert.equal(bs.length, 1);
+  assert.equal(bs.length, 2);
   assert.equal(bs[0].infoHash, H1);
   assert.equal(bs[0].title, 'Inception.2010.German.1080p');
   assert.equal(bs[0].source, 'Bitsearch');
+  assert.equal(bs[1].infoHash, H2);
+  assert.equal(bs[1].title, 'Dark.S01E01.German.1080p');
 });
 
 test('detectGerman classifies DL/LD/Dub/Original and formatStream displays it clearly', () => {

@@ -1,6 +1,8 @@
 // Bitsearch HTML magnet scraper (strong German & Hindi coverage).
-import { fetchJson } from '../http.js';
-import { HOUR } from './util.js';
+import { fetchJson, hasCached } from '../http.js';
+import { HOUR, createHostGuard } from './util.js';
+
+const guard = createHostGuard('bitsearch', { maxConcurrent: 1, minGapMs: 250, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
 export function parseBitsearchHtml(html) {
   const decoded = String(html || '')
@@ -19,7 +21,7 @@ export function parseBitsearchHtml(html) {
     } catch {
       title = dnRaw;
     }
-    title = title.replace(/^\[bitsearch\.to\]\s*/i, '').trim();
+    title = title.replace(/^\[bitsearch\.(?:to|eu)\]\s*/i, '').trim();
     if (!title) continue;
     seen.add(hash);
     out.push({ infoHash: hash, title, size: 0, seeders: 1, source: 'Bitsearch' });
@@ -28,11 +30,15 @@ export function parseBitsearchHtml(html) {
 }
 
 async function search(query) {
-  const data = await fetchJson(`https://bitsearch.to/search?q=${encodeURIComponent(query)}`, {
-    ttl: HOUR,
-    timeout: 4500,
-    headers: { 'user-agent': 'Mozilla/5.0', accept: 'text/html, */*' },
-  });
+  const url = `https://bitsearch.eu/search?q=${encodeURIComponent(query)}`;
+  const data = await guard.run(
+    () => fetchJson(url, {
+      ttl: HOUR,
+      timeout: 4500,
+      headers: { 'user-agent': 'Mozilla/5.0', accept: 'text/html, */*' },
+    }),
+    { bypass: hasCached(url) },
+  );
   return parseBitsearchHtml(data?.raw || '');
 }
 

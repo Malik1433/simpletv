@@ -3,6 +3,19 @@
 const cache = new Map();
 const inFlight = new Map();
 
+export function hasCached(url) {
+  const hit = cache.get(url);
+  return Boolean(hit && hit.exp > Date.now());
+}
+
+function parseRetryAfterMs(header) {
+  if (!header) return 0;
+  const raw = String(header).trim();
+  if (/^\d+(?:\.\d+)?$/.test(raw)) return Math.max(0, Math.round(Number(raw) * 1000));
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
+}
+
 export async function fetchJson(url, { timeout = 8000, ttl = 0, headers = {}, method = 'GET', body } = {}) {
   const key = method === 'GET' && ttl ? url : null;
   if (key) {
@@ -31,6 +44,8 @@ export async function fetchJson(url, { timeout = 8000, ttl = 0, headers = {}, me
         const err = new Error(`HTTP ${res.status} for ${url.split('?')[0]}`);
         err.status = res.status;
         err.data = data;
+        const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after'));
+        if (retryAfterMs > 0) err.retryAfterMs = retryAfterMs;
         throw err;
       }
       if (key) {

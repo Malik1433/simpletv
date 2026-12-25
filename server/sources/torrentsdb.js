@@ -1,6 +1,8 @@
 // TorrentsDB public Stremio stream scraper (high-yield: 1TamilMV, TGx, 1337x, RARBG).
-import { fetchJson } from '../http.js';
-import { HOUR, parseSizeText } from './util.js';
+import { fetchJson, hasCached } from '../http.js';
+import { HOUR, parseSizeText, createHostGuard } from './util.js';
+
+const guard = createHostGuard('torrentsdb', { maxConcurrent: 1, minGapMs: 300, baseCooldownMs: 90_000, maxCooldownMs: 600_000 });
 
 export function parseTorrentsDbStreams(streams) {
   return (Array.isArray(streams) ? streams : [])
@@ -24,11 +26,15 @@ export function parseTorrentsDbStreams(streams) {
 }
 
 async function search(type, id) {
-  const data = await fetchJson(`https://torrentsdb.com/stream/${type}/${encodeURIComponent(id)}.json`, {
-    ttl: HOUR,
-    timeout: 4000,
-    headers: { 'user-agent': 'Mozilla/5.0' },
-  });
+  const url = `https://torrentsdb.com/stream/${type}/${encodeURIComponent(id)}.json`;
+  const data = await guard.run(
+    () => fetchJson(url, {
+      ttl: HOUR,
+      timeout: 4000,
+      headers: { 'user-agent': 'Mozilla/5.0' },
+    }),
+    { bypass: hasCached(url) },
+  );
   return parseTorrentsDbStreams(data?.streams);
 }
 

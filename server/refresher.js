@@ -4,10 +4,17 @@
 import { findTorrents, SOURCES } from './sources/index.js';
 import { log } from './log.js';
 
-export async function refreshOnce(db, { staleMs = 6 * 3600_000, limit = 10, sources = SOURCES.filter((s) => !s.perUser) } = {}) {
+function pause(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export async function refreshOnce(db, { staleMs = 6 * 3600_000, limit = 5, pauseMs = 0, sources = SOURCES.filter((s) => !s.perUser) } = {}) {
   const ids = db.scrapes.stalePopular({ staleMs, limit });
   let done = 0;
-  for (const { stremId } of ids) {
+  for (let i = 0; i < ids.length; i++) {
+    const { stremId } = ids[i];
     const type = stremId.includes(':') ? 'series' : 'movie';
     try {
       await findTorrents(type, stremId, { sources: sources.filter(s => !s.perUser), db, force: true, requireMetadata: true });
@@ -15,17 +22,18 @@ export async function refreshOnce(db, { staleMs = 6 * 3600_000, limit = 10, sour
     } catch (err) {
       log.warn('[refresh] failed', stremId, err.message);
     }
+    if (pauseMs > 0 && i < ids.length - 1) await pause(pauseMs);
   }
   return done;
 }
 
-export function startRefresher(db, { everyMs = 30 * 60_000, ...opts } = {}) {
+export function startRefresher(db, { everyMs = 30 * 60_000, pauseMs = 4000, ...opts } = {}) {
   let running = false;
   const timer = setInterval(async () => {
     if (running) return;
     running = true;
     try {
-      const n = await refreshOnce(db, opts);
+      const n = await refreshOnce(db, { pauseMs, ...opts });
       if (n) log.info(`[refresh] refreshed ${n} popular ids`);
     } catch {
       log.warn('[refresh] index temporarily unavailable');

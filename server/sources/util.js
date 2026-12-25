@@ -51,3 +51,101 @@ export async function settle(label, run, sourceId = label) {
     observe(`source.${sourceId}`, Date.now() - started);
   }
 }
+
+const guards = new Map();
+const TRANSIENT_STATUSES = new Set([429, 503, 520, 522, 524]);
+
+function isTransientError(err) {
+  return TRANSIENT_STATUSES.has(err?.status) || err?.name === 'AbortError' || err?.name === 'TimeoutError';
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/** Per-host concurrency limiter, polite gap spacer, and exponential 429/timeout cooldown guard. */
+export function createHostGuard(
+  hostId,
+  { maxConcurrent = 1, minGapMs = 150, baseCooldownMs = 60_000, maxCooldownMs = 300_000, now = Date.now } = {},
+) {
+  let active = 0;
+  const queue = [];
+  let lastSuccessAt = 0;
+  let cooldownUntil = 0;
+  let strikes = 0;
+
+  const throwCooldown = () => {
+    if (cooldownUntil - now() > 0) {
+      inc('source.cooldown_skip');
+      const err = new Error(`${hostId} cooling down`);
+      err.code = 'SEARCH_COOLDOWN';
+      throw err;
+    }
+  };
+
+  const guard = {
+    async run(fn, { bypass = false } = {}) {
+      if (bypass) return fn();
+      throwCooldown();
+      if (active >= maxConcurrent) {
+        await new Promise((resolve) => queue.push(resolve));
+      }
+      active++;
+      try {
+        throwCooldown();
+        if (minGapMs > 0 && lastSuccessAt > 0) {
+          const wait = lastSuccessAt + minGapMs - now();
+          if (wait > 0) {
+            await sleep(wait);
+            throwCooldown();
+          }
+        }
+        const result = await fn();
+        strikes = 0;
+        lastSuccessAt = now();
+        return result;
+      } catch (err) {
+        if (isTransientError(err)) {
+          strikes = Math.min(strikes + 1, 6);
+          const backoff = Math.min(maxCooldownMs, baseCooldownMs * (2 ** (strikes - 1)));
+          const waitMs = Math.min(maxCooldownMs * 2, Math.max(backoff, Number(err?.retryAfterMs) || 0));
+          cooldownUntil = now() + waitMs;
+        }
+        throw err;
+      } finally {
+        active--;
+        const next = queue.shift();
+        if (next) next();
+      }
+    },
+    state() {
+      return {
+        cooldownSec: Math.max(0, Math.ceil((cooldownUntil - now()) / 1000)),
+        strikes,
+      };
+    },
+    reset() {
+      cooldownUntil = 0;
+      strikes = 0;
+      lastSuccessAt = 0;
+    },
+  };
+
+  if (hostId) guards.set(hostId, guard);
+  return guard;
+}
+
+export function hostGuardSnapshot() {
+  const out = {};
+  for (const [id, g] of guards) {
+    const s = g.state();
+    if (s.cooldownSec > 0) out[id] = s;
+  }
+  return out;
+}
+
+export function resetHostGuards() {
+  for (const g of guards.values()) g.reset();
+}

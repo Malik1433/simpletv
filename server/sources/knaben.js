@@ -1,14 +1,17 @@
 // Knaben meta-search (TPB, 1337x, Nyaa and more), by title.
 import { fetchJson, memo } from '../http.js';
+import { createHostGuard } from './util.js';
+
+const guard = createHostGuard('knaben', { maxConcurrent: 2, minGapMs: 0, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
 const search = memo(15 * 60_000, async (query) => {
-  const data = await fetchJson('https://api.knaben.org/v1', {
+  const data = await guard.run(() => fetchJson('https://api.knaben.org/v1', {
     method: 'POST',
     ttl: 0,
     timeout: 3500,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ search_type: '100%', search_field: 'title', query, order_by: 'seeders', order_direction: 'desc', size: 100, hide_unsafe: true, hide_xxx: true }),
-  });
+  }));
   return (data?.hits || [])
     .filter((t) => t.hash)
     .map((t) => ({

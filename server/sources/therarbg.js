@@ -1,6 +1,8 @@
 // TheRarBG JSON API scraper (movies/series by IMDb + targeted German & Hindi queries).
-import { fetchJson } from '../http.js';
-import { HOUR } from './util.js';
+import { fetchJson, hasCached } from '../http.js';
+import { HOUR, createHostGuard } from './util.js';
+
+const guard = createHostGuard('therarbg', { maxConcurrent: 2, minGapMs: 100, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
 export function parseTheRarbg(data) {
   const rows = Array.isArray(data?.results) ? data.results : [];
@@ -16,11 +18,15 @@ export function parseTheRarbg(data) {
 }
 
 async function search(query) {
-  const data = await fetchJson(`https://therarbg.to/get-posts/keywords:${encodeURIComponent(query)}/?format=json`, {
-    ttl: HOUR,
-    timeout: 4500,
-    headers: { 'user-agent': 'Mozilla/5.0' },
-  });
+  const url = `https://therarbg.to/get-posts/keywords:${encodeURIComponent(query)}/?format=json`;
+  const data = await guard.run(
+    () => fetchJson(url, {
+      ttl: HOUR,
+      timeout: 4500,
+      headers: { 'user-agent': 'Mozilla/5.0' },
+    }),
+    { bypass: hasCached(url) },
+  );
   return parseTheRarbg(data);
 }
 
