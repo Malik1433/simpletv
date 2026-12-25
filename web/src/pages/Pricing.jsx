@@ -20,7 +20,17 @@ export function Pricing({ toast }) {
   }, []);
 
   const activePlan = me?.subscription?.active ? me.subscription.plan : '';
-  const billingEnabled = billing?.billingEnabled === true;
+  const billingEnabled = Boolean(
+    billing?.billingEnabled
+    || billing?.gateways?.stripe
+    || billing?.gateways?.lemonsqueezy
+    || billing?.gateways?.nowpayments,
+  );
+  const cryptoOnly = Boolean(
+    billing?.gateways?.nowpayments
+    && !billing?.gateways?.stripe
+    && !billing?.gateways?.lemonsqueezy,
+  );
 
   const defaultPlans = [
     {
@@ -115,6 +125,10 @@ export function Pricing({ toast }) {
             {me?.user ? 'Redeem invite code' : 'Sign in to redeem'}
           </a>
         </div>
+      ) : cryptoOnly ? (
+        <div className="notice" role="status">
+          Instant crypto checkout (USDT, LTC, BTC &amp; more) is enabled via <b>NOWPayments</b> — your plan activates automatically after confirmation.
+        </div>
       ) : null}
 
       <section className="pricing-grid" aria-label="Subscription plans">
@@ -141,7 +155,7 @@ export function Pricing({ toast }) {
                   disabled={busyPlan === p.id || isCurrent}
                   onClick={() => subscribe(p.id)}
                 >
-                  {isCurrent ? 'Active' : busyPlan === p.id ? 'Opening…' : `Choose ${p.name}`}
+                  {isCurrent ? 'Active' : busyPlan === p.id ? 'Opening…' : cryptoOnly ? 'Pay with Crypto' : `Choose ${p.name}`}
                 </button>
               ) : (
                 <span className={`badge ${isCurrent ? 'badge-ok' : ''}`} style={{ alignSelf: 'flex-start' }}>

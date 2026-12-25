@@ -32,7 +32,8 @@ import {
   registerUser, loginUser, getSessionUser, logoutUser, rotateApiKey, verifyApiKey, isUserActive,
   exportUserData, deleteUserAccount,
   redeemInvite, checkAdminSecret, adminGrant, adminCreateInvite,
-  checkoutCapabilities, createCheckout, handleStripeWebhook, handleLemonWebhook,
+  getNowPaymentsPublicStatus, adminSaveNowPayments,
+  checkoutCapabilities, createCheckout, handleStripeWebhook, handleLemonWebhook, handleNowPaymentsWebhook,
 } from './billing.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -161,6 +162,15 @@ app.post('/api/billing/lemonsqueezy/webhook', express.raw({ type: 'application/j
   }
 });
 
+app.post('/api/billing/nowpayments/webhook', express.raw({ type: 'application/json', limit: '256kb' }), (req, res) => {
+  try {
+    const out = handleNowPaymentsWebhook(req.body.toString('utf8'), req.headers['x-nowpayments-sig']);
+    res.json(out);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message });
+  }
+});
+
 // ---------------- stored configs, auth, billing & admin API ----------------
 const api = express.Router();
 api.use(express.json({ limit: '32kb' }));
@@ -180,7 +190,9 @@ api.get('/info', (_req, res) => {
 });
 
 api.get('/billing/plans', (_req, res) => {
-  res.json({ plans: Object.values(PLANS), gateways: checkoutCapabilities() });
+  const gateways = checkoutCapabilities();
+  const billingEnabled = Boolean(gateways.stripe || gateways.lemonsqueezy || gateways.nowpayments);
+  res.json({ plans: Object.values(PLANS), gateways, billingEnabled });
 });
 
 api.post('/auth/register', authLimit, (req, res) => {
@@ -288,7 +300,14 @@ api.get('/admin/overview', authLimit, (req, res) => {
     users: db.users.listWithSubs(100),
     invites: db.invites.list(50),
     events: db.paymentEvents.listRecent(30),
+    payments: { nowpayments: getNowPaymentsPublicStatus(baseUrl(req)) },
   });
+});
+
+api.put('/admin/payments/nowpayments', authLimit, (req, res) => {
+  checkAdminSecret(req);
+  const nowpayments = adminSaveNowPayments(req.body || {}, baseUrl(req));
+  res.json({ nowpayments });
 });
 
 api.post('/admin/grant', authLimit, (req, res) => {

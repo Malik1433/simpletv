@@ -2,7 +2,7 @@
 
 import crypto from 'node:crypto';
 import { getDb } from './db.js';
-import { hashPassword, verifyPassword } from './secure-config.js';
+import { hashPassword, verifyPassword, encrypt, decrypt, maskKey, isMasked } from './secure-config.js';
 import { log } from './log.js';
 
 export const PLANS = {
@@ -241,11 +241,80 @@ export function adminCreateInvite({ plan = 'yearly', days = 365, maxUses = 1 }) 
   return { code, plan, days: d, maxUses: Math.max(1, Number(maxUses) || 1) };
 }
 
+// ---------------- Encrypted Payment Settings (Admin Panel) ----------------
+const NP_SETTING_KEY = 'nowpayments';
+const NP_AAD = 'setting:nowpayments';
+
+function readStoredNowPayments() {
+  try {
+    const row = getDb().settings.get(NP_SETTING_KEY);
+    if (!row?.blob) return null;
+    const parsed = decrypt(row.blob, NP_AAD);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err) {
+    log.warn('[billing] failed to read NOWPayments settings', err.message);
+    return null;
+  }
+}
+
+function getNowPaymentsConfig() {
+  const stored = readStoredNowPayments();
+  const envApiKey = String(process.env.NOWPAYMENTS_API_KEY || '').trim();
+  const envIpnSecret = String(process.env.NOWPAYMENTS_IPN_SECRET || '').trim();
+  const storedApiKey = String(stored?.apiKey || '').trim();
+  const storedIpnSecret = String(stored?.ipnSecret || '').trim();
+  const apiKey = storedApiKey || envApiKey;
+  const ipnSecret = storedIpnSecret || envIpnSecret;
+  const sandbox = typeof stored?.sandbox === 'boolean' ? stored.sandbox : process.env.NOWPAYMENTS_SANDBOX === 'true';
+  const source = (storedApiKey || storedIpnSecret) ? 'admin' : (envApiKey || envIpnSecret) ? 'env' : 'none';
+  return { apiKey, ipnSecret, sandbox, source };
+}
+
+export function getNowPaymentsPublicStatus(origin = '') {
+  const cfg = getNowPaymentsConfig();
+  return {
+    configured: Boolean(cfg.apiKey && cfg.ipnSecret),
+    hasApiKey: Boolean(cfg.apiKey),
+    hasIpnSecret: Boolean(cfg.ipnSecret),
+    apiKeyMasked: maskKey(cfg.apiKey),
+    ipnSecretMasked: maskKey(cfg.ipnSecret),
+    sandbox: Boolean(cfg.sandbox),
+    source: cfg.source,
+    webhookUrl: origin ? `${origin.replace(/\/+$/, '')}/api/billing/nowpayments/webhook` : '/api/billing/nowpayments/webhook',
+  };
+}
+
+export function adminSaveNowPayments({ apiKey, ipnSecret, sandbox, clear = false } = {}, origin = '') {
+  const db = getDb();
+  if (clear === true) {
+    db.settings.remove(NP_SETTING_KEY);
+    return getNowPaymentsPublicStatus(origin);
+  }
+  const prev = readStoredNowPayments() || { apiKey: '', ipnSecret: '', sandbox: false };
+  const next = {
+    apiKey: String(prev.apiKey || '').trim(),
+    ipnSecret: String(prev.ipnSecret || '').trim(),
+    sandbox: Boolean(prev.sandbox),
+  };
+  if (apiKey !== undefined && !isMasked(apiKey)) next.apiKey = String(apiKey).trim();
+  if (ipnSecret !== undefined && !isMasked(ipnSecret)) next.ipnSecret = String(ipnSecret).trim();
+  if (typeof sandbox === 'boolean') next.sandbox = sandbox;
+
+  if (!next.apiKey && !next.ipnSecret) {
+    db.settings.remove(NP_SETTING_KEY);
+  } else {
+    db.settings.set(NP_SETTING_KEY, encrypt(next, NP_AAD));
+  }
+  return getNowPaymentsPublicStatus(origin);
+}
+
 // ---------------- Checkout & Webhooks ----------------
 export function checkoutCapabilities() {
   const stripeReady = Boolean(process.env.STRIPE_SECRET_KEY && (process.env.STRIPE_PRICE_MONTHLY || process.env.STRIPE_PRICE_YEARLY || process.env.STRIPE_PRICE_LIFETIME));
   const lemonReady = Boolean(process.env.LEMONSQUEEZY_API_KEY && process.env.LEMONSQUEEZY_STORE_ID && (process.env.LEMONSQUEEZY_VARIANT_MONTHLY || process.env.LEMONSQUEEZY_VARIANT_YEARLY || process.env.LEMONSQUEEZY_VARIANT_LIFETIME));
-  return { stripe: stripeReady, lemonsqueezy: lemonReady };
+  const np = getNowPaymentsConfig();
+  const npReady = Boolean(np.apiKey && np.ipnSecret);
+  return { stripe: stripeReady, lemonsqueezy: lemonReady, nowpayments: npReady };
 }
 
 export async function createCheckout({ user, planId, gateway, origin }) {
@@ -306,9 +375,35 @@ export async function createCheckout({ user, planId, gateway, origin }) {
     return { url, gateway: 'lemonsqueezy' };
   }
 
+  if (gateway === 'nowpayments' || !gateway) {
+    const np = getNowPaymentsConfig();
+    if (np.apiKey && np.ipnSecret) {
+      const base = np.sandbox ? 'https://api-sandbox.nowpayments.io' : 'https://api.nowpayments.io';
+      const orderId = `dc:${user.id}:${planId}:${crypto.randomBytes(6).toString('hex')}`;
+      const res = await fetch(`${base}/v1/invoice`, {
+        method: 'POST',
+        headers: { 'x-api-key': np.apiKey, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          price_amount: Number((plan.priceCents / 100).toFixed(2)),
+          price_currency: 'usd',
+          order_id: orderId,
+          order_description: `DebridCore ${plan.name} Plan`,
+          ipn_callback_url: `${origin}/api/billing/nowpayments/webhook`,
+          success_url: `${origin}/#account`,
+          cancel_url: `${origin}/#pricing`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.invoice_url) {
+        throw new AuthError(data?.message || 'NOWPayments checkout failed.', 502);
+      }
+      return { url: data.invoice_url, gateway: 'nowpayments' };
+    }
+  }
+
   return {
     manual: true,
-    message: 'Card checkout is not connected yet. Redeem an invite code or ask the admin to activate your account.',
+    message: 'Payment checkout is not connected yet. Redeem an invite code or ask the admin to activate your account.',
   };
 }
 
@@ -393,6 +488,69 @@ export function handleLemonWebhook(rawBody, sigHeader) {
     } else if (ev === 'subscription_cancelled' || ev === 'subscription_expired') {
       db.subscriptions.upsert({ userId, plan: planId, status: 'expired', expiresAt: Date.now() - 1000, provider: 'lemonsqueezy' });
     }
+  }
+  return { ok: true };
+}
+
+function sortKeysDeep(value) {
+  if (Array.isArray(value)) return value.map(sortKeysDeep);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const k of Object.keys(value).sort()) out[k] = sortKeysDeep(value[k]);
+    return out;
+  }
+  return value;
+}
+
+export function verifyNowPaymentsSignature(payloadObj, sigHeader, secret) {
+  if (!payloadObj || typeof payloadObj !== 'object' || !sigHeader || !secret) return false;
+  const expected = crypto.createHmac('sha512', secret).update(JSON.stringify(sortKeysDeep(payloadObj))).digest('hex');
+  const a = Buffer.from(expected);
+  const b = Buffer.from(String(sigHeader).trim().toLowerCase());
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+export function handleNowPaymentsWebhook(rawBody, sigHeader) {
+  const secret = getNowPaymentsConfig().ipnSecret;
+  let event;
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    throw new AuthError('Invalid NOWPayments payload.', 400);
+  }
+  if (!secret || !verifyNowPaymentsSignature(event, sigHeader, secret)) {
+    throw new AuthError('Invalid NOWPayments signature.', 400);
+  }
+  const status = String(event.payment_status || '').toLowerCase();
+  if (status !== 'confirmed' && status !== 'finished') {
+    return { ok: true, ignored: true, status };
+  }
+  const parts = String(event.order_id || '').split(':');
+  const userId = parts[1] || '';
+  const planId = parts[2] || '';
+  if (parts[0] !== 'dc' || !userId || !PLANS[planId]) {
+    throw new AuthError('Invalid order_id.', 400);
+  }
+  const minAmount = (PLANS[planId].priceCents / 100) - 0.01;
+  if (String(event.price_currency || '').toLowerCase() !== 'usd' || !(Number(event.price_amount) >= minAmount)) {
+    throw new AuthError('Payment amount mismatch.', 400);
+  }
+  const eventId = `np_${event.payment_id || event.invoice_id || event.order_id}`;
+  const db = getDb();
+  if (!db.paymentEvents.recordOnce(eventId, 'nowpayments', userId, { status, orderId: event.order_id, priceAmount: event.price_amount })) {
+    return { duplicate: true };
+  }
+  if (db.users.getById(userId)) {
+    const days = PLANS[planId].days;
+    const expiresAt = days ? Date.now() + (days + 2) * DAY_MS : null;
+    db.subscriptions.upsert({
+      userId,
+      plan: planId,
+      status: 'active',
+      expiresAt,
+      provider: 'nowpayments',
+      externalSubId: String(event.payment_id || event.invoice_id || ''),
+    });
   }
   return { ok: true };
 }

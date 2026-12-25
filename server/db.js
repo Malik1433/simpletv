@@ -135,6 +135,14 @@ export const MIGRATIONS = [
     created_at INTEGER NOT NULL
   );
   `,
+  // 7: encrypted server-wide settings managed from the admin panel (e.g. payment gateway keys).
+  `
+  CREATE TABLE app_settings (
+    key        TEXT PRIMARY KEY,
+    blob       TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  `,
 ];
 
 function migrate(db) {
@@ -453,6 +461,21 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       },
       list(limit = 50) {
         return db.prepare('SELECT code, plan, days, max_uses AS maxUses, uses, created_at AS createdAt FROM invite_codes ORDER BY created_at DESC LIMIT ?').all(limit);
+      },
+    },
+
+    settings: {
+      get(key) {
+        return db.prepare('SELECT blob, updated_at AS updatedAt FROM app_settings WHERE key = ?').get(key) || null;
+      },
+      set(key, blob, now = Date.now()) {
+        db.prepare(`
+          INSERT INTO app_settings (key, blob, updated_at) VALUES (?, ?, ?)
+          ON CONFLICT(key) DO UPDATE SET blob = excluded.blob, updated_at = excluded.updated_at
+        `).run(key, blob, now);
+      },
+      remove(key) {
+        db.prepare('DELETE FROM app_settings WHERE key = ?').run(key);
       },
     },
   };

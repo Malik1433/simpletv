@@ -7,6 +7,9 @@ import {
   verifyApiKey, redeemInvite, adminGrant, adminCreateInvite,
   verifyStripeSignature, getSessionUser,
   exportUserData, deleteUserAccount, pruneAuthData,
+  checkoutCapabilities, createCheckout,
+  adminSaveNowPayments, getNowPaymentsPublicStatus,
+  verifyNowPaymentsSignature, handleNowPaymentsWebhook,
   handleStripeWebhook, handleLemonWebhook,
 } from './billing.js';
 
@@ -135,4 +138,94 @@ test('exportUserData omits secrets, deleteUserAccount removes user data, and pru
   const evtRow = db.raw.prepare('SELECT user_id, payload FROM payment_events WHERE event_id = ?').get(`evt_new_${now}`);
   assert.equal(evtRow.user_id, null);
   assert.equal(evtRow.payload, null);
+});
+
+test('NOWPayments encrypted admin settings, checkout invoice, HMAC-SHA512 verification, and idempotent webhook', async (t) => {
+  const { getDb } = await import('./db.js');
+  const db = getDb();
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    adminSaveNowPayments({ clear: true });
+  });
+
+  // Save keys via admin helper -> encrypted at rest, masked on read
+  const saved = adminSaveNowPayments(
+    { apiKey: 'np_test_apikey_1234', ipnSecret: 'np_test_ipn_5678', sandbox: true },
+    'https://addon.example.com',
+  );
+  assert.equal(saved.configured, true);
+  assert.equal(saved.source, 'admin');
+  assert.equal(saved.sandbox, true);
+  assert.equal(saved.apiKeyMasked, '••••••••1234');
+  assert.equal(saved.ipnSecretMasked, '••••••••5678');
+  assert.equal(saved.webhookUrl, 'https://addon.example.com/api/billing/nowpayments/webhook');
+  assert.equal(checkoutCapabilities().nowpayments, true);
+
+  const row = db.settings.get('nowpayments');
+  assert.ok(row?.blob && !row.blob.includes('np_test_apikey_1234') && !row.blob.includes('np_test_ipn_5678'));
+
+  // Masked save preserves existing secrets
+  const kept = adminSaveNowPayments({ apiKey: '••••••••1234', ipnSecret: '••••••••5678', sandbox: false });
+  assert.equal(kept.configured, true);
+  assert.equal(kept.sandbox, false);
+  assert.equal(getNowPaymentsPublicStatus().apiKeyMasked, '••••••••1234');
+
+  // Checkout creates invoice with x-api-key and expected USD price
+  const email = `crypto_${Date.now()}@example.com`;
+  const reg = registerUser(email, 'strongpass123');
+  let sentCall = null;
+  globalThis.fetch = async (url, init) => {
+    sentCall = { url: String(url), init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ invoice_url: 'https://nowpayments.io/payment/?iid=999' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const co = await createCheckout({
+    user: { id: reg.user.id, email },
+    planId: 'yearly',
+    gateway: 'nowpayments',
+    origin: 'https://addon.example.com',
+  });
+  assert.equal(co.gateway, 'nowpayments');
+  assert.equal(co.url, 'https://nowpayments.io/payment/?iid=999');
+  assert.equal(sentCall.url, 'https://api.nowpayments.io/v1/invoice');
+  assert.equal(sentCall.init.headers['x-api-key'], 'np_test_apikey_1234');
+  assert.equal(sentCall.body.price_amount, 9.99);
+  assert.equal(sentCall.body.price_currency, 'usd');
+  assert.equal(sentCall.body.ipn_callback_url, 'https://addon.example.com/api/billing/nowpayments/webhook');
+  assert.ok(sentCall.body.order_id.startsWith(`dc:${reg.user.id}:yearly:`));
+
+  // Signature verification sorts keys recursively
+  const sortDeep = (v) => (Array.isArray(v) ? v.map(sortDeep) : v && typeof v === 'object'
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sortDeep(v[k])]))
+    : v);
+  const sign = (obj) => crypto.createHmac('sha512', 'np_test_ipn_5678').update(JSON.stringify(sortDeep(obj))).digest('hex');
+
+  const nested = { z: 1, a: { b: 2, a: 3 } };
+  assert.equal(verifyNowPaymentsSignature(nested, sign(nested), 'np_test_ipn_5678'), true);
+  assert.equal(verifyNowPaymentsSignature({ ...nested, z: 2 }, sign(nested), 'np_test_ipn_5678'), false);
+
+  // Intermediate status ignored
+  const waiting = { payment_status: 'waiting', payment_id: 'pay_1', order_id: sentCall.body.order_id, price_amount: 9.99, price_currency: 'usd' };
+  assert.equal(handleNowPaymentsWebhook(JSON.stringify(waiting), sign(waiting)).ignored, true);
+  assert.equal(verifyApiKey(reg.apiKey).active, false);
+
+  // Underpaid amount rejected
+  const low = { payment_status: 'confirmed', payment_id: 'pay_low', order_id: `dc:${reg.user.id}:lifetime:abc`, price_amount: 2.99, price_currency: 'usd' };
+  assert.throws(() => handleNowPaymentsWebhook(JSON.stringify(low), sign(low)), /amount mismatch/i);
+
+  // Confirmed activates subscription; follow-up finished with same payment_id is duplicate/idempotent
+  const okEvent = { payment_status: 'confirmed', payment_id: 'pay_ok_1', order_id: sentCall.body.order_id, price_amount: 9.99, price_currency: 'usd' };
+  assert.equal(handleNowPaymentsWebhook(JSON.stringify(okEvent), sign(okEvent)).ok, true);
+  assert.equal(verifyApiKey(reg.apiKey).active, true);
+  assert.equal(verifyApiKey(reg.apiKey).plan, 'yearly');
+
+  const finEvent = { ...okEvent, payment_status: 'finished' };
+  assert.equal(handleNowPaymentsWebhook(JSON.stringify(finEvent), sign(finEvent)).duplicate, true);
+
+  // Clear removes stored keys
+  assert.equal(adminSaveNowPayments({ clear: true }).configured, false);
+  assert.equal(checkoutCapabilities().nowpayments, false);
 });

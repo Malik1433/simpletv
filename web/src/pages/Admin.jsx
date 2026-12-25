@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { SecretInput } from '../components/ui.jsx';
+import { Check, SecretInput } from '../components/ui.jsx';
 
 export function Admin({ toast }) {
   const [secret, setSecret] = useState('');
@@ -22,6 +22,11 @@ export function Admin({ toast }) {
   const [invPlan, setInvPlan] = useState('yearly');
   const [invDays, setInvDays] = useState('365');
   const [invUses, setInvUses] = useState('1');
+  const [npApiKey, setNpApiKey] = useState('');
+  const [npIpnSecret, setNpIpnSecret] = useState('');
+  const [npSandbox, setNpSandbox] = useState(false);
+  const [npError, setNpError] = useState('');
+  const [npBusy, setNpBusy] = useState(false);
 
   const safeJson = (res) => res.json().catch(() => ({}));
 
@@ -36,6 +41,10 @@ export function Admin({ toast }) {
         throw new Error(msg);
       }
       setData(json);
+      const np = json.payments?.nowpayments;
+      setNpApiKey(np?.apiKeyMasked || '');
+      setNpIpnSecret(np?.ipnSecretMasked || '');
+      setNpSandbox(Boolean(np?.sandbox));
     } catch (err) {
       setError(err.message);
       setData(null);
@@ -138,6 +147,55 @@ export function Admin({ toast }) {
       setInvError(err.message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const saveNowPayments = async (e) => {
+    e.preventDefault();
+    setNpError('');
+    setNpBusy(true);
+    try {
+      const res = await fetch('/api/admin/payments/nowpayments', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ apiKey: npApiKey, ipnSecret: npIpnSecret, sandbox: npSandbox }),
+      });
+      const json = await safeJson(res);
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      const np = json.nowpayments;
+      setNpApiKey(np?.apiKeyMasked || '');
+      setNpIpnSecret(np?.ipnSecretMasked || '');
+      setNpSandbox(Boolean(np?.sandbox));
+      setData((prev) => (prev ? { ...prev, payments: { ...(prev.payments || {}), nowpayments: np } } : prev));
+      toast('NOWPayments settings saved');
+    } catch (err) {
+      setNpError(err.message);
+    } finally {
+      setNpBusy(false);
+    }
+  };
+
+  const clearNowPayments = async () => {
+    setNpError('');
+    setNpBusy(true);
+    try {
+      const res = await fetch('/api/admin/payments/nowpayments', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ clear: true }),
+      });
+      const json = await safeJson(res);
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      const np = json.nowpayments;
+      setNpApiKey(np?.apiKeyMasked || '');
+      setNpIpnSecret(np?.ipnSecretMasked || '');
+      setNpSandbox(Boolean(np?.sandbox));
+      setData((prev) => (prev ? { ...prev, payments: { ...(prev.payments || {}), nowpayments: np } } : prev));
+      toast('NOWPayments disabled');
+    } catch (err) {
+      setNpError(err.message);
+    } finally {
+      setNpBusy(false);
     }
   };
 
@@ -268,6 +326,61 @@ export function Admin({ toast }) {
             <button type="submit" className="btn btn-blue" disabled={busy}>{busy ? 'Creating…' : 'Create invite code'}</button>
           </form>
         </div>
+
+        <form className="form" noValidate onSubmit={saveNowPayments} style={{ borderTopWidth: '1px', paddingTop: '1.25rem', marginBottom: '1.5rem' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h2 className="label label-lg" style={{ margin: 0 }}>Crypto Checkout (NOWPayments)</h2>
+            <span className={`badge ${data.payments?.nowpayments?.configured ? 'badge-ok' : ''}`}>
+              {data.payments?.nowpayments?.configured ? (data.payments?.nowpayments?.sandbox ? 'Active · Sandbox' : 'Active') : 'Not configured'}
+            </span>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            Paste your NOWPayments API Key and IPN Secret Key below. Keys are encrypted at rest with AES-256-GCM and take effect immediately without restarting the server.
+          </p>
+          <div className="field-tight">
+            <span className="label">IPN Webhook URL (paste into NOWPayments IPN settings)</span>
+            <div className="key-box">
+              <code>{data.payments?.nowpayments?.webhookUrl || '/api/billing/nowpayments/webhook'}</code>
+              <button type="button" className="btn btn-ghost" style={{ width: 'auto' }} onClick={() => copyCode(data.payments?.nowpayments?.webhookUrl || '')}>Copy</button>
+            </div>
+          </div>
+          <div className="grid-2">
+            <div className="field-tight">
+              <label className="label" htmlFor="np_api_key">NOWPayments API Key</label>
+              <SecretInput
+                id="np_api_key"
+                placeholder="Enter NOWPayments API Key"
+                value={npApiKey}
+                disabled={npBusy}
+                onChange={(e) => { setNpApiKey(e.target.value); setNpError(''); }}
+              />
+            </div>
+            <div className="field-tight">
+              <label className="label" htmlFor="np_ipn_secret">IPN Secret Key</label>
+              <SecretInput
+                id="np_ipn_secret"
+                placeholder="Enter NOWPayments IPN Secret"
+                value={npIpnSecret}
+                disabled={npBusy}
+                onChange={(e) => { setNpIpnSecret(e.target.value); setNpError(''); }}
+              />
+            </div>
+          </div>
+          <Check id="np_sandbox" checked={npSandbox} onChange={setNpSandbox}>
+            Sandbox mode (for testing with test coins)
+          </Check>
+          {npError && <p className="err" role="alert">{npError}</p>}
+          <div className="hero-actions" style={{ marginTop: 0 }}>
+            <button id="np-save-btn" type="submit" className="btn btn-blue" style={{ width: 'auto' }} disabled={npBusy}>
+              {npBusy ? 'Saving…' : 'Save settings'}
+            </button>
+            {data.payments?.nowpayments?.hasApiKey || data.payments?.nowpayments?.hasIpnSecret ? (
+              <button id="np-clear-btn" type="button" className="btn btn-ghost" style={{ width: 'auto' }} disabled={npBusy} onClick={clearNowPayments}>
+                Clear / disable
+              </button>
+            ) : null}
+          </div>
+        </form>
 
         <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
           <h2 className="label label-lg" style={{ margin: 0 }}>Users ({filteredUsers.length})</h2>

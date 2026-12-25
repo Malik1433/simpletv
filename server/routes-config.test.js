@@ -200,3 +200,51 @@ test('GDPR export and password-confirmed account deletion over HTTP', async () =
   const meAfter = await (await call('GET', '/api/auth/me', undefined, authHeaders)).json();
   assert.equal(meAfter.user, null);
 });
+
+test('admin NOWPayments settings encrypt keys, flip billingEnabled, and gate webhook by HMAC-SHA512', async (t) => {
+  const crypto = await import('node:crypto');
+  const prevSecret = process.env.ADMIN_SECRET;
+  process.env.ADMIN_SECRET = 'test-admin-secret-np';
+  t.after(() => {
+    if (prevSecret === undefined) delete process.env.ADMIN_SECRET;
+    else process.env.ADMIN_SECRET = prevSecret;
+  });
+
+  const ip = { 'x-real-ip': '203.0.113.95' };
+  const adminHeaders = { ...ip, 'x-admin-secret': 'test-admin-secret-np' };
+
+  assert.equal((await call('PUT', '/api/admin/payments/nowpayments', { apiKey: 'k', ipnSecret: 's' }, ip)).status, 403);
+
+  const saved = await call('PUT', '/api/admin/payments/nowpayments', {
+    apiKey: 'NP_LIVE_KEY_9999',
+    ipnSecret: 'NP_IPN_SEC_8888',
+    sandbox: false,
+  }, adminHeaders);
+  assert.equal(saved.status, 200);
+  const savedJson = await saved.json();
+  assert.equal(savedJson.nowpayments.configured, true);
+  assert.equal(savedJson.nowpayments.apiKeyMasked, '••••••••9999');
+  assert.equal(savedJson.nowpayments.ipnSecretMasked, '••••••••8888');
+
+  const plans = await (await call('GET', '/api/billing/plans', undefined, ip)).json();
+  assert.equal(plans.billingEnabled, true);
+  assert.equal(plans.gateways.nowpayments, true);
+
+  // Bad signature rejected
+  assert.equal((await call('POST', '/api/billing/nowpayments/webhook', { payment_status: 'waiting' }, ip)).status, 400);
+
+  // Valid HMAC-SHA512 signature accepted (non-final status ignored cleanly)
+  const payload = { payment_status: 'waiting', payment_id: 'np_route_1', order_id: 'dc:u_missing:yearly:abc' };
+  const sorted = JSON.stringify(Object.fromEntries(Object.keys(payload).sort().map((k) => [k, payload[k]])));
+  const sig = crypto.createHmac('sha512', 'NP_IPN_SEC_8888').update(sorted).digest('hex');
+  const wh = await call('POST', '/api/billing/nowpayments/webhook', payload, { ...ip, 'x-nowpayments-sig': sig });
+  assert.equal(wh.status, 200);
+  assert.equal((await wh.json()).ignored, true);
+
+  // Clear disables gateway again
+  const cleared = await call('PUT', '/api/admin/payments/nowpayments', { clear: true }, adminHeaders);
+  assert.equal(cleared.status, 200);
+  const plansAfter = await (await call('GET', '/api/billing/plans', undefined, ip)).json();
+  assert.equal(plansAfter.billingEnabled, false);
+  assert.equal(plansAfter.gateways.nowpayments, false);
+});
