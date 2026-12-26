@@ -122,3 +122,11 @@ test('accepts compact multi-episode packs and German Staffel/Folge season marker
   assert.equal(matchesTitle('Dark.Staffel.1.German.1080p.WEB-DL', { name: 'Dark' }, 'series'), true);
   assert.equal(matchesTitle('Dark.Folge.01.German.1080p.WEB-DL', { name: 'Dark' }, 'series'), true);
 });
+
+test('episodeAvailable allows same-day timezone/early drops within 24h while blocking later future episodes', () => {
+  const now = Date.parse('2026-12-26T00:15:00Z');
+  const soon = { name: 'Harry Potter', videos: [{ season: 1, episode: 1, released: '2026-12-26T04:00:00Z' }] };
+  const later = { name: 'Harry Potter', videos: [{ season: 1, episode: 3, released: '2026-12-29T04:00:00Z' }] };
+  assert.equal(episodeAvailable(soon, 'tt13918446:1:1', now), true);
+  assert.equal(episodeAvailable(later, 'tt13918446:1:3', now), false);
+});

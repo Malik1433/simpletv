@@ -45,6 +45,8 @@ export function validContentId(type,id) {
     type === 'series' && /^tt\d+:\d{1,3}:[1-9]\d{0,3}$/.test(id);
 }
 
+const RELEASE_GRACE_MS = 24 * 3600_000;
+
 export function episodeAvailable(meta, id, now = Date.now()) {
   const [imdb, season, episode] = id.split(':');
   if (season == null) return true;
@@ -57,7 +59,7 @@ export function episodeAvailable(meta, id, now = Date.now()) {
     (!v.id || !/^tt\d+:/.test(v.id) || v.id.startsWith(imdb + ':'))));
   if (!video) return false;
   const released = Date.parse(video.released || '');
-  return !Number.isFinite(released) || released <= now;
+  return !Number.isFinite(released) || released <= now + RELEASE_GRACE_MS;
 }
 
 export function fileMatchesContent(file, meta, type) {
