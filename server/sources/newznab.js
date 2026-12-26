@@ -62,8 +62,6 @@ export function usenetAltHashes(rawUrl, title = '', primaryHash = '') {
   const cleanTitle = String(title || '').trim();
   if (cleanTitle) {
     out.add(md5(cleanTitle));
-    out.add(md5(cleanTitle.toLowerCase()));
-    out.add(md5(cleanTitle.replace(/\./g, ' ')));
   }
   const cleanUrl = String(rawUrl || '').trim();
   if (cleanUrl) {

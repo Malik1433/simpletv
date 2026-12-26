@@ -22,7 +22,7 @@ export function formatStream(t, ctx) {
   const isUsenet = t.kind === 'usenet';
   // DebridXtream recognizes /playback/ as direct. Only confirmed TorBox
   // hits get this route, which enforces cached-only even after the list expires.
-  const route = isUsenet ? 'usenet' : isCached && ctx.providerShort === 'TB' ? 'playback' : 'resolve';
+  const route = isCached && ctx.providerShort === 'TB' ? 'playback' : isUsenet ? 'usenet' : 'resolve';
   const badge = isUsenet
     ? (isCached ? `[${ctx.providerShort} ⚡ NZB] ` : `[${ctx.providerShort} NZB] `)
     : (isCached ? `[${ctx.providerShort} ⚡] ` : `[${ctx.providerShort}] `);

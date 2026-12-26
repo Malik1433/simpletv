@@ -599,14 +599,15 @@ async function resolveHandler(req, res, cachedOnly) {
   }
 }
 const resolveLimit = ipLimit({ name: 'resolve', capacity: 30, perMs: 60_000 });
-const playCached = (req, res) => resolveHandler(req, res, true);
+const playCached = (req, res) =>
+  /^[a-f0-9]{32}$/i.test(req.params.hash) ? usenetResolveHandler(req, res, true) : resolveHandler(req, res, true);
 const resolveLink = (req, res) => resolveHandler(req, res, false);
 app.get('/playback/:config/:hash', openCors, resolveLimit, playCached);
 app.get('/playback/:config/:hash/:season/:episode', openCors, resolveLimit, playCached);
 app.get('/resolve/:config/:hash', openCors, resolveLimit, resolveLink);
 app.get('/resolve/:config/:hash/:season/:episode', openCors, resolveLimit, resolveLink);
 
-async function usenetResolveHandler(req, res) {
+async function usenetResolveHandler(req, res, cachedOnly = false) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
   if (!resolved || !/^[a-f0-9]{32}$/i.test(hash)) return res.status(400).send('Bad request');
@@ -654,7 +655,7 @@ async function usenetResolveHandler(req, res) {
     if (!p) {
       const provider = getProvider('torbox', cfg.providerKey);
       p = provider
-        .resolveUsenet(h, entry?.url || null, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, title: entry?.title || '' })
+        .resolveUsenet(h, entry?.url || null, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, cachedOnly, title: entry?.title || '' })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);
@@ -694,8 +695,9 @@ async function usenetResolveHandler(req, res) {
     res.status(status).set('cache-control', 'private, no-store').type('text').send(msg);
   }
 }
-app.get('/usenet/:config/:hash', openCors, resolveLimit, usenetResolveHandler);
-app.get('/usenet/:config/:hash/:season/:episode', openCors, resolveLimit, usenetResolveHandler);
+const usenetLink = (req, res) => usenetResolveHandler(req, res, false);
+app.get('/usenet/:config/:hash', openCors, resolveLimit, usenetLink);
+app.get('/usenet/:config/:hash/:season/:episode', openCors, resolveLimit, usenetLink);
 
 // Configure UI (React build). /configure and /:config/configure both open it;
 // the client reads an existing config from the URL to pre-fill the form.

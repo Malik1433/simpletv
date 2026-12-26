@@ -511,7 +511,7 @@ const torbox = (key) => {
         }) || null;
       }
       const state = tbUsenetCheckCache.get(ck);
-      const cachedOnly = state?.cached === true && state.exp > Date.now();
+      const cachedOnly = Boolean(ep.cachedOnly) || (state?.cached === true && state.exp > Date.now());
       let id = item?.id;
       if (!item) {
         if (!nzbUrl) {
@@ -538,6 +538,10 @@ const torbox = (key) => {
             pe.status = 403;
             throw pe;
           }
+          if (code === 'DOWNLOAD_NOT_CACHED' || (err?.status === 404 && /not found in cache|not_cached/i.test(`${detail} ${code}`))) {
+            tbUsenetCheckCache.delete(ck);
+            throw new NotReadyError('TorBox Usenet cache expired for this link. Refresh streams or pick another link.');
+          }
           throw err;
         }
         if (created?.success === false) {
@@ -547,6 +551,10 @@ const torbox = (key) => {
             const pe = new Error('TorBox Pro plan required for Usenet streams');
             pe.status = 403;
             throw pe;
+          }
+          if (code === 'DOWNLOAD_NOT_CACHED' || /not found in cache|not_cached/i.test(`${detail} ${code}`)) {
+            tbUsenetCheckCache.delete(ck);
+            throw new NotReadyError('TorBox Usenet cache expired for this link. Refresh streams or pick another link.');
           }
           throw new Error(detail || 'TorBox could not add this NZB');
         }

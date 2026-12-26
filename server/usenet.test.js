@@ -7,7 +7,7 @@ import { adminSaveIndexers, getIndexersPublicStatus, registerUser, adminGrant } 
 import { getProvider } from './debrid.js';
 import { getStreams } from './addon.js';
 import { normalizeConfig } from './config.js';
-import { mockFetch, quiet, hash } from './test/fetch-mock.js';
+import { mockFetch, reply, quiet, hash } from './test/fetch-mock.js';
 
 process.env.DB_PATH = ':memory:';
 
@@ -169,12 +169,12 @@ test('getStreams + /usenet route rank German Newznab #1 for TorBox, gate non-Tor
     else process.env.SUBSCRIPTION_REQUIRED = prevSubReq;
   });
 
-  // TorBox user gets cached German NZB ranked #1 with /usenet/ URL (no apikey leaked)
+  // TorBox user gets cached German NZB ranked #1 with /playback/ URL (no apikey leaked)
   const tbCfg = normalizeConfig({ provider: 'torbox', providerKey: 'tb-e2e-usenet-3', preferredLang: ['german'], langFirst: true });
   const streams = await getStreams({ type: 'series', id: 'tt9988776:1:1', cfg: tbCfg, baseUrl: 'https://addon.test', useDb: false });
   assert.ok(streams.length >= 1);
   assert.match(streams[0].name, /\[TB ⚡ NZB\]/);
-  assert.match(streams[0].url, new RegExp(`/usenet/[^/]+/${expectedMd5}/1/1`));
+  assert.match(streams[0].url, new RegExp(`/playback/[^/]+/${expectedMd5}/1/1`));
   assert.ok(!streams[0].url.includes('TOP_SECRET_NZB_KEY'));
 
   // P2P user never queries Newznab
@@ -184,7 +184,7 @@ test('getStreams + /usenet route rank German Newznab #1 for TorBox, gate non-Tor
   assert.equal(newznabCalls, beforeNzbCalls);
   assert.ok(p2pStreams.every((s) => !/NZB/.test(s.name)));
 
-  // /usenet route enforces active subscription and redirects 302 for active owner
+  // /playback/ and /usenet/ routes enforce active subscription and redirect 302 for active owner
   const base = `http://127.0.0.1:${server.address().port}`;
   const email = `nzb_${Date.now()}@example.com`;
   const reg = registerUser(email, 'strongpass123');
@@ -192,10 +192,15 @@ test('getStreams + /usenet route rank German Newznab #1 for TorBox, gate non-Tor
   const { token } = createStoredConfig({ provider: 'torbox', providerKey: 'tb-e2e-usenet-3' }, { ownerUserId: reg.user.id });
 
   process.env.SUBSCRIPTION_REQUIRED = 'true';
+  const blockedPlayback = await fetch(`${base}/playback/${token}/${expectedMd5}/1/1?id=tt9988776:1:1`, { redirect: 'manual' });
+  assert.equal(blockedPlayback.status, 403);
   const blocked = await fetch(`${base}/usenet/${token}/${expectedMd5}/1/1?id=tt9988776:1:1`, { redirect: 'manual' });
   assert.equal(blocked.status, 403);
 
   adminGrant({ email, plan: 'yearly', status: 'active' });
+  const okPlayback = await fetch(`${base}/playback/${token}/${expectedMd5}/1/1?id=tt9988776:1:1`, { redirect: 'manual' });
+  assert.equal(okPlayback.status, 302);
+  assert.equal(okPlayback.headers.get('location'), 'https://cdn.tb-cdn.io/usenet/german-hp.mkv');
   const ok = await fetch(`${base}/usenet/${token}/${expectedMd5}/1/1?id=tt9988776:1:1`, { redirect: 'manual' });
   assert.equal(ok.status, 302);
   assert.equal(ok.headers.get('location'), 'https://cdn.tb-cdn.io/usenet/german-hp.mkv');
@@ -469,7 +474,7 @@ test('getStreams returns altHash-cached [TB ⚡ NZB], hides uncached NZB when di
   assert.ok(postedHashes.includes(cachedTitleMd5));
   assert.equal(cachedStreams.length, 1);
   assert.match(cachedStreams[0].name, /\[TB ⚡ NZB\]/);
-  assert.match(cachedStreams[0].url, new RegExp(`/usenet/[^/]+/${cachedMd5}/1/1`));
+  assert.match(cachedStreams[0].url, new RegExp(`/playback/[^/]+/${cachedMd5}/1/1`));
 
   const allowUncachedCfg = normalizeConfig({
     provider: 'torbox',
@@ -479,11 +484,11 @@ test('getStreams returns altHash-cached [TB ⚡ NZB], hides uncached NZB when di
     langFirst: true,
   });
   const allStreams = await getStreams({ type: 'series', id: 'tt8877665:1:1', cfg: allowUncachedCfg, baseUrl: 'https://addon.test', useDb: false });
-  assert.ok(allStreams.some((s) => /\[TB ⚡ NZB\]/.test(s.name) && s.url.includes(`/${cachedMd5}/`)));
-  assert.ok(allStreams.some((s) => /\[TB NZB\]/.test(s.name) && s.url.includes(`/${uncachedMd5}/`)));
+  assert.ok(allStreams.some((s) => /\[TB ⚡ NZB\]/.test(s.name) && s.url.includes(`/playback/`) && s.url.includes(`/${cachedMd5}/`)));
+  assert.ok(allStreams.some((s) => /\[TB NZB\]/.test(s.name) && s.url.includes(`/usenet/`) && s.url.includes(`/${uncachedMd5}/`)));
 });
 
-test('checkUsenetCached maps altHashes back to primary hash + filesMap, and resolveUsenet matches mylist by title and uses create details', async (t) => {
+test('checkUsenetCached maps altHashes back to primary hash + filesMap, and resolveUsenet handles mylist title match, details fast path, and DOWNLOAD_NOT_CACHED', async (t) => {
   const { usenetAltHashes } = await import('./sources/newznab.js');
   const title1 = 'Alpha.Show.S01E01.German.1080p-GRP';
   const title2 = 'Beta.Show.S01E02.1080p-GRP';
@@ -494,7 +499,9 @@ test('checkUsenetCached maps altHashes back to primary hash + filesMap, and reso
   const alt1 = usenetAltHashes(url1, title1, h1);
   const alt2 = usenetAltHashes(url2, title2, h2);
   const title1Md5 = crypto.createHash('md5').update(title1).digest('hex');
-  const title2SpacesMd5 = crypto.createHash('md5').update(title2.replace(/\./g, ' ')).digest('hex');
+  const normUrl2Md5 = crypto.createHash('md5').update('https://idx.example/dl/2.nzb').digest('hex');
+  assert.ok(!alt2.includes(crypto.createHash('md5').update(title2.replace(/\./g, ' ')).digest('hex')));
+  assert.ok(!alt2.includes(crypto.createHash('md5').update(title2.toLowerCase()).digest('hex')));
 
   let myitemCalls = 0;
   let detailsSent = null;
@@ -505,8 +512,8 @@ test('checkUsenetCached maps altHashes back to primary hash + filesMap, and reso
       if (hashes.includes(title1Md5)) {
         data.push({ hash: title1Md5, files: [{ id: 1, short_name: `${title1}.mkv`, name: `${title1}.mkv`, size: 2000 }] });
       }
-      if (hashes.includes(title2SpacesMd5)) {
-        data.push({ hash: title2SpacesMd5, files: [{ id: 2, short_name: `${title2}.mkv`, name: `${title2}.mkv`, size: 3000 }] });
+      if (hashes.includes(normUrl2Md5)) {
+        data.push({ hash: normUrl2Md5, files: [{ id: 2, short_name: `${title2}.mkv`, name: `${title2}.mkv`, size: 3000 }] });
       }
       return { success: true, data };
     }],
@@ -528,7 +535,7 @@ test('checkUsenetCached maps altHashes back to primary hash + filesMap, and reso
           usenetdownload_id: 202,
           details: {
             id: 202,
-            hash: title2SpacesMd5,
+            hash: normUrl2Md5,
             download_finished: true,
             files: [{ id: 2, short_name: `${title2}.mkv`, name: `${title2}.mkv`, size: 3000 }],
           },
@@ -564,6 +571,25 @@ test('checkUsenetCached maps altHashes back to primary hash + filesMap, and reso
   assert.equal(detailsSent, 'true');
   assert.equal(myitemCalls, 0);
   assert.equal(cdn2, 'https://cdn.tb-cdn.io/usenet/beta.mkv');
+
+  // DOWNLOAD_NOT_CACHED (HTTP 404) throws NotReadyError instead of raw 404
+  mock.restore();
+  const missUrl = 'https://idx.example/dl/miss.nzb?apikey=sec';
+  const missHash = registerNzb(missUrl, 'Miss.Show.S01E01.1080p');
+  const missMock = mockFetch([
+    [/usenet\/mylist/, () => ({ success: true, data: [] })],
+    [/usenet\/createusenetdownload/, () => reply(404, {
+      success: false,
+      error: 'DOWNLOAD_NOT_CACHED',
+      detail: 'Usenet download not found in cache.',
+    })],
+  ]);
+  t.after(() => missMock.restore());
+  const tbMiss = getProvider('torbox', 'tb-not-cached-404');
+  await assert.rejects(
+    tbMiss.resolveUsenet(missHash, missUrl, { season: 1, episode: 1, cachedOnly: true, title: 'Miss.Show.S01E01.1080p' }),
+    (err) => err.code === 'NOT_READY' && /cache expired/i.test(err.message),
+  );
 });
 
 test('torbox.resolveUsenet sends add_only_if_cached=false when disableUncached is true and item is not cached', async (t) => {
