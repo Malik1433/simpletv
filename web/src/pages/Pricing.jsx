@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react';
 import { api } from '../options.js';
 
 const SHARED_FEATURES = [
-  'All 5 debrid providers + backup failover',
-  'Hindi, Urdu, 4K & Data saver presets',
+  'All 7 debrid providers + Direct P2P & backup failover',
+  'Hindi, Urdu, German, 4K & Data saver presets',
   'Encrypted install links & custom templates',
   'Stremio, Nuvio, Omni, Vidi & Chillio',
 ];
@@ -107,7 +107,7 @@ export function Pricing({ toast }) {
     <div className="page-wide">
       <section className="hero">
         <h1>Fast, filtered debrid streams for Stremio, Nuvio &amp; Chillio</h1>
-        <p>Connect your existing Real-Debrid, TorBox, AllDebrid, Premiumize, or Debrid-Link account. Filter out cams, rank Hindi/Urdu/4K releases first, and keep your API keys encrypted.</p>
+        <p>Connect your existing Real-Debrid, TorBox, AllDebrid, Premiumize, Debrid-Link, EasyDebrid, or Offcloud account — or use Direct P2P. Filter out cams, rank Hindi/Urdu/German/4K releases first, and keep your API keys encrypted.</p>
         <div className="hero-actions">
           <a href={me?.user ? '#configure' : '#account'} className="btn">
             {me === undefined ? 'Get started' : me?.user ? 'Open configurator' : 'Get started'}
@@ -174,7 +174,7 @@ export function Pricing({ toast }) {
         </p>
         <span className="label">Important notice</span>
         <p className="hint" style={{ margin: '0.4rem 0 0' }}>
-          DebridCore is not a debrid provider or IPTV service and hosts no media. You must bring your own active debrid account (Real-Debrid, TorBox, AllDebrid, Premiumize, or Debrid-Link).
+          DebridCore is not a debrid provider or IPTV service and hosts no media. You can use Direct P2P or bring your own active debrid account (Real-Debrid, TorBox, AllDebrid, Premiumize, Debrid-Link, EasyDebrid, or Offcloud).
         </p>
       </div>
     </div>

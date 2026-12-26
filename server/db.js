@@ -143,6 +143,12 @@ export const MIGRATIONS = [
     updated_at INTEGER NOT NULL
   );
   `,
+  // 8: persist per-episode pack_title (releaseTitle) and track configs.user_id for GDPR delete/revoke.
+  `
+  ALTER TABLE stremid_hashes ADD COLUMN pack_title TEXT;
+  ALTER TABLE configs ADD COLUMN user_id TEXT;
+  CREATE INDEX configs_user ON configs(user_id);
+  `,
 ];
 
 function migrate(db) {
@@ -195,10 +201,10 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       title = excluded.title, size = MAX(torrents.size, excluded.size),
       seeders = excluded.seeders, source = excluded.source, updated_at = excluded.updated_at`);
   const link = db.prepare(`
-    INSERT INTO stremid_hashes (strem_id, info_hash, updated_at, release_title, audio_labels) VALUES (?, ?, ?, ?, ?)
-    ON CONFLICT(strem_id, info_hash) DO UPDATE SET updated_at = excluded.updated_at, release_title = excluded.release_title, audio_labels = excluded.audio_labels`);
+    INSERT INTO stremid_hashes (strem_id, info_hash, updated_at, release_title, audio_labels, pack_title) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(strem_id, info_hash) DO UPDATE SET updated_at = excluded.updated_at, release_title = excluded.release_title, audio_labels = excluded.audio_labels, pack_title = excluded.pack_title`);
   const listByStremId = db.prepare(`
-    SELECT t.info_hash, COALESCE(s.release_title, t.title) AS title, t.size, t.seeders, t.source, s.updated_at, s.audio_labels
+    SELECT t.info_hash, COALESCE(s.release_title, t.title) AS title, t.size, t.seeders, t.source, s.updated_at, s.audio_labels, s.pack_title
     FROM stremid_hashes s JOIN torrents t ON t.info_hash = s.info_hash
     WHERE s.strem_id = ? AND s.updated_at >= ?`);
   const delFiles = db.prepare('DELETE FROM torrent_files WHERE info_hash = ?');
@@ -221,7 +227,7 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
   const writeTitle = db.prepare('INSERT OR REPLACE INTO title_index VALUES (?,?,?)');
   const trimTitles = db.prepare('DELETE FROM title_index WHERE content_key IN (SELECT content_key FROM title_index ORDER BY updated_at DESC LIMIT -1 OFFSET 5000)');
   let writes = 0;
-  const insConfig = db.prepare('INSERT INTO configs (id, blob, edit_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)');
+  const insConfig = db.prepare('INSERT INTO configs (id, blob, edit_hash, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)');
   const getConfig = db.prepare('SELECT id, blob, edit_hash, revoked, created_at, updated_at, last_used_at FROM configs WHERE id = ?');
   const updConfig = db.prepare('UPDATE configs SET blob = ?, updated_at = ? WHERE id = ? AND revoked = 0');
   const revokeConfig = db.prepare('UPDATE configs SET revoked = 1, blob = \'\', updated_at = ? WHERE id = ?');
@@ -252,7 +258,7 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
         transaction(db, () => {
           for (const t of torrents) {
             upsertTorrent.run(t.infoHash, t.title || '', t.size || 0, t.seeders || 0, t.source || '', now, now);
-            link.run(stremId, t.infoHash, now, t.title || '', t.audioLabels?.join(',') || null);
+            link.run(stremId, t.infoHash, now, t.title || '', t.audioLabels?.join(',') || null, t.releaseTitle || null);
           }
         });
       },
@@ -262,6 +268,7 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
         return listByStremId.all(stremId, since).map((r) => ({
           infoHash: r.info_hash,
           title: r.title,
+          ...(r.pack_title ? { releaseTitle: r.pack_title } : {}),
           ...(r.audio_labels ? { audioLabels: r.audio_labels.split(',') } : {}),
           size: r.size,
           seeders: r.seeders,
@@ -305,8 +312,8 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
     },
 
     configs: {
-      insert(id, blob, editHash, now = Date.now()) {
-        insConfig.run(id, blob, editHash || null, now, now);
+      insert(id, blob, editHash, now = Date.now(), userId = null) {
+        insConfig.run(id, blob, editHash || null, now, now, userId || null);
       },
       get(id) {
         const r = getConfig.get(id);
@@ -362,6 +369,7 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
           db.prepare('DELETE FROM api_keys WHERE user_id = ?').run(id);
           db.prepare('DELETE FROM subscriptions WHERE user_id = ?').run(id);
           db.prepare('UPDATE payment_events SET user_id = NULL, payload = NULL WHERE user_id = ?').run(id);
+          db.prepare("UPDATE configs SET revoked = 1, blob = '', user_id = NULL, updated_at = ? WHERE user_id = ?").run(Date.now(), id);
           return db.prepare('DELETE FROM users WHERE id = ?').run(id).changes > 0;
         });
       },

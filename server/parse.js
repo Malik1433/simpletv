@@ -263,10 +263,13 @@ export function isSeasonPackTitle(name) {
   if (/\bS\d{1,2}E\d{1,3}(?:E\d{1,3})+(?:v\d+)?\b/i.test(n)) return true;
   const er =
     n.match(/\bS\d{1,2}\s*[-–]?\s*EP?\s*\(?(\d{1,3})(?:v\d+)?\s*[-–]\s*(?:EP?\s*)?(?![257]\s+[01]\b)(\d{1,3})(?:v\d+)?\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb)\b)/i) ||
-    n.match(/\b\d{1,2}x(\d{1,3})\s*[-–]\s*(\d{1,3})\b/i);
+    n.match(/\b\d{1,2}x(\d{1,3})\s*[-–]\s*(\d{1,3})\b/i) ||
+    n.match(/\b(?:e|ep|episode)\s*0*(\d{1,3})\s*[-–]\s*(?:e|ep)?\s*0*(\d{1,3})\b/i);
   if (er && Number(er[2]) > Number(er[1])) return true;
   if (/\b(?:S|Staffel[ -]?)\d{1,2}(?:[ -]?-[ -]?(?:S|Staffel[ -]?)\d{1,2}|-\d{1,2})\b/i.test(n)) return true;
-  if (/\b(?:all seasons|complete series|alle staffeln|komplette serie)\b/i.test(n)) return true;
+  if (/\b(?:batch|all seasons|complete series|alle staffeln|komplette serie)\b/i.test(n)) return true;
+  if (/\bseason\s+\d{1,2}\s*[-–]\s*\d{1,2}\b/i.test(n)) return true;
+  if (/\bcomplete\s+s\d{1,2}\b/i.test(n)) return true;
   const hasSingleEp =
     /\bS\d{1,2}\s*[-–]?\s*EP?\s*\(?\d{1,3}\b/i.test(n) ||
     /\bS\d{1,2}\s+[-–]\s+0*\d{1,3}(?:v\d+)?\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb|p)\b)/i.test(n) ||

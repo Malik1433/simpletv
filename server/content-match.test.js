@@ -145,3 +145,12 @@ test('accepts region-tagged series, anime bare episodes, season subtitles, and F
   assert.equal(matchesTitle('From US Navy 1080p', { name: 'From' }, 'series'), false);
 });
 
+test('matches ampersand/and variants and spaced bilingual slash titles while enforcing movie years', () => {
+  assert.equal(matchesTitle('Deadpool and Wolverine (2024) 4320p HDR.mkv', { name: 'Deadpool & Wolverine', year: '2024' }, 'movie'), true);
+  assert.equal(matchesTitle('Deadpool.Wolverine.2024.2160p.WEB-DL.mkv', { name: 'Deadpool and Wolverine', year: '2024' }, 'movie'), true);
+  assert.equal(matchesTitle('Гарри Поттер / Harry Potter / Сезон: 1 [2026 WEB-DL 2160p]', { name: 'Harry Potter' }, 'series'), true);
+  assert.equal(matchesTitle('На Западном фронте / Im Westen nichts Neues [2022 UHD BDRemux]', { name: 'All Quiet on the Western Front', aliases: ['Im Westen nichts Neues'], year: '2022' }, 'movie'), true);
+  assert.equal(matchesTitle('Remake / Example Film [1999]', { name: 'Example Film', year: '2024' }, 'movie'), false);
+});
+
+

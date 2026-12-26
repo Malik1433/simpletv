@@ -37,7 +37,10 @@ export function pickReleaseTitle(filename, topLine) {
 export function titleVariants(name) {
   const out = new Set();
   const base = String(name || '').replace(/[:–—-]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (base) out.add(base);
+  if (base) {
+    out.add(base);
+    if (/\s*&\s*/.test(base)) out.add(base.replace(/\s*&\s*/g, ' and ').replace(/\s+/g, ' ').trim());
+  }
   const partMatch = String(name || '').match(/^([^:–—-]+).*?\bpart\s*(\d+)\b/i);
   if (partMatch) out.add(`${partMatch[1].trim()} ${partMatch[2]}`);
   return [...out];

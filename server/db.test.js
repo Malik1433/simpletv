@@ -97,3 +97,30 @@ test('warm audio labels stay scoped to the episode and clear on refresh', () => 
   assert.equal(db.torrents.listForStremId('tt1:1:1')[0].audioLabels,undefined);
   db.close();
 });
+
+test('warm releaseTitle (pack_title) persists per episode and clears on refresh', () => {
+  const db = openDb(':memory:');
+  const base = { infoHash: hash('d'), title: "S01E01-I'm Used to It.mkv", source: 'Torrentio' };
+  db.torrents.saveForStremId('tt21209876:1:1', [{ ...base, releaseTitle: 'Solo Leveling S01 Complete 1080p GERMAN' }]);
+  db.torrents.saveForStremId('tt21209876:1:2', [{ ...base, title: 'S01E02.mkv' }]);
+  assert.equal(db.torrents.listForStremId('tt21209876:1:1')[0].releaseTitle, 'Solo Leveling S01 Complete 1080p GERMAN');
+  assert.equal(db.torrents.listForStremId('tt21209876:1:2')[0].releaseTitle, undefined);
+  db.torrents.saveForStremId('tt21209876:1:1', [base]);
+  assert.equal(db.torrents.listForStremId('tt21209876:1:1')[0].releaseTitle, undefined);
+  db.close();
+});
+
+test('users.deleteById revokes and wipes configs owned by the deleted user', () => {
+  const db = openDb(':memory:');
+  db.users.create('u_gdpr123456', 'gdpr@example.com', 'hash');
+  db.configs.insert('c_owned', 'v1.secret.blob', null, 1000, 'u_gdpr123456');
+  db.configs.insert('c_other', 'v1.other.blob', null, 1000, 'u_other999999');
+  assert.equal(db.users.deleteById('u_gdpr123456'), true);
+  const owned = db.configs.get('c_owned');
+  assert.equal(owned.revoked, true);
+  assert.equal(owned.blob, '');
+  assert.equal(db.raw.prepare('SELECT user_id FROM configs WHERE id = ?').get('c_owned').user_id, null);
+  assert.equal(db.configs.get('c_other').revoked, false);
+  db.close();
+});
+

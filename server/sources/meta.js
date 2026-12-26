@@ -70,11 +70,38 @@ async function tvmazeAliases(imdbId) {
   }
 }
 
+async function wikidataMovieAliases(imdbId) {
+  if (!/^tt\d+$/.test(imdbId)) return [];
+  try {
+    const query = `SELECT ?label ?orig WHERE { ?item wdt:P345 "${imdbId}". OPTIONAL { ?item wdt:P1476 ?orig. } OPTIONAL { ?item rdfs:label ?label. FILTER(LANG(?label) IN ("en","de")) } } LIMIT 6`;
+    const data = await fetchJson(`https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(query)}`, {
+      timeout: 1500,
+      ttl: 6 * HOUR,
+      headers: { 'user-agent': 'DebridCore/1.3 (+https://addon.tvonnet.xyz)', accept: 'application/sparql-results+json' },
+    });
+    const rows = data?.results?.bindings;
+    if (!Array.isArray(rows)) return [];
+    const out = new Set();
+    for (const row of rows) {
+      for (const val of [row?.orig?.value, row?.label?.value]) {
+        if (typeof val !== 'string') continue;
+        const s = val.trim();
+        if (s.length < 3 || s.length > 100 || s.startsWith('-') || !/[a-zA-Z]{2}/.test(s)) continue;
+        out.add(s);
+      }
+    }
+    return [...out];
+  } catch {
+    return [];
+  }
+}
+
 const live = memo(HOUR / 12, async (type, imdbId) => {
   let timer;
   try {
     const imdbPromise = imdbTitle(imdbId);
     const tvmazePromise = type === 'series' ? tvmazeAliases(imdbId) : Promise.resolve([]);
+    const wikidataPromise = type === 'movie' ? wikidataMovieAliases(imdbId) : Promise.resolve([]);
     const primary = lookup(type, imdbId, false);
     let meta;
     if (type !== 'movie') {
@@ -96,13 +123,13 @@ const live = memo(HOUR / 12, async (type, imdbId) => {
     const aliases = new Set(Array.isArray(meta.aliases) ? meta.aliases.filter((x) => typeof x === 'string' && x.trim()) : []);
     const original = type === 'movie' && originalTitles.get(imdbId);
     if (original) aliases.add(original);
-    const [canonical, tvAliases] = await Promise.all([imdbPromise, tvmazePromise]);
+    const [canonical, tvAliases, wdAliases] = await Promise.all([imdbPromise, tvmazePromise, wikidataPromise]);
     let name = meta.name;
     if (canonical && canonical.toLowerCase() !== String(meta.name).trim().toLowerCase()) {
       aliases.add(meta.name);
       name = canonical;
     }
-    for (const a of tvAliases) {
+    for (const a of [...tvAliases, ...wdAliases]) {
       if (a.toLowerCase() !== String(name).trim().toLowerCase()) aliases.add(a);
     }
     const aliasList = [...aliases];

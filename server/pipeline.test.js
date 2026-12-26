@@ -84,5 +84,16 @@ test('enrich marks title-level season packs without filesMap and hideLineAudio f
 
   const noLine = applyFilters(rows, normalizeConfig({ hideLineAudio: true, resolutions: ['4k', '1080p'] }), { isEpisode: true });
   assert.deepEqual(noLine.map((r) => r.infoHash), [hash('a'), hash('c')]);
+
+  const [fromPack] = enrich([{
+    infoHash: hash('d'),
+    title: 'Attack on Titan - Episode 01.mkv',
+    releaseTitle: 'Attack on Titan S01-S04 Complete [Batch]',
+    size: 131 * 1024 ** 3,
+    seeders: 12,
+  }], { season: '1', episode: '1', runtimeMin: 25 });
+  assert.equal(fromPack.isPack, true);
+  assert.equal(fromPack.bitrateMbps, 0);
 });
+
 

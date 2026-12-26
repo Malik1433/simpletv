@@ -163,3 +163,29 @@ test('getMeta preserves runtime in SQLite cache and merges Latin TVMaze aliases 
   assert.equal(db.titles.get('movie:tt15398776').meta.runtime, '180 min');
 });
 
+test('getMeta merges Wikidata German/original movie aliases and survives Wikidata errors', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/movie\/tt1016150\.json/, () => ({ meta: { id: 'tt1016150', type: 'movie', name: 'All Quiet on the Western Front', year: '2022', runtime: '148 min' } })],
+    [/query\.wikidata\.org\/sparql/, () => ({
+      results: { bindings: [{ orig: { value: 'Im Westen nichts Neues' }, label: { value: 'Im Westen nichts Neues' } }, { orig: { value: '기생충' } }] },
+    })],
+  ]);
+  t.after(() => mock.restore());
+
+  const meta = await getMeta('movie', 'tt1016150', db);
+  assert.ok(meta.aliases.includes('Im Westen nichts Neues'));
+  assert.ok(!meta.aliases.includes('기생충'));
+  assert.equal(db.titles.get('movie:tt1016150').meta.runtime, '148 min');
+
+  const errMock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/movie\/tt9911223\.json/, () => ({ meta: { id: 'tt9911223', type: 'movie', name: 'Fallback Movie', year: '2024' } })],
+    [/query\.wikidata\.org\/sparql/, () => { throw new Error('wikidata down'); }],
+  ]);
+  t.after(() => errMock.restore());
+  const fb = await getMeta('movie', 'tt9911223', db);
+  assert.equal(fb.name, 'Fallback Movie');
+});
+
+

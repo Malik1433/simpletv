@@ -30,7 +30,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
         pickedSizeKnown = true;
       }
     } else {
-      isPack = Boolean(season && episode && isSeasonPackTitle(t.title));
+      isPack = Boolean(season && episode && (isSeasonPackTitle(t.title) || (t.releaseTitle && isSeasonPackTitle(t.releaseTitle))));
     }
     const metaText = [t.releaseTitle, isPack ? `${t.title} ${displayTitle}` : t.title].filter(Boolean).join(' ');
     // A single video may specify audio that the release title omits.

@@ -114,6 +114,8 @@ test('isSeasonPackTitle detects packs and excludes single episodes', () => {
   assert.equal(isSeasonPackTitle('Tantara.S01E01E08.720p.Rus'), true);
   assert.equal(isSeasonPackTitle('Money Heist S01-S03 2160p'), true);
   assert.equal(isSeasonPackTitle('Dark.S01E01-E04.1080p'), true);
+  assert.equal(isSeasonPackTitle('Mirzapur S01 Complete E01-09 Hindi WebRip'), true);
+  assert.equal(isSeasonPackTitle('[Salieri] Attack on Titan S1 BD (1080p) [Batch]'), true);
   assert.equal(isSeasonPackTitle('Show Complete Series 1080p'), true);
   assert.equal(isSeasonPackTitle('Dark.S01E01.1080p.WEB-DL.mkv'), false);
   assert.equal(isSeasonPackTitle('Solo Leveling - 01 (2160p)'), false);

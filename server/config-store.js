@@ -128,7 +128,7 @@ function saveRow(id, cfg, editHash) {
   if (!db) return;
   try {
     if (db.configs.get(id)) db.configs.update(id, encrypt(cfg, id));
-    else db.configs.insert(id, encrypt(cfg, id), editHash);
+    else db.configs.insert(id, encrypt(cfg, id), editHash, Date.now(), cfg.ownerUserId || null);
   } catch {
     // ignore
   }
@@ -177,6 +177,6 @@ export function revokeStoredConfig(token, editPassword) {
   const hit = authorize(token, editPassword);
   const db = getDbSafe();
   if (!db) throw new ConfigError('Removing an install needs the server database, which is not available', 503);
-  if (!db.configs.get(hit.id)) db.configs.insert(hit.id, encrypt(hit.raw, hit.id), hit.row.editHash);
+  if (!db.configs.get(hit.id)) db.configs.insert(hit.id, encrypt(hit.raw, hit.id), hit.row.editHash, Date.now(), hit.raw.ownerUserId || null);
   db.configs.revoke(hit.id);
 }
