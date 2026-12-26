@@ -35,6 +35,11 @@ export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'hdr', 
 export const MAX_ADDONS = 5;
 export const MAX_EXTRA_PROVIDERS = 2;
 export const MAX_USER_NEWZNAB = 5;
+export const TMDB_CATALOG_IDS = [
+  'dc-de-movies', 'dc-de-series', 'dc-hi-movies', 'dc-hi-series',
+  'dc-netflix-movies', 'dc-netflix-series', 'dc-prime-movies', 'dc-prime-series',
+  'dc-disney-movies', 'dc-apple-series',
+];
 
 const strList = (v, { max = 20, len = 40 } = {}) =>
   (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [])
@@ -139,6 +144,7 @@ export function normalizeConfig(raw = {}) {
     useStremThruCache: Boolean(raw.useStremThruCache),
     enableCatalog: Boolean(raw.enableCatalog),
     enableDiscoveryCatalogs: Boolean(raw.enableDiscoveryCatalogs),
+    tmdbCatalogs: subset(raw.tmdbCatalogs, TMDB_CATALOG_IDS),
     sortOrder: subset(raw.sortOrder, SORT_KEYS),
     nameTemplate: text(raw.nameTemplate, 300),
     titleTemplate: text(raw.titleTemplate, 600),

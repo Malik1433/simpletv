@@ -31,6 +31,9 @@ export function Admin({ toast }) {
   const [torznabRows, setTorznabRows] = useState([]);
   const [idxError, setIdxError] = useState('');
   const [idxBusy, setIdxBusy] = useState(false);
+  const [tmdbApiKey, setTmdbApiKey] = useState('');
+  const [tmdbError, setTmdbError] = useState('');
+  const [tmdbBusy, setTmdbBusy] = useState(false);
 
   const safeJson = (res) => res.json().catch(() => ({}));
 
@@ -53,6 +56,7 @@ export function Admin({ toast }) {
       setNpSandbox(Boolean(np?.sandbox));
       setNewznabRows(mapIndexerRows(json.indexers?.newznab));
       setTorznabRows(mapIndexerRows(json.indexers?.torznab));
+      setTmdbApiKey(json.tmdb?.apiKeyMasked || '');
     } catch (err) {
       setError(err.message);
       setData(null);
@@ -243,6 +247,49 @@ export function Admin({ toast }) {
       setIdxError(err.message);
     } finally {
       setIdxBusy(false);
+    }
+  };
+
+  const saveTmdb = async (e) => {
+    e.preventDefault();
+    setTmdbError('');
+    setTmdbBusy(true);
+    try {
+      const res = await fetch('/api/admin/tmdb', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ apiKey: tmdbApiKey }),
+      });
+      const json = await safeJson(res);
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setTmdbApiKey(json.tmdb?.apiKeyMasked || '');
+      setData((prev) => (prev ? { ...prev, tmdb: json.tmdb } : prev));
+      toast('TMDB API key saved');
+    } catch (err) {
+      setTmdbError(err.message);
+    } finally {
+      setTmdbBusy(false);
+    }
+  };
+
+  const clearTmdb = async () => {
+    setTmdbError('');
+    setTmdbBusy(true);
+    try {
+      const res = await fetch('/api/admin/tmdb', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ clear: true }),
+      });
+      const json = await safeJson(res);
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      setTmdbApiKey('');
+      setData((prev) => (prev ? { ...prev, tmdb: json.tmdb } : prev));
+      toast('TMDB disabled');
+    } catch (err) {
+      setTmdbError(err.message);
+    } finally {
+      setTmdbBusy(false);
     }
   };
 
@@ -481,6 +528,41 @@ export function Admin({ toast }) {
             </button>
             {data.payments?.nowpayments?.hasApiKey || data.payments?.nowpayments?.hasIpnSecret ? (
               <button id="np-clear-btn" type="button" className="btn btn-ghost" style={{ width: 'auto' }} disabled={npBusy} onClick={clearNowPayments}>
+                Clear / disable
+              </button>
+            ) : null}
+          </div>
+        </form>
+
+        <form className="form" noValidate onSubmit={saveTmdb} style={{ borderTopWidth: '1px', paddingTop: '1.25rem', marginBottom: '1.5rem' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h2 className="label label-lg" style={{ margin: 0 }}>TMDB Catalogs API Key (Free)</h2>
+            <span className={`badge ${data.tmdb?.configured ? 'badge-ok' : ''}`}>
+              {data.tmdb?.configured ? 'Active' : 'Not configured'}
+            </span>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            Enables Germany Top, Bollywood/Hindi &amp; Urdu, Netflix, Prime Video, Disney+, and Apple TV+ catalogs for all users. Get a free key at{' '}
+            <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noreferrer">themoviedb.org/settings/api</a>{' '}
+            (supports both v3 API Key and v4 Read Access Token). Encrypted at rest with AES-256-GCM.
+          </p>
+          <div className="field-tight">
+            <label className="label" htmlFor="tmdb_api_key">TMDB API Key or Read Access Token</label>
+            <SecretInput
+              id="tmdb_api_key"
+              placeholder="Paste your free TMDB v3 key or v4 token"
+              value={tmdbApiKey}
+              disabled={tmdbBusy}
+              onChange={(e) => { setTmdbApiKey(e.target.value); setTmdbError(''); }}
+            />
+          </div>
+          {tmdbError && <p className="err" role="alert">{tmdbError}</p>}
+          <div className="hero-actions" style={{ marginTop: 0 }}>
+            <button id="tmdb-save-btn" type="submit" className="btn btn-blue" style={{ width: 'auto' }} disabled={tmdbBusy}>
+              {tmdbBusy ? 'Saving…' : 'Save TMDB key'}
+            </button>
+            {data.tmdb?.hasApiKey ? (
+              <button id="tmdb-clear-btn" type="button" className="btn btn-ghost" style={{ width: 'auto' }} disabled={tmdbBusy} onClick={clearTmdb}>
                 Clear / disable
               </button>
             ) : null}

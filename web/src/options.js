@@ -99,3 +99,15 @@ export const TEMPLATE_FIELDS = [
   'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'subs', 'hindi', 'urdu',
   'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack',
 ];
+export const TMDB_CATALOG_OPTIONS = [
+  { id: 'dc-de-movies', label: 'Germany Top Movies' },
+  { id: 'dc-de-series', label: 'Germany Top Series' },
+  { id: 'dc-hi-movies', label: 'Bollywood & Hindi Movies' },
+  { id: 'dc-hi-series', label: 'Hindi & Urdu Series' },
+  { id: 'dc-netflix-movies', label: 'Netflix Movies (DE)' },
+  { id: 'dc-netflix-series', label: 'Netflix Series (DE)' },
+  { id: 'dc-prime-movies', label: 'Prime Video Movies (DE)' },
+  { id: 'dc-prime-series', label: 'Prime Video Series (DE)' },
+  { id: 'dc-disney-movies', label: 'Disney+ Movies (DE)' },
+  { id: 'dc-apple-series', label: 'Apple TV+ Series (DE)' },
+];

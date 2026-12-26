@@ -233,6 +233,7 @@ export function listUserConfigs(userId) {
         userNewznabCount: (cfg.userNewznab || []).length,
         enableCatalog: cfg.enableCatalog,
         enableDiscoveryCatalogs: cfg.enableDiscoveryCatalogs,
+        tmdbCatalogsCount: (cfg.tmdbCatalogs || []).length,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
         lastUsedAt: row.lastUsedAt,

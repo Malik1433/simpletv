@@ -39,6 +39,7 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     useStremThruCache: false,
     enableCatalog: false,
     enableDiscoveryCatalogs: false,
+    tmdbCatalogs: [],
     sortOrder: [],
     nameTemplate: '',
     titleTemplate: '',

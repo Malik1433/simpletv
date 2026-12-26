@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { PRESETS, FORMATTER_PRESETS, presetById } from '../presets.js';
 import {
   PROVIDERS, RESOLUTIONS, QUALITIES, DEFAULT_EXCLUDED, LANGUAGES,
-  ENCODES, VIDEO_TAGS, AUDIO_FORMATS, SORT_KEYS, SORT_LABELS, TEMPLATE_FIELDS,
+  ENCODES, VIDEO_TAGS, AUDIO_FORMATS, SORT_KEYS, SORT_LABELS, TEMPLATE_FIELDS, TMDB_CATALOG_OPTIONS,
   configFromLocation, storedIdFromLocation, api,
 } from '../options.js';
 import { Switch, Check, SecretInput } from '../components/ui.jsx';
@@ -271,6 +271,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, ownerEditId = n
     useStremThruCache: initial.useStremThruCache === undefined ? !editing : Boolean(initial.useStremThruCache),
     enableCatalog: Boolean(initial.enableCatalog),
     enableDiscoveryCatalogs: Boolean(initial.enableDiscoveryCatalogs),
+    tmdbCatalogs: Array.isArray(initial.tmdbCatalogs) ? initial.tmdbCatalogs : [],
     sortOrder: initial.sortOrder || [],
     nameTemplate: initial.nameTemplate || '',
     titleTemplate: initial.titleTemplate || '',
@@ -598,6 +599,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, ownerEditId = n
       useStremThruCache: !isP2P && adv.useStremThruCache,
       enableCatalog: !isP2P && adv.enableCatalog,
       enableDiscoveryCatalogs: Boolean(adv.enableDiscoveryCatalogs),
+      tmdbCatalogs: Array.isArray(adv.tmdbCatalogs) ? adv.tmdbCatalogs : [],
       sortOrder: adv.sortOrder,
       nameTemplate: adv.nameTemplate,
       titleTemplate: adv.titleTemplate,
@@ -681,6 +683,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, ownerEditId = n
           useStremThruCache: typeof parsed.useStremThruCache === 'boolean' ? parsed.useStremThruCache : prev.useStremThruCache,
           enableCatalog: typeof parsed.enableCatalog === 'boolean' ? parsed.enableCatalog : prev.enableCatalog,
           enableDiscoveryCatalogs: typeof parsed.enableDiscoveryCatalogs === 'boolean' ? parsed.enableDiscoveryCatalogs : prev.enableDiscoveryCatalogs,
+          tmdbCatalogs: Array.isArray(parsed.tmdbCatalogs) ? parsed.tmdbCatalogs.filter((id) => TMDB_CATALOG_OPTIONS.some((o) => o.id === id)) : prev.tmdbCatalogs,
           sortOrder: Array.isArray(parsed.sortOrder) ? parsed.sortOrder : prev.sortOrder,
           nameTemplate: typeof parsed.nameTemplate === 'string' ? parsed.nameTemplate : prev.nameTemplate,
           titleTemplate: typeof parsed.titleTemplate === 'string' ? parsed.titleTemplate : prev.titleTemplate,
@@ -1365,6 +1368,48 @@ function Configure({ toast, info, me, initialKey = '', storedId, ownerEditId = n
                       Enable DebridCore Discovery Catalogs (Trending &amp; New Movies/Series)
                     </Check>
                     <span className="hint">Adds 4 browsable Stremio Discover rows powered by DebridCore (Trending Movies, Trending Series, New Movies, New Series).</span>
+                  </div>
+                  <div className="field-tight">
+                    <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.4rem' }}>
+                      <span className="label">Regional &amp; Streaming Catalogs (TMDB)</span>
+                      <span className={`badge ${info.tmdbConfigured ? 'badge-ok' : ''}`}>
+                        {info.tmdbConfigured ? 'TMDB Active' : 'Add free TMDB key in Admin'}
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: '0.4rem', flexWrap: 'wrap', marginBottom: '0.2rem' }}>
+                      <button
+                        type="button"
+                        className="chip"
+                        onClick={() => setA('tmdbCatalogs')(TMDB_CATALOG_OPTIONS.map((o) => o.id))}
+                      >
+                        Select all
+                      </button>
+                      {adv.tmdbCatalogs.length > 0 && (
+                        <button type="button" className="chip" onClick={() => setA('tmdbCatalogs')([])}>
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid-2">
+                      {TMDB_CATALOG_OPTIONS.map((opt) => (
+                        <Check
+                          key={opt.id}
+                          id={`tmdb_${opt.id}`}
+                          checked={adv.tmdbCatalogs.includes(opt.id)}
+                          onChange={(on) => {
+                            const cur = Array.isArray(adv.tmdbCatalogs) ? adv.tmdbCatalogs : [];
+                            setA('tmdbCatalogs')(on ? [...new Set([...cur, opt.id])] : cur.filter((x) => x !== opt.id));
+                          }}
+                        >
+                          {opt.label}
+                        </Check>
+                      ))}
+                    </div>
+                    <span className="hint">
+                      {info.tmdbConfigured
+                        ? 'Selected rows appear in Stremio & DebridXtream Discover with IMDb IDs ready for instant playback.'
+                        : 'Free feature: paste your TMDB API key in Admin (#admin) to activate these rows.'}
+                    </span>
                   </div>
                   <div className="field-tight">
                     <label className="label" htmlFor="proxyType">Stream proxy (multi-IP protection)</label>

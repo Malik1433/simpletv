@@ -434,6 +434,7 @@ export function Account({ toast, unlockedKey, onUnlockKey }) {
                         {c.disableUncached && <span className="badge badge-ok">Cached only</span>}
                         {c.userNewznabCount > 0 && <span className="badge">{c.userNewznabCount} BYO NZB</span>}
                         {c.enableDiscoveryCatalogs && <span className="badge">Catalogs</span>}
+                        {c.tmdbCatalogsCount > 0 && <span className="badge">+{c.tmdbCatalogsCount} TMDB</span>}
                       </div>
                       <span className="hint" style={{ margin: 0 }}>
                         {c.preferredLang?.length ? c.preferredLang.slice(0, 4).join(', ') : 'Default languages'} · Updated {new Date(c.updatedAt).toLocaleDateString()}

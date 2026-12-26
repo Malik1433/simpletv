@@ -404,6 +404,65 @@ export function adminSaveIndexers({ newznab, torznab } = {}) {
   return getIndexersPublicStatus();
 }
 
+// ---------------- Encrypted TMDB Catalog API Key ----------------
+const TMDB_SETTING_KEY = 'tmdb';
+const TMDB_AAD = 'setting:tmdb';
+
+function readStoredTmdb() {
+  try {
+    const row = getDb().settings.get(TMDB_SETTING_KEY);
+    if (!row?.blob) return null;
+    const parsed = decrypt(row.blob, TMDB_AAD);
+    return parsed && typeof parsed === 'object' ? { apiKey: String(parsed.apiKey || '').trim() } : null;
+  } catch (err) {
+    log.warn('[billing] failed to read TMDB settings', err.message);
+    return null;
+  }
+}
+
+export function getTmdbRuntimeConfig() {
+  try {
+    const stored = readStoredTmdb();
+    const storedKey = String(stored?.apiKey || '').trim();
+    const envKey = String(process.env.TMDB_API_KEY || '').trim();
+    const apiKey = storedKey || envKey;
+    const source = storedKey ? 'admin' : envKey ? 'env' : 'none';
+    return { apiKey, source };
+  } catch {
+    const envKey = String(process.env.TMDB_API_KEY || '').trim();
+    return { apiKey: envKey, source: envKey ? 'env' : 'none' };
+  }
+}
+
+export function getTmdbPublicStatus() {
+  const cfg = getTmdbRuntimeConfig();
+  return {
+    configured: Boolean(cfg.apiKey),
+    hasApiKey: Boolean(cfg.apiKey),
+    apiKeyMasked: maskKey(cfg.apiKey),
+    source: cfg.source,
+  };
+}
+
+export function adminSaveTmdb({ apiKey, clear = false } = {}) {
+  const db = getDb();
+  if (clear === true) {
+    db.settings.remove(TMDB_SETTING_KEY);
+    return getTmdbPublicStatus();
+  }
+  const prev = readStoredTmdb() || { apiKey: '' };
+  let nextKey = String(prev.apiKey || '').trim();
+  if (apiKey !== undefined && !isMasked(apiKey)) {
+    nextKey = String(apiKey).trim().slice(0, 512);
+  }
+  if (!nextKey) {
+    db.settings.remove(TMDB_SETTING_KEY);
+  } else {
+    db.settings.set(TMDB_SETTING_KEY, encrypt({ apiKey: nextKey }, TMDB_AAD));
+  }
+  return getTmdbPublicStatus();
+}
+
 // ---------------- Checkout & Webhooks ----------------
 export function checkoutCapabilities() {
   const stripeReady = Boolean(process.env.STRIPE_SECRET_KEY && (process.env.STRIPE_PRICE_MONTHLY || process.env.STRIPE_PRICE_YEARLY || process.env.STRIPE_PRICE_LIFETIME));

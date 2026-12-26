@@ -29,7 +29,7 @@ import {
   resolveConfig, accessPolicy, checkAccessCode, createStoredConfig, readForEdit, updateStoredConfig, revokeStoredConfig,
   listUserConfigs, readOwnedConfig, updateOwnedConfig, revokeOwnedConfig, ConfigError,
 } from './config-store.js';
-import { DISCOVERY_CATALOGS, isDiscoveryCatalog, fetchDiscoveryCatalog } from './catalogs.js';
+import { DISCOVERY_CATALOGS, isDiscoveryCatalog, fetchDiscoveryCatalog, TMDB_CATALOGS, isTmdbCatalog, fetchTmdbCatalog } from './catalogs.js';
 import {
   PLANS, AuthError, subscriptionRequired, formatSubscription, sessionCookieHeader,
   registerUser, loginUser, getSessionUser, logoutUser, rotateApiKey, verifyApiKey, isUserActive,
@@ -37,6 +37,7 @@ import {
   redeemInvite, checkAdminSecret, adminGrant, adminCreateInvite,
   getNowPaymentsPublicStatus, adminSaveNowPayments,
   getIndexersPublicStatus, adminSaveIndexers,
+  getTmdbRuntimeConfig, getTmdbPublicStatus, adminSaveTmdb,
   checkoutCapabilities, createCheckout, handleStripeWebhook, handleLemonWebhook, handleNowPaymentsWebhook,
 } from './billing.js';
 
@@ -69,6 +70,11 @@ export function manifest(configured, cfg = null) {
   const catalogs = [];
   if (showLibrary) catalogs.push({ type: 'other', id: 'debridcore-library', name: 'DebridCore Library' });
   if (showDiscovery) catalogs.push(...DISCOVERY_CATALOGS);
+  if (configured && cfg?.tmdbCatalogs?.length && getTmdbRuntimeConfig().apiKey) {
+    for (const c of TMDB_CATALOGS) {
+      if (cfg.tmdbCatalogs.includes(c.id)) catalogs.push(c);
+    }
+  }
   const hasCatalogs = catalogs.length > 0;
   return {
     id: 'community.debridcore',
@@ -246,6 +252,7 @@ api.get('/info', (_req, res) => {
     accessCodeRequired: required,
     legacyConfigAllowed: legacyAllowed,
     subscriptionRequired: subscriptionRequired(),
+    tmdbConfigured: Boolean(getTmdbRuntimeConfig().apiKey),
     gateways: checkoutCapabilities(),
   });
 });
@@ -399,8 +406,15 @@ api.get('/admin/overview', authLimit, (req, res) => {
     events: db.paymentEvents.listRecent(30),
     payments: { nowpayments: getNowPaymentsPublicStatus(baseUrl(req)) },
     indexers: getIndexersPublicStatus(),
+    tmdb: getTmdbPublicStatus(),
     health: buildHealthSnapshot(),
   });
+});
+
+api.put('/admin/tmdb', authLimit, (req, res) => {
+  checkAdminSecret(req);
+  const tmdb = adminSaveTmdb(req.body || {});
+  res.json({ tmdb });
 });
 
 api.put('/admin/payments/nowpayments', authLimit, (req, res) => {
@@ -501,6 +515,13 @@ app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.j
     const skipMatch = String(req.params.extra || '').match(/(?:^|&)skip=(\d+)/);
     const skip = skipMatch ? Number(skipMatch[1]) : 0;
     const out = await fetchDiscoveryCatalog(req.params.id, { skip });
+    return res.set('cache-control', 'private, max-age=300').json(out);
+  }
+  if (isTmdbCatalog(req.params.id)) {
+    if (!resolved.cfg.tmdbCatalogs?.includes(req.params.id)) return res.json({ metas: [] });
+    const skipMatch = String(req.params.extra || '').match(/(?:^|&)skip=(\d+)/);
+    const skip = skipMatch ? Number(skipMatch[1]) : 0;
+    const out = await fetchTmdbCatalog(req.params.id, { skip });
     return res.set('cache-control', 'private, max-age=300').json(out);
   }
   if (req.params.id !== 'debridcore-library' || !resolved.cfg.enableCatalog || resolved.cfg.provider === 'p2p') {
