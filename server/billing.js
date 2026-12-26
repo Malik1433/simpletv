@@ -335,11 +335,18 @@ export async function createCheckout({ user, planId, gateway, origin }) {
       'metadata[userId]': user.id,
       'metadata[plan]': planId,
     });
-    const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, 'content-type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    });
+    let res;
+    try {
+      res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`, 'content-type': 'application/x-www-form-urlencoded' },
+        body: body.toString(),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') throw new AuthError('Stripe checkout timed out.', 504);
+      throw err;
+    }
     const data = await res.json();
     if (!res.ok) throw new AuthError(data?.error?.message || 'Stripe checkout failed.', 502);
     return { url: data.url, gateway: 'stripe' };
@@ -348,27 +355,34 @@ export async function createCheckout({ user, planId, gateway, origin }) {
   if ((gateway === 'lemonsqueezy' || !gateway) && process.env.LEMONSQUEEZY_API_KEY && process.env.LEMONSQUEEZY_STORE_ID) {
     const variantId = process.env[`LEMONSQUEEZY_VARIANT_${planId.toUpperCase()}`];
     if (!variantId) throw new AuthError(`LemonSqueezy variant not configured for ${planId}.`, 503);
-    const res = await fetch('https://api.lemonsqueezy.com/v1/checkouts', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${process.env.LEMONSQUEEZY_API_KEY}`,
-        accept: 'application/vnd.api+json',
-        'content-type': 'application/vnd.api+json',
-      },
-      body: JSON.stringify({
-        data: {
-          type: 'checkouts',
-          attributes: {
-            checkout_data: { email: user.email, custom: { user_id: user.id, plan: planId } },
-            product_options: { redirect_url: `${origin}/#account` },
-          },
-          relationships: {
-            store: { data: { type: 'stores', id: String(process.env.LEMONSQUEEZY_STORE_ID) } },
-            variant: { data: { type: 'variants', id: String(variantId) } },
-          },
+    let res;
+    try {
+      res = await fetch('https://api.lemonsqueezy.com/v1/checkouts', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${process.env.LEMONSQUEEZY_API_KEY}`,
+          accept: 'application/vnd.api+json',
+          'content-type': 'application/vnd.api+json',
         },
-      }),
-    });
+        body: JSON.stringify({
+          data: {
+            type: 'checkouts',
+            attributes: {
+              checkout_data: { email: user.email, custom: { user_id: user.id, plan: planId } },
+              product_options: { redirect_url: `${origin}/#account` },
+            },
+            relationships: {
+              store: { data: { type: 'stores', id: String(process.env.LEMONSQUEEZY_STORE_ID) } },
+              variant: { data: { type: 'variants', id: String(variantId) } },
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') throw new AuthError('LemonSqueezy checkout timed out.', 504);
+      throw err;
+    }
     const data = await res.json();
     const url = data?.data?.attributes?.url;
     if (!res.ok || !url) throw new AuthError('LemonSqueezy checkout failed.', 502);
@@ -380,19 +394,26 @@ export async function createCheckout({ user, planId, gateway, origin }) {
     if (np.apiKey && np.ipnSecret) {
       const base = np.sandbox ? 'https://api-sandbox.nowpayments.io' : 'https://api.nowpayments.io';
       const orderId = `dc:${user.id}:${planId}:${crypto.randomBytes(6).toString('hex')}`;
-      const res = await fetch(`${base}/v1/invoice`, {
-        method: 'POST',
-        headers: { 'x-api-key': np.apiKey, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          price_amount: Number((plan.priceCents / 100).toFixed(2)),
-          price_currency: 'usd',
-          order_id: orderId,
-          order_description: `DebridCore ${plan.name} Plan`,
-          ipn_callback_url: `${origin}/api/billing/nowpayments/webhook`,
-          success_url: `${origin}/#account`,
-          cancel_url: `${origin}/#pricing`,
-        }),
-      });
+      let res;
+      try {
+        res = await fetch(`${base}/v1/invoice`, {
+          method: 'POST',
+          headers: { 'x-api-key': np.apiKey, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            price_amount: Number((plan.priceCents / 100).toFixed(2)),
+            price_currency: 'usd',
+            order_id: orderId,
+            order_description: `DebridCore ${plan.name} Plan`,
+            ipn_callback_url: `${origin}/api/billing/nowpayments/webhook`,
+            success_url: `${origin}/#account`,
+            cancel_url: `${origin}/#pricing`,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (err) {
+        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') throw new AuthError('NOWPayments checkout timed out.', 504);
+        throw err;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.invoice_url) {
         throw new AuthError(data?.message || 'NOWPayments checkout failed.', 502);

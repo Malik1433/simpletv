@@ -134,3 +134,32 @@ test('IMDb canonical title promotes renamed show name and preserves stale Cineme
   assert.equal(saved.meta.name, 'Tantara');
   assert.ok(saved.meta.aliases.includes('Show Business'));
 });
+
+test('getMeta preserves runtime in SQLite cache and merges Latin TVMaze aliases resiliently', async t => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/series\/tt6468322\.json/, () => ({ meta: { id: 'tt6468322', type: 'series', name: 'Money Heist', runtime: '70 min', country: 'Spain' } })],
+    [/api\.tvmaze\.com\/lookup\/shows\?imdb=tt6468322/, () => ({ id: 27436, name: 'La Casa de Papel' })],
+    [/api\.tvmaze\.com\/shows\/27436\/akas/, () => ([{ name: 'Haus des Geldes' }, { name: 'Бумажный дом' }, { name: '-bad' }, { name: 'A' }])],
+  ]);
+  t.after(() => mock.restore());
+
+  const meta = await getMeta('series', 'tt6468322', db);
+  assert.equal(meta.runtime, '70 min');
+  assert.ok(meta.aliases.includes('La Casa de Papel'));
+  assert.ok(meta.aliases.includes('Haus des Geldes'));
+  assert.ok(!meta.aliases.includes('Бумажный дом'));
+  assert.ok(!meta.aliases.includes('-bad'));
+  assert.equal(db.titles.get('series:tt6468322').meta.runtime, '70 min');
+
+  const failMock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/movie\/tt15398776\.json/, () => ({ meta: { id: 'tt15398776', type: 'movie', name: 'Oppenheimer', runtime: '180 min', year: '2023' } })],
+    [/api\.tvmaze\.com/, () => { throw new Error('tvmaze down'); }],
+  ]);
+  t.after(() => failMock.restore());
+  const opp = await getMeta('movie', 'tt15398776', db);
+  assert.equal(opp.runtime, '180 min');
+  assert.equal(db.titles.get('movie:tt15398776').meta.runtime, '180 min');
+});
+

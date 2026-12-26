@@ -352,9 +352,9 @@ const torbox = (key) => {
       return dl.data;
     },
     async listLibrary() {
-      const rows = await tbList(tag, key);
+      const rows = await tbGetMyList(base, headers, tag, false);
       return rows
-        .filter((t) => ready(t) && t.hash)
+        .filter((t) => t?.download_finished && t.files?.length && t.hash)
         .slice(0, 50)
         .map((t) => ({ hash: String(t.hash).toLowerCase(), name: t.name || t.hash, size: Number(t.size) || 0 }));
     },

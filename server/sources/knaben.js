@@ -35,11 +35,15 @@ export default {
       return tasks;
     }
     if (!ctx.name) return [];
-    return [
+    const tasks = [
       { label: 'knaben', run: () => search(ctx.episodeQuery) },
       { label: 'knaben-pack', run: () => search(ctx.seasonQuery) },
       { label: 'knaben-de', run: () => search(`${ctx.name} German`) },
       { label: 'knaben-hi', run: () => search(`${ctx.name} Hindi`) },
     ];
+    if (ctx.aliasEpisodeQueries?.length) {
+      tasks.push({ label: 'knaben-alias', run: () => search(ctx.aliasEpisodeQueries[0]) });
+    }
+    return tasks;
   },
 };

@@ -1,6 +1,6 @@
 // Comet public Stremio stream scraper.
 import { fetchJson } from '../http.js';
-import { HOUR, parseSizeText } from './util.js';
+import { HOUR, parseSizeText, pickReleaseTitle } from './util.js';
 
 function extractHash(s) {
   if (/^[a-f0-9]{40}$/i.test(String(s?.infoHash || ''))) return String(s.infoHash).toLowerCase();
@@ -23,9 +23,13 @@ async function search(type, id) {
       const lines = text.split('\n');
       const sizeMatch = text.match(/💾\s*([\d.]+\s*(?:TB|GB|MB|KB))/i);
       const seedMatch = text.match(/👤\s*(\d+)/);
+      const filename = s.behaviorHints?.filename || '';
+      const topLine = (lines[0] || '').trim();
+      const releaseTitle = pickReleaseTitle(filename, topLine);
       return {
         infoHash,
-        title: s.behaviorHints?.filename || lines[0] || '',
+        title: filename || topLine,
+        ...(releaseTitle ? { releaseTitle } : {}),
         size: Number(s.behaviorHints?.videoSize) || (sizeMatch ? parseSizeText(sizeMatch[1]) : 0),
         seeders: seedMatch ? Number(seedMatch[1]) : 0,
         source: 'Comet',

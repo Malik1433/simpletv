@@ -130,3 +130,18 @@ test('episodeAvailable allows same-day timezone/early drops within 24h while blo
   assert.equal(episodeAvailable(soon, 'tt13918446:1:1', now), true);
   assert.equal(episodeAvailable(later, 'tt13918446:1:3', now), false);
 });
+
+test('accepts region-tagged series, anime bare episodes, season subtitles, and Folge/1x01 pack files while keeping false matches rejected', () => {
+  assert.equal(matchesTitle('The.Office.US.S01E01.1080p.BluRay.x265-RARBG.mp4', { name: 'The Office' }, 'series'), true);
+  assert.equal(matchesTitle('Shameless (US) (2011) - S01E01 - Pilot.mkv', { name: 'Shameless' }, 'series'), true);
+  assert.equal(matchesTitle('[kutil] Solo Leveling - 01 (2160p H265).mkv', { name: 'Solo Leveling' }, 'series'), true);
+  assert.equal(matchesTitle('Harry.Potter.and.the.Philosophers.Stone.S01E01.1080p.WEB-DL.mkv', { name: 'Harry Potter' }, 'series'), true);
+  assert.equal(fileMatchesContent({ name: 'Folge 01.mkv', path: 'Dark/Staffel 1/Folge 01.mkv' }, { name: 'Dark' }, 'series'), true);
+  assert.equal(fileMatchesContent({ name: '1x01.mkv', path: 'Dark/Season 1/1x01.mkv' }, { name: 'Dark' }, 'series'), true);
+
+  assert.equal(matchesTitle('From the Cartoon S01E10 1080p', { name: 'From' }, 'series'), false);
+  assert.equal(matchesTitle('Harry Potter Wizards of Baking S01E01 1080p', { name: 'Harry Potter' }, 'series'), false);
+  assert.equal(matchesTitle('Example Film 2 2024 1080p', { name: 'Example Film', year: '2024' }, 'movie'), false);
+  assert.equal(matchesTitle('From US Navy 1080p', { name: 'From' }, 'series'), false);
+});
+

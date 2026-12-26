@@ -229,3 +229,55 @@ test('NOWPayments encrypted admin settings, checkout invoice, HMAC-SHA512 verifi
   assert.equal(adminSaveNowPayments({ clear: true }).configured, false);
   assert.equal(checkoutCapabilities().nowpayments, false);
 });
+
+test('resolve and playback reject expired owner when SUBSCRIPTION_REQUIRED=true', async (t) => {
+  const { app } = await import('./index.js');
+  const { createStoredConfig } = await import('./config-store.js');
+  const prevSubReq = process.env.SUBSCRIPTION_REQUIRED;
+  process.env.SUBSCRIPTION_REQUIRED = 'true';
+  const server = app.listen(0);
+  t.after(() => {
+    server.close();
+    if (prevSubReq === undefined) delete process.env.SUBSCRIPTION_REQUIRED;
+    else process.env.SUBSCRIPTION_REQUIRED = prevSubReq;
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const email = `exp_${Date.now()}@example.com`;
+  const reg = registerUser(email, 'strongpass123');
+  adminGrant({ email, plan: 'monthly', status: 'expired' });
+  const { token } = createStoredConfig({ provider: 'torbox', providerKey: 'tb-exp-key-123' }, { ownerUserId: reg.user.id });
+  const h = 'a'.repeat(40);
+  for (const route of [`/resolve/${token}/${h}`, `/playback/${token}/${h}?id=tt1234567`]) {
+    const res = await fetch(`${base}${route}`, { redirect: 'manual' });
+    assert.equal(res.status, 403, route);
+    assert.match(await res.text(), /Subscription expired/i);
+  }
+});
+
+test('createCheckout converts fetch TimeoutError to 504 AuthError', async (t) => {
+  const prevKey = process.env.STRIPE_SECRET_KEY;
+  const prevPrice = process.env.STRIPE_PRICE_MONTHLY;
+  const realFetch = globalThis.fetch;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_timeout';
+  process.env.STRIPE_PRICE_MONTHLY = 'price_test_timeout';
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    if (prevKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+    else process.env.STRIPE_SECRET_KEY = prevKey;
+    if (prevPrice === undefined) delete process.env.STRIPE_PRICE_MONTHLY;
+    else process.env.STRIPE_PRICE_MONTHLY = prevPrice;
+  });
+  let receivedSignal = null;
+  globalThis.fetch = async (_url, init) => {
+    receivedSignal = init?.signal;
+    const err = new Error('timed out');
+    err.name = 'TimeoutError';
+    throw err;
+  };
+  await assert.rejects(
+    createCheckout({ user: { id: 'u_t', email: 't@example.com' }, planId: 'monthly', gateway: 'stripe', origin: 'https://addon.example.com' }),
+    (err) => err.status === 504 && /timed out/i.test(err.message),
+  );
+  assert.ok(receivedSignal, 'fetch must receive AbortSignal timeout');
+});
+

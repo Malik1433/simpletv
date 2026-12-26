@@ -39,10 +39,42 @@ async function imdbTitle(imdbId) {
   }
 }
 
+async function tvmazeAliases(imdbId) {
+  if (!/^tt\d+$/.test(imdbId)) return [];
+  try {
+    const show = await fetchJson(`https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(imdbId)}`, {
+      timeout: 1500, ttl: 6 * HOUR,
+    });
+    if (!show || !show.id) return [];
+    const out = new Set();
+    const add = (val) => {
+      if (typeof val !== 'string') return;
+      const s = val.trim();
+      if (s.length < 3 || s.length > 100 || s.startsWith('-') || !/[a-zA-Z]{2}/.test(s)) return;
+      out.add(s);
+    };
+    add(show.name);
+    try {
+      const akas = await fetchJson(`https://api.tvmaze.com/shows/${encodeURIComponent(show.id)}/akas`, {
+        timeout: 1500, ttl: 6 * HOUR,
+      });
+      if (Array.isArray(akas)) {
+        for (const a of akas) add(a?.name);
+      }
+    } catch {
+      // keep show.name even if akas endpoint fails
+    }
+    return [...out];
+  } catch {
+    return [];
+  }
+}
+
 const live = memo(HOUR / 12, async (type, imdbId) => {
   let timer;
   try {
     const imdbPromise = imdbTitle(imdbId);
+    const tvmazePromise = type === 'series' ? tvmazeAliases(imdbId) : Promise.resolve([]);
     const primary = lookup(type, imdbId, false);
     let meta;
     if (type !== 'movie') {
@@ -64,11 +96,14 @@ const live = memo(HOUR / 12, async (type, imdbId) => {
     const aliases = new Set(Array.isArray(meta.aliases) ? meta.aliases.filter((x) => typeof x === 'string' && x.trim()) : []);
     const original = type === 'movie' && originalTitles.get(imdbId);
     if (original) aliases.add(original);
-    const canonical = await imdbPromise;
+    const [canonical, tvAliases] = await Promise.all([imdbPromise, tvmazePromise]);
     let name = meta.name;
     if (canonical && canonical.toLowerCase() !== String(meta.name).trim().toLowerCase()) {
       aliases.add(meta.name);
       name = canonical;
+    }
+    for (const a of tvAliases) {
+      if (a.toLowerCase() !== String(name).trim().toLowerCase()) aliases.add(a);
     }
     const aliasList = [...aliases];
     return (name !== meta.name || aliasList.length) ? { ...meta, name, aliases: aliasList } : meta;
@@ -101,8 +136,8 @@ export async function getMeta(type, imdbId, db = null) {
     }
     return null;
   }
-  const {name, year, releaseInfo, country, originalTitle, aliases, videos} = meta;
-  const compact = {name, year, releaseInfo, country, originalTitle,
+  const {name, year, releaseInfo, country, runtime, originalTitle, aliases, videos} = meta;
+  const compact = {name, year, releaseInfo, country, runtime, originalTitle,
     aliases: Array.isArray(aliases) ? aliases.filter(x => typeof x === 'string').slice(0, 40) : [],
     videos: type === 'series' && Array.isArray(videos)
       ? videos.filter(Boolean).map(({id,season,episode,released}) => ({id,season,episode,released})) : undefined};

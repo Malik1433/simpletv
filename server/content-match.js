@@ -5,7 +5,9 @@ const normalize = (s) => String(s || '').normalize('NFKD').replace(/\p{M}/gu, ''
   .replace(/(?<=\p{L})['’ʼ](?=\p{L})/gu, '')
   .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
-const releaseMarker = /^(?:19\d{2}|20\d{2}|s\d{1,2}(?:e\d{1,3})*|season|staffel|folge|\d{1,2}x\d{1,3}|e\d{1,3}|ep|episode|(?:4320|2160|1440|1080|720|480|360)[pi]|[48]k|uhd|hd|sd|web|webrip|webdl|blu|bluray|bdrip|brrip|dvdrip|hdtv|remux|x26[45]|h26[45]|hevc|av1|hdr|proper|repack|extended|unrated|directors|multi|dual|eng|english|french|francais|fra|ger|german|deu|deutsch|hin|hindi|urd|urdu|tamil|telugu|complete|all|mkv|mp4|avi|ts|mov)$/i;
+const releaseMarker = /^(?:19\d{2}|20\d{2}|s\d{1,2}(?:e\d{1,3})*(?:v\d+)?|season|staffel|folge|\d{1,2}x\d{1,3}(?:v\d+)?|e\d{1,3}(?:v\d+)?|ep|episode|(?:4320|2160|1440|1080|720|480|360)[pi]|[48]k|uhd|hd|sd|web|webrip|webdl|dl|ml|amzn|nf|dsnp|atvp|hmax|pcok|blu|bluray|bdrip|bd|brrip|dvdrip|dvd|uhdrip|hdrip|satrip|tvrip|hdtv|remux|x26[45]|h26[45]|hevc|av1|10bit|8bit|hdr|hdr10|hdr10plus|dovi|dv|sdr|proper|repack|extended|unrated|uncut|remastered|theatrical|imax|directors|hybrid|3d|hsbs|sbs|part|teil|vol|volume|ova|oad|special|multi|dual|subbed|dubbed|vostfr|eng|english|french|francais|fra|ger|german|deu|deutsch|hin|hindi|urd|urdu|tamil|telugu|ita|italian|spa|spanish|esp|rus|russian|jpn|japanese|kor|korean|pol|polish|dut|dutch|nl|tur|turkish|ara|arabic|cam|hdcam|ts|hdts|telesync|tc|telecine|scr|dvdscr|complete|all|mkv|mp4|avi|ts|mov)$/i;
+
+const REGION_CODE = /^(?:us|uk|au|ca|nz|de|fr|jp|kr|es|it|br|in)$/i;
 
 function titles(meta) {
   const part = String(meta?.name || '').match(/^([^:–—-]+)[:–—-]\s*(.*?)\s*[-–—]?\s*part\s*(\d+)$/i);
@@ -28,7 +30,28 @@ export function matchesTitle(filename, meta, type) {
       const genre = suffix.match(/^(?:(?:crime|drama|comedy|adventure|romance|mystery|action|horror|thriller|silent|film noir|fantasy|western|documentary|animation) ){1,4}((?:19|20)\d{2})\b/);
       if (genre && genre[1] === String(meta.year || meta.releaseInfo || '').slice(0,4)) suffix = suffix.slice(genre[0].length - 4);
     }
-    if (suffix && !releaseMarker.test(suffix.split(' ')[0])) return false;
+    let tokens = suffix ? suffix.split(' ') : [];
+    // Accept a 2-letter region disambiguator (e.g. "The Office US S01E01")
+    // only when followed immediately by a valid release marker.
+    if (tokens.length >= 2 && REGION_CODE.test(tokens[0]) && releaseMarker.test(tokens[1])) {
+      tokens = tokens.slice(1);
+      suffix = tokens.join(' ');
+    }
+    if (type === 'series' && tokens.length) {
+      // Allow anime bare episode numbers right after the title (e.g. "Solo Leveling - 01 (2160p)").
+      if (/^0*\d{1,3}(?:v\d+)?$/i.test(tokens[0]) && (tokens.length === 1 || releaseMarker.test(tokens[1]))) {
+        tokens = tokens.slice(1);
+        suffix = tokens.join(' ');
+      } else {
+        // Allow book/season subtitles only for "and the ..." followed immediately by SxxEyy / 1x01.
+        const sub = suffix.match(/^and the (?:[\p{L}\p{N}]+ ){1,6}(?=s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3}\b)/u);
+        if (sub) {
+          suffix = suffix.slice(sub[0].length).trim();
+          tokens = suffix ? suffix.split(' ') : [];
+        }
+      }
+    }
+    if (suffix && !releaseMarker.test(tokens[0])) return false;
     if (type === 'movie') {
       if (/\b(?:s\d{1,2}e\d{1,3}|\d{1,2}x\d{1,3}|season\s+\d+)\b/i.test(suffix)) return false;
       const year = Number(String(meta?.year || meta?.releaseInfo || '').slice(0,4));
@@ -67,6 +90,6 @@ export function fileMatchesContent(file, meta, type) {
   const full = String(file.path || file.name || '').replace(/\\/g,'/');
   if (matchesTitle(full, meta, type)) return true;
   // Episode-only filenames are acceptable inside an independently identified show folder.
-  if (type !== 'series' || !/^(?:e|ep|episode|epi|s\d{1,2}e)[ ._-]*\d{1,3}(?:[ ._-]|$)/i.test(full.split('/').pop())) return false;
+  if (type !== 'series' || !/^(?:(?:e|ep|episode|epi|folge|s\d{1,2}e)[ ._-]*\d{1,3}|\d{1,2}x\d{1,3})(?:[ ._-]|$)/i.test(full.split('/').pop())) return false;
   return full.split('/').slice(0,-1).some(part => matchesTitle(part, meta, type));
 }

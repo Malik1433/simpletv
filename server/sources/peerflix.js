@@ -1,6 +1,6 @@
 // Peerflix public Stremio stream scraper (Spanish, Latino, English, Multi).
 import { fetchJson, hasCached } from '../http.js';
-import { HOUR, parseSizeText, createHostGuard } from './util.js';
+import { HOUR, parseSizeText, createHostGuard, pickReleaseTitle } from './util.js';
 
 const guard = createHostGuard('peerflix', { maxConcurrent: 1, minGapMs: 150, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
@@ -19,9 +19,13 @@ export function parsePeerflixStreams(streams) {
       const sizeMatch = desc.match(/💾\s*([\d.]+\s*(?:TB|GB|MB|KB))/i);
       const seedMatch = desc.match(/👤\s*(\d+)/);
       const audioLabels = FLAG_LANG.filter(([flag]) => desc.includes(flag)).map(([, label]) => label);
+      const filename = s.behaviorHints?.filename || '';
+      const topLine = (lines[0] || '').trim();
+      const releaseTitle = pickReleaseTitle(filename, topLine);
       return {
         infoHash: String(s.infoHash).toLowerCase(),
-        title: s.behaviorHints?.filename || lines[0] || '',
+        title: filename || topLine,
+        ...(releaseTitle ? { releaseTitle } : {}),
         size: Number(s.sizebytes) || Number(s.behaviorHints?.videoSize) || (sizeMatch ? parseSizeText(sizeMatch[1]) : 0),
         seeders: Number(s.seed) || (seedMatch ? Number(seedMatch[1]) : 0),
         source: 'Peerflix',

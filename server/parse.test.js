@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags,
-  matchesEpisode, isVideo, cleanDisplayTitle, formatSize,
+  matchesEpisode, isSeasonPackTitle, isVideo, cleanDisplayTitle, formatSize,
 } from './parse.js';
 
 test('parseResolution covers every bucket', () => {
@@ -97,3 +97,27 @@ test('cleanDisplayTitle and formatSize edge cases', () => {
   assert.equal(formatSize(1024 ** 3), '1.00 GB');
   assert.equal(formatSize(1.5 * 1024 ** 3), '1.50 GB');
 });
+
+test('matchesEpisode handles anime revision, spaced S1 - 01, and season-1 fallbacks', () => {
+  assert.equal(matchesEpisode('Solo Leveling (2024) - S01E01v2 - Im Used to It.mkv', 1, 1), true);
+  assert.equal(matchesEpisode('[Salieri] Attack On Titan S1 - 01 (1080p) (HDR).mkv', 1, 1), true);
+  assert.equal(matchesEpisode('[Salieri] Attack On Titan S1 - 01 (1080p) (HDR).mkv', 1, 2), false);
+  assert.equal(matchesEpisode('Solo Leveling - 01 (2160p H265).mkv', 1, 1), true);
+  assert.equal(matchesEpisode('Solo Leveling - 01 (2160p H265).mkv', 2, 1), false);
+  assert.equal(matchesEpisode('Attack on Titan Episode 01.mkv', 1, 1), true);
+  assert.equal(matchesEpisode('Attack on Titan Episode 01.mkv', 1, 1, { allowPack: false }), false);
+  assert.equal(matchesEpisode('Solo Leveling E01 S03(1080p English Sub).mp4', 1, 1), false);
+});
+
+test('isSeasonPackTitle detects packs and excludes single episodes', () => {
+  assert.equal(isSeasonPackTitle('Dark.S01.Complete.1080p.WEB-DL'), true);
+  assert.equal(isSeasonPackTitle('Tantara.S01E01E08.720p.Rus'), true);
+  assert.equal(isSeasonPackTitle('Money Heist S01-S03 2160p'), true);
+  assert.equal(isSeasonPackTitle('Dark.S01E01-E04.1080p'), true);
+  assert.equal(isSeasonPackTitle('Show Complete Series 1080p'), true);
+  assert.equal(isSeasonPackTitle('Dark.S01E01.1080p.WEB-DL.mkv'), false);
+  assert.equal(isSeasonPackTitle('Solo Leveling - 01 (2160p)'), false);
+  assert.equal(isSeasonPackTitle('Attack on Titan Episode 01.mkv'), false);
+  assert.equal(isSeasonPackTitle('[Salieri] Attack On Titan S1 - 01 (1080p).mkv'), false);
+});
+

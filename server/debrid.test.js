@@ -192,3 +192,20 @@ test('TorBox refreshes stale list data without creating duplicates and rejects u
   assert.equal(mock.urls(/createtorrent/).length,0);
   assert.equal(mock.urls(/requestdl/).length,1);
 });
+
+test('TorBox listLibrary returns finished torrents without ReferenceError', async (t) => {
+  const h1 = hash('1');
+  const h2 = hash('2');
+  const mock = mockFetch([
+    [/torrents\/mylist\?bypass_cache=false/, () => ({
+      data: [
+        { id: 10, hash: h1.toUpperCase(), name: 'Done.mkv', size: 1024, download_finished: true, files: [{ id: 1, name: 'Done.mkv', size: 1024 }] },
+        { id: 11, hash: h2, name: 'Pending.mkv', size: 2048, download_finished: false, files: [] },
+      ],
+    })],
+  ]);
+  t.after(() => mock.restore());
+  const items = await getProvider('torbox', 'tb-key-listlib-5').listLibrary();
+  assert.deepEqual(items, [{ hash: h1, name: 'Done.mkv', size: 1024 }]);
+});
+

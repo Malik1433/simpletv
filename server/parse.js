@@ -227,14 +227,15 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
   const n = clean(name);
   const s = Number(season);
   const e = Number(episode);
-  const explicitList = n.match(/\bS(\d{1,2})E(\d{1,3})((?:E\d{1,3})+)\b/i);
+  const explicitList = n.match(/\bS(\d{1,2})E(\d{1,3})((?:E\d{1,3})+)(?:v\d+)?\b/i);
   if (explicitList) return Number(explicitList[1]) === s &&
     [Number(explicitList[2]), ...[...explicitList[3].matchAll(/E(\d{1,3})/gi)].map(m => Number(m[1]))].includes(e);
   // A plain number following E01 may describe bit depth or channels. Only
   // an explicit range delimiter denotes more episodes, never a space alone.
   const se =
-    n.match(/\bS(\d{1,2})\s*[-–]?\s*EP?\s*\(?(\d{1,3})\b(?:\s*[-–]\s*(?:EP?\s*)?(?![257]\s+[01]\b)(\d{1,3})\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb)\b))?/i) ||
-    n.match(/\b(\d{1,2})x(\d{1,3})\b/i);
+    n.match(/\bS(\d{1,2})\s*[-–]?\s*EP?\s*\(?(\d{1,3})(?:v\d+)?\b(?:\s*[-–]\s*(?:EP?\s*)?(?![257]\s+[01]\b)(\d{1,3})(?:v\d+)?\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb)\b))?/i) ||
+    n.match(/\b(\d{1,2})x(\d{1,3})(?:v\d+)?\b/i) ||
+    n.match(/\bS(\d{1,2})\s+[-–]\s+0*(\d{1,3})(?:v\d+)?\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb|p)\b)/i);
   if (se) {
     const ss = Number(se[1]);
     const e1 = Number(se[2]);
@@ -242,11 +243,36 @@ export function matchesEpisode(name, season, episode, { allowPack = true } = {})
     return ss === s && e >= e1 && e <= e2;
   }
   if (!allowPack) return false;
+  if (s === 1 && !/\b(?:S0?[2-9]|S[1-9]\d|Season[ .-]*0?[2-9]|Season[ .-]*[1-9]\d|Staffel[ .-]*0?[2-9]|Staffel[ .-]*[1-9]\d|\d{1,2}x\d|(?:\d+(?:nd|rd|th))\s+Season)\b/i.test(n)) {
+    const epOnly = n.match(/\b(?:e|ep|episode|epi|folge)[ .-]?0*(\d{1,3})(?:v\d+)?\b/i);
+    if (epOnly) return Number(epOnly[1]) === e;
+    const hyph = String(name || '').match(/(?:^|\s)[-–]\s*0*(\d{1,3})(?:v\d+)?(?=\s*(?:$|[\[(]|\.(?:mkv|mp4|avi|webm)|\b(?:2160p|1080p|720p|480p|4k|uhd|web|bd|bluray|hdr|av1|hevc|x26[45]|h26[45]|dual|multi|aac|flac|opus)\b))/i);
+    if (hyph) return Number(hyph[1]) === e;
+  }
   const range = n.match(/\b(?:S|Staffel[ -]?)(\d{1,2})[ -]?-[ -]?(?:S|Staffel[ -]?)?(\d{1,2})\b/i);
   if (range) return s >= Number(range[1]) && s <= Number(range[2]);
   const pack = n.match(/\bS(?:eason|taffel)?[ -]?(\d{1,2})\b(?![ -]?E\d)/i);
   if (pack) return Number(pack[1]) === s;
   return /\b(?:all seasons|complete series|alle staffeln|komplette serie)\b/i.test(n);
+}
+
+/** True when a release title represents a multi-episode, season, or complete-series pack. */
+export function isSeasonPackTitle(name) {
+  const n = clean(name);
+  if (!n) return false;
+  if (/\bS\d{1,2}E\d{1,3}(?:E\d{1,3})+(?:v\d+)?\b/i.test(n)) return true;
+  const er =
+    n.match(/\bS\d{1,2}\s*[-–]?\s*EP?\s*\(?(\d{1,3})(?:v\d+)?\s*[-–]\s*(?:EP?\s*)?(?![257]\s+[01]\b)(\d{1,3})(?:v\d+)?\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb)\b)/i) ||
+    n.match(/\b\d{1,2}x(\d{1,3})\s*[-–]\s*(\d{1,3})\b/i);
+  if (er && Number(er[2]) > Number(er[1])) return true;
+  if (/\b(?:S|Staffel[ -]?)\d{1,2}(?:[ -]?-[ -]?(?:S|Staffel[ -]?)\d{1,2}|-\d{1,2})\b/i.test(n)) return true;
+  if (/\b(?:all seasons|complete series|alle staffeln|komplette serie)\b/i.test(n)) return true;
+  const hasSingleEp =
+    /\bS\d{1,2}\s*[-–]?\s*EP?\s*\(?\d{1,3}\b/i.test(n) ||
+    /\bS\d{1,2}\s+[-–]\s+0*\d{1,3}(?:v\d+)?\b(?!\s*(?:bit|ch(?:annels?)?|fps|mb|gb|p)\b)/i.test(n) ||
+    /\b\d{1,2}x\d{1,3}\b/i.test(n) ||
+    /\b(?:e|ep|episode|epi|folge)[ -]?0*\d{1,3}\b/i.test(n);
+  return !hasSingleEp && /\bS(?:eason|taffel)?[ -]?\d{1,2}\b/i.test(n);
 }
 
 const VIDEO_EXT = /\.(mkv|mp4|avi|mov|wmv|m4v|ts|m2ts|webm|flv)$/i;

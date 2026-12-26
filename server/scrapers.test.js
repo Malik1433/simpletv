@@ -115,3 +115,36 @@ test('a failing source is skipped and the rest still answer', async (t) => {
   const { torrents } = await findTorrents('movie', 'tt9000004');
   assert.deepEqual(torrents.map((x) => x.source), ['Zilean']);
 });
+
+test('series: Torrentio preserves pack releaseTitle and filters >5 subtitle flags without explicit audio marker', async (t) => {
+  quiet(t);
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/series\/tt9000005\.json/, () => ({ meta: { name: 'Solo Leveling' } })],
+    [
+      /torrentio\.strem\.fun\/stream\/series\/tt9000005%3A1%3A1\.json/,
+      () => ({
+        streams: [
+          {
+            infoHash: hash('1'),
+            title: "Solo Leveling S01 Complete 1080p GERMAN\nS01E01-I'm Used to It.mkv\n👤 50 💾 1.5 GB ⚙️ Nyaa\n🇬🇧 / 🇩🇪",
+            behaviorHints: { filename: "S01E01-I'm Used to It.mkv" },
+          },
+          {
+            infoHash: hash('2'),
+            title: 'Solo Leveling S01E01 1080p WEB-DL\n👤 20 💾 800 MB ⚙️ Nyaa\n🇬🇧 / 🇯🇵 / 🇩🇪 / 🇫🇷 / 🇪🇸 / 🇮🇹 / 🇳🇱',
+            behaviorHints: { filename: 'Solo.Leveling.S01E01.1080p.WEB-DL.mkv' },
+          },
+        ],
+      }),
+    ],
+  ]);
+  t.after(() => mock.restore());
+
+  const { torrents } = await findTorrents('series', 'tt9000005:1:1');
+  const byHash = Object.fromEntries(torrents.map((x) => [x.infoHash, x]));
+  assert.ok(byHash[hash('1')], 'pack entry matched via releaseTitle');
+  assert.equal(byHash[hash('1')].releaseTitle, 'Solo Leveling S01 Complete 1080p GERMAN');
+  assert.deepEqual(byHash[hash('1')].audioLabels, ['German', 'English']);
+  assert.equal(byHash[hash('2')].audioLabels, undefined, 'subtitle-only flag spam dropped');
+});
+

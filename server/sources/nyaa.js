@@ -32,6 +32,10 @@ export default {
   id: 'nyaa',
   tasks: (ctx) => {
     const q = ctx.episodeQuery || ctx.movieQueries?.[0];
-    return q ? [{ label: 'nyaa', run: () => search(q) }] : [];
+    const tasks = q ? [{ label: 'nyaa', run: () => search(q) }] : [];
+    if (ctx.type === 'series' && ctx.aliasEpisodeQueries?.length) {
+      tasks.push({ label: 'nyaa-alias', run: () => search(ctx.aliasEpisodeQueries[0]) });
+    }
+    return tasks;
   },
 };

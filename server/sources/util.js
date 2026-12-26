@@ -23,6 +23,16 @@ export function parseSizeText(str) {
   return Math.round(n * mult);
 }
 
+/** Keep a Stremio stream's top line as releaseTitle only when it is a pack/release name, not metadata. */
+export function pickReleaseTitle(filename, topLine) {
+  if (!filename || !topLine) return undefined;
+  if (/[💾👤⚙️]/.test(topLine)) return undefined;
+  if (/^(?:sub(?:s|titles?)?|cc|audio)\s*:/i.test(topLine) || /^🎧/.test(topLine)) return undefined;
+  if (filename.toLowerCase().startsWith(topLine.toLowerCase())) return undefined;
+  if (!/[\p{L}\p{N}]{2}/u.test(topLine)) return undefined;
+  return topLine;
+}
+
 /** Search variants of a title, e.g. "Pushpa: The Rule - Part 2" -> ["Pushpa The Rule Part 2", "Pushpa 2"]. */
 export function titleVariants(name) {
   const out = new Set();

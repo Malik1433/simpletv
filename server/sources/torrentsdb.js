@@ -1,6 +1,6 @@
 // TorrentsDB public Stremio stream scraper (high-yield: 1TamilMV, TGx, 1337x, RARBG).
 import { fetchJson, hasCached } from '../http.js';
-import { HOUR, parseSizeText, createHostGuard } from './util.js';
+import { HOUR, parseSizeText, createHostGuard, pickReleaseTitle } from './util.js';
 
 const guard = createHostGuard('torrentsdb', { maxConcurrent: 1, minGapMs: 300, baseCooldownMs: 90_000, maxCooldownMs: 600_000 });
 
@@ -15,9 +15,13 @@ export function parseTorrentsDbStreams(streams) {
       const sizeMatch = metaLine.match(/💾\s*([\d.]+\s*(?:TB|GB|MB|KB))/i);
       const trackerMatch = metaLine.match(/⚙️\s*([^\n]+)/);
       const tracker = trackerMatch ? trackerMatch[1].trim() : '';
+      const filename = s.behaviorHints?.filename || '';
+      const topLine = (lines[0] || '').trim();
+      const releaseTitle = pickReleaseTitle(filename, topLine);
       return {
         infoHash: String(s.infoHash).toLowerCase(),
-        title: s.behaviorHints?.filename || lines[0] || '',
+        title: filename || topLine,
+        ...(releaseTitle ? { releaseTitle } : {}),
         size: Number(s.behaviorHints?.videoSize) || (sizeMatch ? parseSizeText(sizeMatch[1]) : 0),
         seeders: seedMatch ? Number(seedMatch[1]) : 0,
         source: tracker ? `TorrentsDB|${tracker}` : 'TorrentsDB',

@@ -56,6 +56,19 @@ export function buildContext(type, id, meta, user = null) {
     const e = String(episode).padStart(2, '0');
     ctx.episodeQuery = `${name} S${s}E${e}`;
     ctx.seasonQuery = `${name} S${s}`;
+    const aliasEpisodeQueries = [];
+    if (name) {
+      const aliases = [meta?.originalTitle, ...(Array.isArray(meta?.aliases) ? meta.aliases : [])];
+      for (const alias of aliases) {
+        if (aliasEpisodeQueries.length >= 2) break;
+        if (typeof alias !== 'string' || alias.length > 100 || !alias.trim() || !/[a-zA-Z]{2}/.test(alias)) continue;
+        const v = titleVariants(alias)[0];
+        if (!v || v.toLowerCase() === name.toLowerCase()) continue;
+        const q = `${v} S${s}E${e}`;
+        if (!aliasEpisodeQueries.some((x) => x.toLowerCase() === q.toLowerCase())) aliasEpisodeQueries.push(q);
+      }
+    }
+    ctx.aliasEpisodeQueries = aliasEpisodeQueries;
   }
   return ctx;
 }
@@ -69,7 +82,7 @@ export function mergeResults(all, ctx) {
     if (!/^[a-f0-9]{40}$/.test(t.infoHash)) continue;
     if (JUNK_EXT.test(t.title)) continue;
     const metadata = ctx.meta || { name: ctx.name, year: ctx.year };
-    if (ctx.name && !matchesTitle(t.title, metadata, ctx.type)) {
+    if (ctx.name && !matchesTitle(t.title, metadata, ctx.type) && !(t.releaseTitle && matchesTitle(t.releaseTitle, metadata, ctx.type))) {
       inc('match.rejected_title');
       continue;
     }
@@ -80,7 +93,16 @@ export function mergeResults(all, ctx) {
     const prev = byHash.get(t.infoHash);
     const best = !prev || t.seeders > prev.seeders ? t : prev;
     const labels = best.audioLabels || prev?.audioLabels || t.audioLabels;
-    byHash.set(t.infoHash, labels && !best.audioLabels ? { ...best, audioLabels: labels } : best);
+    const rel = best.releaseTitle || prev?.releaseTitle || t.releaseTitle;
+    if ((labels && !best.audioLabels) || (rel && !best.releaseTitle)) {
+      byHash.set(t.infoHash, {
+        ...best,
+        ...(labels && !best.audioLabels ? { audioLabels: labels } : {}),
+        ...(rel && !best.releaseTitle ? { releaseTitle: rel } : {}),
+      });
+    } else {
+      byHash.set(t.infoHash, best);
+    }
   }
   return [...byHash.values()];
 }

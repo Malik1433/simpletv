@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { buildContext, findTorrents, mergeResults, SOURCES } from './sources/index.js';
 import { limitPerResolution } from './pipeline/limit.js';
 import { applyFilters } from './pipeline/filter.js';
+import { enrich } from './pipeline/enrich.js';
 import { normalizeConfig } from './config.js';
 import { mockFetch, quiet, hash } from './test/fetch-mock.js';
 
@@ -65,3 +66,23 @@ test('applyFilters and limitPerResolution are independent stages', () => {
   assert.equal(limitPerResolution([s('1080p'), s('1080p'), s('720p')], 1).length, 2);
   assert.equal(limitPerResolution([s('1080p'), s('1080p')], 0).length, 2);
 });
+
+test('enrich marks title-level season packs without filesMap and hideLineAudio filters German LD/MD dubs', () => {
+  const rows = enrich([
+    { infoHash: hash('a'), title: 'Money Heist S01-S03 2160p WEB-DL', size: 300 * 1024 ** 3, seeders: 10 },
+    { infoHash: hash('b'), title: 'Dark.S01E01.German.LD.1080p.WEB-DL.mkv', size: 2 * 1024 ** 3, seeders: 5 },
+    { infoHash: hash('c'), title: 'Dark.S01E01.German.DL.1080p.WEB-DL.mkv', size: 2 * 1024 ** 3, seeders: 5 },
+  ], { season: '1', episode: '1', runtimeMin: 60 });
+
+  assert.equal(rows[0].isPack, true);
+  assert.equal(rows[0].bitrateMbps, 0);
+  assert.equal(rows[1].isPack, false);
+  assert.equal(rows[1].german?.kind, 'line');
+
+  const noPacks = applyFilters(rows, normalizeConfig({ excludePacks: true, resolutions: ['4k', '1080p'] }), { isEpisode: true });
+  assert.deepEqual(noPacks.map((r) => r.infoHash), [hash('b'), hash('c')]);
+
+  const noLine = applyFilters(rows, normalizeConfig({ hideLineAudio: true, resolutions: ['4k', '1080p'] }), { isEpisode: true });
+  assert.deepEqual(noLine.map((r) => r.infoHash), [hash('a'), hash('c')]);
+});
+

@@ -492,6 +492,9 @@ async function resolveHandler(req, res, cachedOnly) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
   if (!resolved || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
+  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+    return res.status(403).set('cache-control', 'private, no-store').send('Subscription expired');
+  }
   // ?p=N picks a backup debrid account (0 = primary) chosen when the list was built.
   const acct = accounts(resolved.cfg)[Number(req.query.p) || 0] || accounts(resolved.cfg)[0];
   const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };

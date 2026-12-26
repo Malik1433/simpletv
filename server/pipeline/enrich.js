@@ -2,7 +2,7 @@
 // and, for cached torrents with a file list, the file that will actually play.
 import {
   parseResolution, parseQuality, parseLanguages, parseAudioLabel, parseTags, parseEncode, parseAudio, parseChannels, parseReleaseGroup,
-  pickFile, cleanDisplayTitle, is3D, calcBitrateMbps,
+  pickFile, cleanDisplayTitle, is3D, calcBitrateMbps, isSeasonPackTitle,
 } from '../parse.js';
 import { detectHindi, detectUrdu, detectGerman, parseSubtitleLanguages } from '../lang.js';
 
@@ -14,6 +14,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
     let displayTitle = t.title;
     let size = t.size;
     let isPack = false;
+    let pickedSizeKnown = false;
     if (filesMap && filesMap.has(t.infoHash)) {
       const files = filesMap.get(t.infoHash);
       // strict: a season pack without this episode is dropped instead of playing the wrong file.
@@ -24,9 +25,14 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       t = { ...t, fileId: picked.id };
       isPack = files.length > 1;
       if (isPack || !displayTitle) displayTitle = picked.name || displayTitle;
-      if (picked.size) size = picked.size;
+      if (picked.size) {
+        size = picked.size;
+        pickedSizeKnown = true;
+      }
+    } else {
+      isPack = Boolean(season && episode && isSeasonPackTitle(t.title));
     }
-    const metaText = isPack ? `${t.title} ${displayTitle}` : t.title;
+    const metaText = [t.releaseTitle, isPack ? `${t.title} ${displayTitle}` : t.title].filter(Boolean).join(' ');
     // A single video may specify audio that the release title omits.
     const languageText = [metaText, selectedName !== displayTitle && selectedName,
       ...(t.audioLabels || [])].filter(Boolean).join('\n');
@@ -38,7 +44,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       size,
       isPack,
       is3d: is3D(metaText),
-      bitrateMbps: calcBitrateMbps(size, estRuntime),
+      bitrateMbps: isPack && !pickedSizeKnown ? 0 : calcBitrateMbps(size, estRuntime),
       resolution: resolution === 'unknown' && t.listedResolution ? t.listedResolution : resolution,
       quality: parseQuality(metaText),
       tracks,
