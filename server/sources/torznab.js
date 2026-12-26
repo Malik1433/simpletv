@@ -5,6 +5,7 @@
 // These are the owner's own settings (may point at the LAN), not user input,
 // so they skip the SSRF guard. The URL holds a key: it is never logged.
 import { HOUR, decodeXml as decode } from './util.js';
+import { getIndexersRuntimeConfig } from '../billing.js';
 
 function tag(xml, name) {
   const m = xml.match(new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`, 'i'));
@@ -70,6 +71,37 @@ export function endpoints() {
     .filter((s) => /^https?:\/\//i.test(s));
 }
 
+function withApiKey(rawUrl, apiKey) {
+  if (!apiKey) return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    u.searchParams.set('apikey', apiKey);
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function configuredEndpoints() {
+  const out = [];
+  const seen = new Set();
+  for (const raw of endpoints()) {
+    if (seen.has(raw)) continue;
+    seen.add(raw);
+    const name = /prowlarr|:9696/i.test(raw) ? 'Prowlarr' : /jackett|:9117/i.test(raw) ? 'Jackett' : 'Torznab';
+    out.push({ url: raw, name });
+  }
+  const stored = getIndexersRuntimeConfig().torznab || [];
+  for (const entry of stored) {
+    if (!entry?.url || !/^https?:\/\//i.test(entry.url)) continue;
+    const url = withApiKey(entry.url, entry.apiKey);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    out.push({ url, name: entry.name || 'Torznab' });
+  }
+  return out;
+}
+
 const label = (u) => {
   try {
     return new URL(u).hostname;
@@ -81,8 +113,7 @@ const label = (u) => {
 export default {
   id: 'torznab',
   tasks: (ctx) =>
-    endpoints().flatMap((ep) => {
-      const name = /prowlarr|:9696/i.test(ep) ? 'Prowlarr' : /jackett|:9117/i.test(ep) ? 'Jackett' : 'Torznab';
+    configuredEndpoints().flatMap(({ url: ep, name }) => {
       const imdb = ctx.imdbId;
       const run =
         ctx.type === 'movie'

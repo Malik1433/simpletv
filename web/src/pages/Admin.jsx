@@ -27,8 +27,14 @@ export function Admin({ toast }) {
   const [npSandbox, setNpSandbox] = useState(false);
   const [npError, setNpError] = useState('');
   const [npBusy, setNpBusy] = useState(false);
+  const [newznabRows, setNewznabRows] = useState([]);
+  const [torznabRows, setTorznabRows] = useState([]);
+  const [idxError, setIdxError] = useState('');
+  const [idxBusy, setIdxBusy] = useState(false);
 
   const safeJson = (res) => res.json().catch(() => ({}));
+
+  const mapIndexerRows = (list) => (Array.isArray(list) ? list.map((x) => ({ name: x.name || '', url: x.url || '', apiKey: x.apiKeyMasked || '' })) : []);
 
   const load = async (sec = secret) => {
     setError('');
@@ -45,6 +51,8 @@ export function Admin({ toast }) {
       setNpApiKey(np?.apiKeyMasked || '');
       setNpIpnSecret(np?.ipnSecretMasked || '');
       setNpSandbox(Boolean(np?.sandbox));
+      setNewznabRows(mapIndexerRows(json.indexers?.newznab));
+      setTorznabRows(mapIndexerRows(json.indexers?.torznab));
     } catch (err) {
       setError(err.message);
       setData(null);
@@ -196,6 +204,45 @@ export function Admin({ toast }) {
       setNpError(err.message);
     } finally {
       setNpBusy(false);
+    }
+  };
+
+  const updateIndexerRow = (setter, idx, field, value) => {
+    setIdxError('');
+    setter((rows) => rows.map((row, i) => (i === idx ? { ...row, [field]: value } : row)));
+  };
+
+  const addIndexerRow = (setter) => {
+    setIdxError('');
+    setter((rows) => (rows.length >= 10 ? rows : [...rows, { name: '', url: '', apiKey: '' }]));
+  };
+
+  const removeIndexerRow = (setter, idx) => {
+    setIdxError('');
+    setter((rows) => rows.filter((_, i) => i !== idx));
+  };
+
+  const saveIndexers = async (e) => {
+    e.preventDefault();
+    setIdxError('');
+    setIdxBusy(true);
+    try {
+      const res = await fetch('/api/admin/indexers', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', 'x-admin-secret': secret },
+        body: JSON.stringify({ newznab: newznabRows, torznab: torznabRows }),
+      });
+      const json = await safeJson(res);
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      const idxData = json.indexers || { newznab: [], torznab: [] };
+      setNewznabRows(mapIndexerRows(idxData.newznab));
+      setTorznabRows(mapIndexerRows(idxData.torznab));
+      setData((prev) => (prev ? { ...prev, indexers: idxData } : prev));
+      toast('Indexers saved');
+    } catch (err) {
+      setIdxError(err.message);
+    } finally {
+      setIdxBusy(false);
     }
   };
 
@@ -379,6 +426,87 @@ export function Admin({ toast }) {
                 Clear / disable
               </button>
             ) : null}
+          </div>
+        </form>
+
+        <form className="form" noValidate onSubmit={saveIndexers} style={{ borderTopWidth: '1px', paddingTop: '1.25rem', marginBottom: '1.5rem' }}>
+          <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+            <h2 className="label label-lg" style={{ margin: 0 }}>Usenet (Newznab) &amp; Private Trackers (Torznab / Prowlarr)</h2>
+            <span className={`badge ${((data.indexers?.newznab?.length || 0) + (data.indexers?.torznab?.length || 0) + (data.indexers?.envNewznabCount || 0) + (data.indexers?.envTorznabCount || 0)) > 0 ? 'badge-ok' : ''}`}>
+              {(data.indexers?.newznab?.length || 0) + (data.indexers?.torznab?.length || 0) + (data.indexers?.envNewznabCount || 0) + (data.indexers?.envTorznabCount || 0)} active
+            </span>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            Add German Usenet indexers (e.g. SceneNZBs, HouseOfUsenet, NZBGeek) for day-1 German scene releases with TorBox Pro, or Prowlarr/Jackett Torznab endpoints for private trackers. Keys are encrypted at rest with AES-256-GCM and apply immediately without restarting.
+          </p>
+
+          <div className="field-tight">
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span className="label">Newznab Indexers (Usenet — TorBox Pro)</span>
+              <button type="button" className="btn btn-ghost" style={{ width: 'auto', height: '2rem', fontSize: '0.8rem' }} disabled={idxBusy || newznabRows.length >= 10} onClick={() => addIndexerRow(setNewznabRows)}>
+                + Add Newznab
+              </button>
+            </div>
+            {data.indexers?.envNewznabCount > 0 && (
+              <p className="hint" style={{ margin: '0.2rem 0' }}>{data.indexers.envNewznabCount} Newznab endpoint(s) also loaded from server env (NEWZNAB_URLS).</p>
+            )}
+            {newznabRows.length === 0 ? (
+              <p className="hint" style={{ margin: '0.25rem 0' }}>No Newznab indexers added yet.</p>
+            ) : newznabRows.map((row, idx) => (
+              <div key={`nzb-${idx}`} className="row row-stack-sm" style={{ gap: '0.5rem', alignItems: 'end', marginTop: '0.5rem' }}>
+                <div className="field-tight" style={{ flex: '0 0 9rem' }}>
+                  <label className="label" htmlFor={`nzb_name_${idx}`}>Name</label>
+                  <input id={`nzb_name_${idx}`} className="input" placeholder="SceneNZBs" value={row.name} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'name', e.target.value)} />
+                </div>
+                <div className="field-tight" style={{ flex: 2 }}>
+                  <label className="label" htmlFor={`nzb_url_${idx}`}>API URL</label>
+                  <input id={`nzb_url_${idx}`} className="input" type="url" placeholder="https://scenenzbs.com/api" value={row.url} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'url', e.target.value)} />
+                </div>
+                <div className="field-tight" style={{ flex: 1 }}>
+                  <label className="label" htmlFor={`nzb_key_${idx}`}>API Key</label>
+                  <SecretInput id={`nzb_key_${idx}`} placeholder="Indexer API key" value={row.apiKey} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'apiKey', e.target.value)} />
+                </div>
+                <button type="button" className="btn btn-ghost" style={{ width: 'auto' }} disabled={idxBusy} onClick={() => removeIndexerRow(setNewznabRows, idx)}>Remove</button>
+              </div>
+            ))}
+          </div>
+
+          <div className="field-tight" style={{ marginTop: '0.75rem' }}>
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span className="label">Torznab / Prowlarr Endpoints (Private Trackers)</span>
+              <button type="button" className="btn btn-ghost" style={{ width: 'auto', height: '2rem', fontSize: '0.8rem' }} disabled={idxBusy || torznabRows.length >= 10} onClick={() => addIndexerRow(setTorznabRows)}>
+                + Add Torznab
+              </button>
+            </div>
+            {data.indexers?.envTorznabCount > 0 && (
+              <p className="hint" style={{ margin: '0.2rem 0' }}>{data.indexers.envTorznabCount} Torznab endpoint(s) also loaded from server env (TORZNAB_URLS).</p>
+            )}
+            {torznabRows.length === 0 ? (
+              <p className="hint" style={{ margin: '0.25rem 0' }}>No Torznab / Prowlarr endpoints added yet.</p>
+            ) : torznabRows.map((row, idx) => (
+              <div key={`tz-${idx}`} className="row row-stack-sm" style={{ gap: '0.5rem', alignItems: 'end', marginTop: '0.5rem' }}>
+                <div className="field-tight" style={{ flex: '0 0 9rem' }}>
+                  <label className="label" htmlFor={`tz_name_${idx}`}>Name</label>
+                  <input id={`tz_name_${idx}`} className="input" placeholder="Prowlarr" value={row.name} disabled={idxBusy} onChange={(e) => updateIndexerRow(setTorznabRows, idx, 'name', e.target.value)} />
+                </div>
+                <div className="field-tight" style={{ flex: 2 }}>
+                  <label className="label" htmlFor={`tz_url_${idx}`}>Torznab URL</label>
+                  <input id={`tz_url_${idx}`} className="input" type="url" placeholder="http://prowlarr:9696/1/api" value={row.url} disabled={idxBusy} onChange={(e) => updateIndexerRow(setTorznabRows, idx, 'url', e.target.value)} />
+                </div>
+                <div className="field-tight" style={{ flex: 1 }}>
+                  <label className="label" htmlFor={`tz_key_${idx}`}>API Key</label>
+                  <SecretInput id={`tz_key_${idx}`} placeholder="Torznab API key" value={row.apiKey} disabled={idxBusy} onChange={(e) => updateIndexerRow(setTorznabRows, idx, 'apiKey', e.target.value)} />
+                </div>
+                <button type="button" className="btn btn-ghost" style={{ width: 'auto' }} disabled={idxBusy} onClick={() => removeIndexerRow(setTorznabRows, idx)}>Remove</button>
+              </div>
+            ))}
+          </div>
+
+          {idxError && <p className="err" role="alert">{idxError}</p>}
+          <div className="hero-actions" style={{ marginTop: 0 }}>
+            <button id="idx-save-btn" type="submit" className="btn btn-blue" style={{ width: 'auto' }} disabled={idxBusy}>
+              {idxBusy ? 'Saving…' : 'Save indexers'}
+            </button>
           </div>
         </form>
 

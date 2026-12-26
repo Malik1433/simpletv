@@ -1,0 +1,202 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { getDb } from './db.js';
+import { parseNewznab, registerNzb, getNzbEntry } from './sources/newznab.js';
+import { adminSaveIndexers, getIndexersPublicStatus, registerUser, adminGrant } from './billing.js';
+import { getProvider } from './debrid.js';
+import { getStreams } from './addon.js';
+import { normalizeConfig } from './config.js';
+import { mockFetch, quiet, hash } from './test/fetch-mock.js';
+
+process.env.DB_PATH = ':memory:';
+
+const SAMPLE_NZB_URL = 'https://scenenzbs.example/getnzb/12345.nzb?apikey=SUPER_SECRET_KEY';
+const SAMPLE_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
+  <channel>
+    <item>
+      <title>Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE</title>
+      <link>${SAMPLE_NZB_URL}</link>
+      <enclosure url="${SAMPLE_NZB_URL}" length="9232000000" type="application/x-nzb" />
+      <newznab:attr name="size" value="9232000000" />
+      <newznab:attr name="grabs" value="42" />
+    </item>
+    <item>
+      <title>Missing URL Item</title>
+      <link>ftp://invalid.example/test.nzb</link>
+    </item>
+  </channel>
+</rss>`;
+
+test('parseNewznab extracts items, registers MD5 nzbHash, and never exposes raw nzbUrl or apikey', () => {
+  const rows = parseNewznab(SAMPLE_XML, 'Usenet|SceneNZBs');
+  assert.equal(rows.length, 1);
+  const [item] = rows;
+  const expectedMd5 = crypto.createHash('md5').update(SAMPLE_NZB_URL).digest('hex');
+  assert.equal(item.kind, 'usenet');
+  assert.equal(item.nzbHash, expectedMd5);
+  assert.equal(item.infoHash, expectedMd5);
+  assert.equal(item.size, 9232000000);
+  assert.equal(item.seeders, 42);
+  assert.equal(item.source, 'Usenet|SceneNZBs');
+  assert.equal(item.scope, 'user');
+  assert.ok(!JSON.stringify(item).includes('SUPER_SECRET_KEY'));
+  assert.deepEqual(getNzbEntry(expectedMd5), {
+    url: SAMPLE_NZB_URL,
+    title: 'Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE',
+  });
+});
+
+test('adminSaveIndexers encrypts keys at rest, masks on read, preserves masked values, and rejects invalid URLs', () => {
+  const saved = adminSaveIndexers({
+    newznab: [{ name: 'SceneNZBs', url: 'https://scenenzbs.example/api/', apiKey: 'nzb_secret_9876' }],
+    torznab: [{ name: 'Prowlarr', url: 'http://prowlarr.local:9696/1/api', apiKey: 'pw_secret_4321' }],
+  });
+  assert.equal(saved.newznab.length, 1);
+  assert.equal(saved.newznab[0].url, 'https://scenenzbs.example/api');
+  assert.equal(saved.newznab[0].apiKeyMasked, '••••••••9876');
+  assert.equal(saved.torznab[0].apiKeyMasked, '••••••••4321');
+
+  const rawRow = getDb().settings.get('indexers');
+  assert.ok(rawRow?.blob && !rawRow.blob.includes('nzb_secret_9876') && !rawRow.blob.includes('pw_secret_4321'));
+
+  // Masked save preserves existing secret keys
+  const kept = adminSaveIndexers({
+    newznab: [{ name: 'SceneNZBs', url: 'https://scenenzbs.example/api', apiKey: '••••••••9876' }],
+    torznab: [{ name: 'Prowlarr', url: 'http://prowlarr.local:9696/1/api', apiKey: '••••••••4321' }],
+  });
+  assert.equal(kept.newznab[0].hasApiKey, true);
+  assert.equal(kept.newznab[0].apiKeyMasked, '••••••••9876');
+
+  // Invalid URL rejected
+  assert.throws(() => adminSaveIndexers({ newznab: [{ name: 'Bad', url: 'javascript:alert(1)', apiKey: 'x' }] }), /Invalid indexer URL/);
+
+  // Clear both lists removes stored setting
+  const cleared = adminSaveIndexers({ newznab: [], torznab: [] });
+  assert.equal(cleared.newznab.length, 0);
+  assert.equal(cleared.torznab.length, 0);
+  assert.equal(getIndexersPublicStatus().newznab.length, 0);
+});
+
+test('torbox.checkUsenetCached and resolveUsenet handle cache check, create/poll/requestdl, and Pro plan 403', async (t) => {
+  const nzbUrl = 'https://scenenzbs.example/getnzb/resolve.nzb?apikey=k1';
+  const nzbHash = registerNzb(nzbUrl, 'Harry.Potter.2026.S01E01.German.DL.2160p.WEB.H265-TSCC');
+  const mock = mockFetch([
+    [/usenet\/checkcached/, () => ({
+      success: true,
+      data: [{ hash: nzbHash, files: [{ id: 5, name: 'Harry.Potter.2026.S01E01.German.DL.2160p.WEB.H265-TSCC.mkv', short_name: 'Harry.Potter.2026.S01E01.German.DL.2160p.WEB.H265-TSCC.mkv', size: 9232000000 }] }],
+    })],
+    [/usenet\/mylist\?bypass_cache=false/, () => ({ success: true, data: [] })],
+    [/usenet\/createusenetdownload/, () => ({ success: true, data: { usenetdownload_id: 77 } })],
+    [/usenet\/myitem\?id=77/, () => ({
+      success: true,
+      data: { id: 77, hash: nzbHash, download_finished: true, files: [{ id: 5, name: 'Harry.Potter.2026.S01E01.German.DL.2160p.WEB.H265-TSCC.mkv', short_name: 'Harry.Potter.2026.S01E01.German.DL.2160p.WEB.H265-TSCC.mkv', size: 9232000000 }] },
+    })],
+    [/usenet\/requestdl/, () => ({ success: true, data: 'https://cdn.tb-cdn.io/usenet/hp-e1.mkv' })],
+  ]);
+  t.after(() => mock.restore());
+
+  const tb = getProvider('torbox', 'tb-usenet-test-1');
+  const filesMap = new Map();
+  const cached = await tb.checkUsenetCached([nzbHash], filesMap);
+  assert.equal(cached.get(nzbHash), true);
+  assert.equal(filesMap.get(nzbHash)?.[0]?.id, 5);
+
+  const cdn = await tb.resolveUsenet(nzbHash, nzbUrl, { season: 1, episode: 1, disableUncached: true, title: 'Harry Potter' });
+  assert.equal(cdn, 'https://cdn.tb-cdn.io/usenet/hp-e1.mkv');
+  assert.match(mock.urls(/usenet\/requestdl/)[0], /usenet_id=77&file_id=5/);
+
+  mock.restore();
+  const planMock = mockFetch([
+    [/usenet\/mylist/, () => ({ success: true, data: [] })],
+    [/usenet\/createusenetdownload/, () => ({ success: false, error: 'PLAN_RESTRICTED_FEATURE', detail: 'Upgrade to Pro for Usenet downloads.' })],
+  ]);
+  t.after(() => planMock.restore());
+  const nonPro = getProvider('torbox', 'tb-usenet-nonpro-2');
+  await assert.rejects(
+    nonPro.resolveUsenet(nzbHash, nzbUrl, { season: 1, episode: 1 }),
+    (err) => err.status === 403 && /Pro/i.test(err.message),
+  );
+});
+
+test('getStreams + /usenet route rank German Newznab #1 for TorBox, gate non-TorBox, enforce subscription, and redirect 302', async (t) => {
+  quiet(t);
+  const { app } = await import('./index.js');
+  const { createStoredConfig } = await import('./config-store.js');
+  const nzbUrl = 'https://scenenzbs.example/getnzb/hp-de.nzb?apikey=TOP_SECRET_NZB_KEY';
+  const expectedMd5 = crypto.createHash('md5').update(nzbUrl).digest('hex');
+
+  adminSaveIndexers({
+    newznab: [{ name: 'SceneNZBs', url: 'https://scenenzbs.example/api', apiKey: 'TOP_SECRET_NZB_KEY' }],
+  });
+  const realFetch = globalThis.fetch;
+  const xmlBody = `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE</title><enclosure url="${nzbUrl}" length="9232000000" /><newznab:attr name="size" value="9232000000" /><newznab:attr name="grabs" value="15" /></item></channel></rss>`;
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/series\/tt9988776\.json/, () => ({ meta: { id: 'tt9988776', type: 'series', name: 'Harry Potter' } })],
+    [/torrentio\.strem\.fun/, () => ({
+      streams: [{ infoHash: hash('1'), title: 'Harry.Potter.S01E01.1080p.WEB-DL.mkv\n👤 50 💾 2 GB', behaviorHints: { filename: 'Harry.Potter.S01E01.1080p.WEB-DL.mkv' } }],
+    })],
+    [/api\.torbox\.app\/v1\/api\/torrents\/checkcached/, () => ({ data: [] })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/checkcached/, () => ({
+      success: true,
+      data: [{ hash: expectedMd5, files: [{ id: 9, name: 'Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', short_name: 'Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', size: 9232000000 }] }],
+    })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/mylist/, () => ({
+      success: true,
+      data: [{ id: 88, hash: expectedMd5, download_finished: true, files: [{ id: 9, name: 'Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', short_name: 'Harry.Potter.2026.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', size: 9232000000 }] }],
+    })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/requestdl/, () => ({ success: true, data: 'https://cdn.tb-cdn.io/usenet/german-hp.mkv' })],
+  ]);
+  const baseFetch = globalThis.fetch;
+  let newznabCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    const u = String(input);
+    if (u.startsWith('http://127.0.0.1:')) return realFetch(input, init);
+    if (/scenenzbs\.example\/api/.test(u)) {
+      newznabCalls++;
+      return new Response(xmlBody, { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    return baseFetch(input, init);
+  };
+  const server = app.listen(0);
+  const prevSubReq = process.env.SUBSCRIPTION_REQUIRED;
+  t.after(() => {
+    server.close();
+    mock.restore();
+    adminSaveIndexers({ newznab: [], torznab: [] });
+    if (prevSubReq === undefined) delete process.env.SUBSCRIPTION_REQUIRED;
+    else process.env.SUBSCRIPTION_REQUIRED = prevSubReq;
+  });
+
+  // TorBox user gets cached German NZB ranked #1 with /usenet/ URL (no apikey leaked)
+  const tbCfg = normalizeConfig({ provider: 'torbox', providerKey: 'tb-e2e-usenet-3', preferredLang: ['german'], langFirst: true });
+  const streams = await getStreams({ type: 'series', id: 'tt9988776:1:1', cfg: tbCfg, baseUrl: 'https://addon.test', useDb: false });
+  assert.ok(streams.length >= 1);
+  assert.match(streams[0].name, /\[TB ⚡ NZB\]/);
+  assert.match(streams[0].url, new RegExp(`/usenet/[^/]+/${expectedMd5}/1/1`));
+  assert.ok(!streams[0].url.includes('TOP_SECRET_NZB_KEY'));
+
+  // P2P user never queries Newznab
+  const beforeNzbCalls = newznabCalls;
+  const p2pCfg = normalizeConfig({ provider: 'p2p', preferredLang: ['german'], langFirst: true });
+  const p2pStreams = await getStreams({ type: 'series', id: 'tt9988776:1:1', cfg: p2pCfg, baseUrl: 'https://addon.test', useDb: false });
+  assert.equal(newznabCalls, beforeNzbCalls);
+  assert.ok(p2pStreams.every((s) => !/NZB/.test(s.name)));
+
+  // /usenet route enforces active subscription and redirects 302 for active owner
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const email = `nzb_${Date.now()}@example.com`;
+  const reg = registerUser(email, 'strongpass123');
+  adminGrant({ email, plan: 'monthly', status: 'expired' });
+  const { token } = createStoredConfig({ provider: 'torbox', providerKey: 'tb-e2e-usenet-3' }, { ownerUserId: reg.user.id });
+
+  process.env.SUBSCRIPTION_REQUIRED = 'true';
+  const blocked = await fetch(`${base}/usenet/${token}/${expectedMd5}/1/1?id=tt9988776:1:1`, { redirect: 'manual' });
+  assert.equal(blocked.status, 403);
+
+  adminGrant({ email, plan: 'yearly', status: 'active' });
+  const ok = await fetch(`${base}/usenet/${token}/${expectedMd5}/1/1?id=tt9988776:1:1`, { redirect: 'manual' });
+  assert.equal(ok.status, 302);
+  assert.equal(ok.headers.get('location'), 'https://cdn.tb-cdn.io/usenet/german-hp.mkv');
+});

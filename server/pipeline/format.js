@@ -19,10 +19,13 @@ function nameSuffix(t) {
 /** @param ctx { baseUrl, encodedConfig, providerShort, season, episode, nameTemplate?, titleTemplate? } */
 export function formatStream(t, ctx) {
   const isCached = t.cached === true;
+  const isUsenet = t.kind === 'usenet';
   // DebridXtream recognizes /playback/ as direct. Only confirmed TorBox
   // hits get this route, which enforces cached-only even after the list expires.
-  const route = isCached && ctx.providerShort === 'TB' ? 'playback' : 'resolve';
-  const badge = isCached ? `[${ctx.providerShort} ⚡] ` : `[${ctx.providerShort}] `;
+  const route = isUsenet ? 'usenet' : isCached && ctx.providerShort === 'TB' ? 'playback' : 'resolve';
+  const badge = isUsenet
+    ? (isCached ? `[${ctx.providerShort} ⚡ NZB] ` : `[${ctx.providerShort} NZB] `)
+    : (isCached ? `[${ctx.providerShort} ⚡] ` : `[${ctx.providerShort}] `);
   const resPart = RES_LABEL[t.resolution] || 'SD';
   const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
   const metaParts = [
@@ -31,7 +34,7 @@ export function formatStream(t, ctx) {
     `📺 ${resPart}`,
     `💾 ${formatSize(t.size)}`,
     t.bitrateMbps ? `📡 ${t.bitrateMbps.toFixed(1)} Mbps` : '',
-    isCached || t.directUrl ? '' : `👤 ${t.seeders || '???'}`,
+    isCached || t.directUrl ? '' : isUsenet ? (t.seeders ? `👤 ${t.seeders}` : '📰 NZB') : `👤 ${t.seeders || '???'}`,
     t.source ? `⚙️ ${t.source}` : '',
   ].filter(Boolean);
   const videoTech = [t.quality, t.encode].filter(Boolean).join(' · ');
@@ -81,12 +84,13 @@ export function formatStream(t, ctx) {
       },
     };
   }
+  const streamHash = isUsenet ? t.nzbHash : t.infoHash;
   return {
     name,
     title,
-    url: `${ctx.baseUrl}/${route}/${ctx.encodedConfig}/${t.infoHash}${epPath}${ctx.contentId ? `?id=${encodeURIComponent(ctx.contentId)}` : ''}`,
+    url: `${ctx.baseUrl}/${route}/${ctx.encodedConfig}/${streamHash}${epPath}${ctx.contentId ? `?id=${encodeURIComponent(ctx.contentId)}` : ''}`,
     behaviorHints: {
-      bingeGroup: `simpletv-${t.infoHash}`,
+      bingeGroup: isUsenet ? `simpletv-nzb-${t.nzbHash}` : `simpletv-${t.infoHash}`,
       videoSize: t.size || undefined,
       filename: t.displayTitle,
       ...(isCached ? { cached: true } : {}),

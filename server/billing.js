@@ -308,6 +308,102 @@ export function adminSaveNowPayments({ apiKey, ipnSecret, sandbox, clear = false
   return getNowPaymentsPublicStatus(origin);
 }
 
+// ---------------- Encrypted Indexer Settings (Newznab & Torznab / Prowlarr) ----------------
+const INDEXERS_SETTING_KEY = 'indexers';
+const INDEXERS_AAD = 'setting:indexers';
+
+function readStoredIndexers() {
+  try {
+    const row = getDb().settings.get(INDEXERS_SETTING_KEY);
+    if (!row?.blob) return { newznab: [], torznab: [] };
+    const parsed = decrypt(row.blob, INDEXERS_AAD);
+    if (!parsed || typeof parsed !== 'object') return { newznab: [], torznab: [] };
+    const cleanList = (arr) => (Array.isArray(arr) ? arr : [])
+      .filter((x) => x && typeof x.url === 'string' && x.url.trim())
+      .slice(0, 10)
+      .map((x) => ({
+        name: String(x.name || '').trim().slice(0, 40),
+        url: String(x.url || '').trim(),
+        apiKey: String(x.apiKey || '').trim(),
+      }));
+    return { newznab: cleanList(parsed.newznab), torznab: cleanList(parsed.torznab) };
+  } catch (err) {
+    log.warn('[billing] failed to read indexer settings', err.message);
+    return { newznab: [], torznab: [] };
+  }
+}
+
+export function getIndexersRuntimeConfig() {
+  try {
+    return readStoredIndexers();
+  } catch {
+    return { newznab: [], torznab: [] };
+  }
+}
+
+export function getIndexersPublicStatus() {
+  const stored = readStoredIndexers();
+  const countEnv = (raw) => String(raw || '').split(',').filter((s) => /^https?:\/\//i.test(s.trim())).length;
+  const maskList = (list) => list.map((x) => ({
+    name: x.name,
+    url: x.url,
+    hasApiKey: Boolean(x.apiKey),
+    apiKeyMasked: maskKey(x.apiKey),
+  }));
+  return {
+    newznab: maskList(stored.newznab),
+    torznab: maskList(stored.torznab),
+    envNewznabCount: countEnv(process.env.NEWZNAB_URLS),
+    envTorznabCount: countEnv(process.env.TORZNAB_URLS),
+  };
+}
+
+function normalizeIndexerList(rawList, prevList) {
+  if (!Array.isArray(rawList)) return prevList;
+  const out = [];
+  for (let i = 0; i < rawList.length; i++) {
+    const entry = rawList[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const rawUrl = String(entry.url || '').trim();
+    const rawKey = String(entry.apiKey || '').trim();
+    if (!rawUrl && !rawKey) continue;
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(rawUrl);
+    } catch {
+      throw new AuthError('Invalid indexer URL.', 400);
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new AuthError('Invalid indexer URL.', 400);
+    }
+    const cleanUrl = parsedUrl.toString().replace(/\/+$/, '');
+    const name = String(entry.name || '').trim().slice(0, 40) || parsedUrl.hostname;
+    let apiKey = rawKey;
+    if (isMasked(rawKey)) {
+      const match = prevList.find((p) => p.url === cleanUrl) || prevList[i];
+      apiKey = match ? String(match.apiKey || '').trim() : '';
+    }
+    out.push({ name, url: cleanUrl, apiKey });
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export function adminSaveIndexers({ newznab, torznab } = {}) {
+  const db = getDb();
+  const prev = readStoredIndexers();
+  const next = {
+    newznab: newznab === undefined ? prev.newznab : normalizeIndexerList(newznab, prev.newznab),
+    torznab: torznab === undefined ? prev.torznab : normalizeIndexerList(torznab, prev.torznab),
+  };
+  if (!next.newznab.length && !next.torznab.length) {
+    db.settings.remove(INDEXERS_SETTING_KEY);
+  } else {
+    db.settings.set(INDEXERS_SETTING_KEY, encrypt(next, INDEXERS_AAD));
+  }
+  return getIndexersPublicStatus();
+}
+
 // ---------------- Checkout & Webhooks ----------------
 export function checkoutCapabilities() {
   const stripeReady = Boolean(process.env.STRIPE_SECRET_KEY && (process.env.STRIPE_PRICE_MONTHLY || process.env.STRIPE_PRICE_YEARLY || process.env.STRIPE_PRICE_LIFETIME));

@@ -41,8 +41,10 @@ export async function getStreams(request) {
   // without re-querying the same items when more releases arrive.
   const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
     !cfg.addons?.length && !cfg.sortOrder?.length;
+  const hasTorBox = accounts(cfg).some((a) => a.provider === 'torbox' && a.providerKey);
   let batch = await findTorrents(type, id, {
     user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
+      usenetEnabled: hasTorBox,
       includeAioInstant: cfg.includeAioInstant && request.configToken?.startsWith('c_') },
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });
@@ -80,59 +82,68 @@ export async function getStreams(request) {
   return finish(await prepareStreams(batch, request, false));
 }
 
-async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, baseUrl, configToken, useDb = true }, preview, allowVerified = false) {
-  if (!torrents.length && !direct.length) return [];
+async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { type, id, cfg, baseUrl, configToken, useDb = true }, preview, allowVerified = false) {
+  if (!torrents.length && !direct.length && !usenet.length) return [];
 
   // Check every debrid account in parallel. Each torrent plays from the first
   // account (in the user's order) that has it cached, else from the primary.
   const hashes = torrents.map((t) => t.infoHash);
   const accts = accounts(cfg);
+  const tbIdx = usenet.length ? accts.findIndex((a) => a.provider === 'torbox' && a.providerKey) : -1;
+  const usenetHashes = tbIdx >= 0 ? usenet.map((u) => u.nzbHash) : [];
+  const usenetFilesMap = new Map();
   const db = useDb ? getDbSafe() : null;
   const cacheStart = Date.now();
-  const checks = await Promise.all(
-    accts.map(async (a) => {
-      const filesMap = new Map();
-      let cachedMap = new Map();
-      try {
-        cachedMap = await getProvider(a.provider, a.providerKey).checkCached(hashes, filesMap);
-      } catch (err) {
-        log.warn('[cache-check]', a.provider, err.message);
-      }
-      if (a.provider === 'torbox') {
-        for (const t of torrents) {
-          if (t.tbCached === true && cachedMap.get(t.infoHash) !== true) {
-            cachedMap.set(t.infoHash, true);
-          }
+  const usenetCheckPromise = tbIdx >= 0 && usenetHashes.length
+    ? getProvider('torbox', accts[tbIdx].providerKey).checkUsenetCached(usenetHashes, usenetFilesMap).catch(() => new Map())
+    : Promise.resolve(new Map());
+  const [checks, usenetCachedMap] = await Promise.all([
+    Promise.all(
+      accts.map(async (a) => {
+        const filesMap = new Map();
+        let cachedMap = new Map();
+        try {
+          cachedMap = await getProvider(a.provider, a.providerKey).checkCached(hashes, filesMap);
+        } catch (err) {
+          log.warn('[cache-check]', a.provider, err.message);
         }
-      }
-      if (a.provider !== 'p2p') {
-        const unknown = hashes.filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null);
-        if (unknown.length && db) {
-          try {
-            const local = db.cache.get(a.provider, 'shared', unknown, { maxAgeMs: 24 * 3600_000 });
-            for (const [h, info] of local) {
-              if (info.cached) cachedMap.set(h, true);
-            }
-          } catch {
-            // Shared cache lookup is best-effort.
-          }
-        }
-        if (cfg.useStremThruCache) {
-          const seedByHash = new Map(torrents.map((t) => [t.infoHash, t.seeders || 0]));
-          const stillUnknown = hashes
-            .filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null)
-            .sort((h1, h2) => (seedByHash.get(h2) || 0) - (seedByHash.get(h1) || 0));
-          if (stillUnknown.length) {
-            const st = await checkStremThruCache(a.provider, stillUnknown);
-            for (const [h, val] of st) {
-              if (val === true) cachedMap.set(h, true);
+        if (a.provider === 'torbox') {
+          for (const t of torrents) {
+            if (t.tbCached === true && cachedMap.get(t.infoHash) !== true) {
+              cachedMap.set(t.infoHash, true);
             }
           }
         }
-      }
-      return { cachedMap, filesMap };
-    }),
-  );
+        if (a.provider !== 'p2p') {
+          const unknown = hashes.filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null);
+          if (unknown.length && db) {
+            try {
+              const local = db.cache.get(a.provider, 'shared', unknown, { maxAgeMs: 24 * 3600_000 });
+              for (const [h, info] of local) {
+                if (info.cached) cachedMap.set(h, true);
+              }
+            } catch {
+              // Shared cache lookup is best-effort.
+            }
+          }
+          if (cfg.useStremThruCache) {
+            const seedByHash = new Map(torrents.map((t) => [t.infoHash, t.seeders || 0]));
+            const stillUnknown = hashes
+              .filter((h) => !cachedMap.has(h) || cachedMap.get(h) === null)
+              .sort((h1, h2) => (seedByHash.get(h2) || 0) - (seedByHash.get(h1) || 0));
+            if (stillUnknown.length) {
+              const st = await checkStremThruCache(a.provider, stillUnknown);
+              for (const [h, val] of st) {
+                if (val === true) cachedMap.set(h, true);
+              }
+            }
+          }
+        }
+        return { cachedMap, filesMap };
+      }),
+    ),
+    usenetCheckPromise,
+  ]);
   observe('debrid.cache_check', Date.now() - cacheStart);
   const cachedMap = new Map();
   const filesMap = new Map();
@@ -162,6 +173,19 @@ async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, 
 
   const [, season, episode] = id.split(':');
   const candidates = torrents.filter(t => pick.has(t.infoHash));
+  if (tbIdx >= 0) {
+    for (const u of usenet) {
+      const cachedState = usenetCachedMap.has(u.nzbHash) ? usenetCachedMap.get(u.nzbHash) : null;
+      if (cfg.disableUncached && cachedState !== true) {
+        inc('stream.unconfirmed_hidden');
+        continue;
+      }
+      pick.set(u.nzbHash, tbIdx);
+      cachedMap.set(u.nzbHash, cachedState);
+      if (usenetFilesMap.has(u.nzbHash)) filesMap.set(u.nzbHash, usenetFilesMap.get(u.nzbHash));
+      candidates.push(u);
+    }
+  }
   // These inputs have no torrent hash and are never sent to a debrid provider.
   candidates.push(...direct);
   const runtimeMin = parseRuntimeMin(meta?.runtime);
@@ -194,7 +218,7 @@ async function prepareStreams({ torrents, meta, direct = [] }, { type, id, cfg, 
         behaviorHints: { filename: t.displayTitle, videoSize: t.size || undefined },
       };
     }
-    const idx = pick.get(t.infoHash) || 0;
+    const idx = pick.get(t.kind === 'usenet' ? t.nzbHash : t.infoHash) || 0;
     if (!idx) return formatStream(t, ctx);
     const s = formatStream(t, { ...ctx, providerShort: PROVIDER_SHORT[accts[idx].provider] });
     return { ...s, url: `${s.url}&p=${idx}` };

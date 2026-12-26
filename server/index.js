@@ -2,6 +2,7 @@ import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { noteInvalidFile } from './unplayable.js';
 import { torboxSearchMode } from './sources/torbox-search.js';
+import { getNzbEntry } from './sources/newznab.js';
 import { hostGuardSnapshot } from './sources/util.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
 import { getMeta } from './sources/meta.js';
@@ -33,6 +34,7 @@ import {
   exportUserData, deleteUserAccount,
   redeemInvite, checkAdminSecret, adminGrant, adminCreateInvite,
   getNowPaymentsPublicStatus, adminSaveNowPayments,
+  getIndexersPublicStatus, adminSaveIndexers,
   checkoutCapabilities, createCheckout, handleStripeWebhook, handleLemonWebhook, handleNowPaymentsWebhook,
 } from './billing.js';
 
@@ -301,6 +303,7 @@ api.get('/admin/overview', authLimit, (req, res) => {
     invites: db.invites.list(50),
     events: db.paymentEvents.listRecent(30),
     payments: { nowpayments: getNowPaymentsPublicStatus(baseUrl(req)) },
+    indexers: getIndexersPublicStatus(),
   });
 });
 
@@ -308,6 +311,12 @@ api.put('/admin/payments/nowpayments', authLimit, (req, res) => {
   checkAdminSecret(req);
   const nowpayments = adminSaveNowPayments(req.body || {}, baseUrl(req));
   res.json({ nowpayments });
+});
+
+api.put('/admin/indexers', authLimit, (req, res) => {
+  checkAdminSecret(req);
+  const indexers = adminSaveIndexers(req.body || {});
+  res.json({ indexers });
 });
 
 api.post('/admin/grant', authLimit, (req, res) => {
@@ -596,6 +605,96 @@ app.get('/playback/:config/:hash', openCors, resolveLimit, playCached);
 app.get('/playback/:config/:hash/:season/:episode', openCors, resolveLimit, playCached);
 app.get('/resolve/:config/:hash', openCors, resolveLimit, resolveLink);
 app.get('/resolve/:config/:hash/:season/:episode', openCors, resolveLimit, resolveLink);
+
+async function usenetResolveHandler(req, res) {
+  const resolved = usable(req.params.config);
+  const { hash, season, episode } = req.params;
+  if (!resolved || !/^[a-f0-9]{32}$/i.test(hash)) return res.status(400).send('Bad request');
+  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+    return res.status(403).set('cache-control', 'private, no-store').send('Subscription expired');
+  }
+  const acct = accounts(resolved.cfg)[Number(req.query.p) || 0] || accounts(resolved.cfg)[0];
+  if (acct.provider !== 'torbox') return res.status(400).send('TorBox required for Usenet playback');
+  const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
+  const h = hash.toLowerCase();
+  const clientIp = getClientIp(req);
+  const contentId = req.query.id;
+  const type = season != null ? 'series' : 'movie';
+  if (contentId != null && (typeof contentId !== 'string' || !validContentId(type, contentId) ||
+      (type === 'series' && (Number(contentId.split(':')[1]) !== Number(season) || Number(contentId.split(':')[2]) !== Number(episode))))) {
+    return res.status(400).send('Invalid content identity');
+  }
+  if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
+  const entry = getNzbEntry(h);
+  if (!entry) return res.status(404).set('cache-control', 'private, no-store').send('Usenet link expired — refresh streams in Stremio');
+
+  const cacheKey = `usenet:${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
+  const sendRedirect = (url) => {
+    res.set('cache-control', 'private, max-age=300');
+    res.status(302).set('location', wrapProxyUrl(url, cfg)).end();
+  };
+  inc('resolve.requests');
+  const hit = resolveCache.get(cacheKey);
+  if (hit && hit.exp > Date.now()) {
+    inc('resolve.cache_hit');
+    inc('resolve.ok');
+    return sendRedirect(hit.url);
+  }
+  try {
+    let matchContent;
+    if (contentId) {
+      const meta = await getMeta(type, contentId.split(':')[0], getDbSafe());
+      if (!meta?.name) return res.status(503).set('cache-control', 'private, no-store').send('Content metadata temporarily unavailable');
+      if (!episodeAvailable(meta, contentId)) {
+        inc('match.unavailable_episode');
+        return res.status(404).set('cache-control', 'private, no-store').send('Episode unavailable');
+      }
+      matchContent = (f) => fileMatchesContent(f, meta, type);
+    }
+    let p = resolveInFlight.get(cacheKey);
+    if (!p) {
+      const provider = getProvider('torbox', cfg.providerKey);
+      p = provider
+        .resolveUsenet(h, entry.url, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, title: entry.title })
+        .then((url) => {
+          if (!url) throw new NotReadyError();
+          if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);
+          resolveCache.set(cacheKey, { url, exp: Date.now() + RESOLVE_TTL });
+          return url;
+        })
+        .finally(() => resolveInFlight.delete(cacheKey));
+      resolveInFlight.set(cacheKey, p);
+    }
+    const url = await p;
+    inc('resolve.ok');
+    sendRedirect(url);
+  } catch (err) {
+    if (err.code === 'NO_VIDEO') {
+      inc('resolve.invalid_file');
+      return res.status(422).set('cache-control', 'private, no-store').send('No matching video file');
+    }
+    if (err.code === 'NOT_READY') {
+      inc('resolve.not_ready');
+      return res.status(503).set('retry-after', '2').set('cache-control', 'private, no-store').type('text').send(err.message);
+    }
+    if (err.code === 'RATE_LIMITED') {
+      inc('resolve.rate_limited');
+      res.set('retry-after', String(Math.ceil((err.retryAfterMs || 60_000) / 1000)));
+      return res.status(429).type('text').send(err.message);
+    }
+    inc('resolve.errors');
+    log.error('[usenet-resolve]', err.message);
+    const status = err.status || 502;
+    const msg = status === 403
+      ? (err.message || 'TorBox Pro plan required for Usenet streams')
+      : status === 401
+        ? 'Debrid authentication failed — check your API key'
+        : 'Usenet resolve error — please try again';
+    res.status(status).type('text').send(msg);
+  }
+}
+app.get('/usenet/:config/:hash', openCors, resolveLimit, usenetResolveHandler);
+app.get('/usenet/:config/:hash/:season/:episode', openCors, resolveLimit, usenetResolveHandler);
 
 // Configure UI (React build). /configure and /:config/configure both open it;
 // the client reads an existing config from the URL to pre-fill the form.

@@ -28,10 +28,11 @@ import therarbg from './therarbg.js';
 import torrentdownloads from './torrentdownloads.js';
 import limetorrents from './limetorrents.js';
 import bitsearch from './bitsearch.js';
+import newznab from './newznab.js';
 
 export { getMeta };
 
-export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torznab, stremthruTorz, torrentsdb, peerflix, nyaa, therarbg, torrentdownloads, limetorrents, bitsearch, comet, torboxSearch, addons];
+export const SOURCES = [torrentio, zilean, yts, eztv, tpb, solidtorrents, knaben, torrentscsv, torznab, stremthruTorz, torrentsdb, peerflix, nyaa, therarbg, torrentdownloads, limetorrents, bitsearch, comet, torboxSearch, newznab, addons];
 
 /** Everything a source needs to build its queries for one Stremio id. */
 export function buildContext(type, id, meta, user = null) {
@@ -103,6 +104,28 @@ export function mergeResults(all, ctx) {
     } else {
       byHash.set(t.infoHash, best);
     }
+  }
+  return [...byHash.values()];
+}
+
+/** Keep valid, on-topic Usenet NZB results and merge duplicates by MD5 hash (highest grabs wins). */
+export function mergeUsenet(all, ctx) {
+  const byHash = new Map();
+  const metadata = ctx.meta || { name: ctx.name, year: ctx.year };
+  for (const t of all) {
+    if (t?.kind !== 'usenet') continue;
+    if (!/^[a-f0-9]{32}$/.test(String(t.nzbHash || ''))) continue;
+    if (JUNK_EXT.test(t.title)) continue;
+    if (ctx.name && !matchesTitle(t.title, metadata, ctx.type)) {
+      inc('match.rejected_title');
+      continue;
+    }
+    if (ctx.type === 'series' && !matchesEpisode(t.title, ctx.season, ctx.episode)) {
+      inc('match.rejected_episode');
+      continue;
+    }
+    const prev = byHash.get(t.nzbHash);
+    if (!prev || (t.seeders || 0) > (prev.seeders || 0)) byHash.set(t.nzbHash, t);
   }
   return [...byHash.values()];
 }
@@ -196,10 +219,15 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     publicRows = job.publicRows;
     publicPromise = snapshot.length && !force ? within(job.complete, budgetMs) : job.complete;
   }
-  const combine = (pub, mine) => ({
-    ...(user?.includeAioInstant ? { direct: mine.filter(t => t.directUrl && t.source === 'AIOStreams') } : {}),
-    meta, mode, torrents: mergeResults([...(pub === TIMED_OUT || !pub.length ? snapshot : pub), ...mine], ctx),
-  });
+  const combine = (pub, mine) => {
+    const usenet = mergeUsenet(mine.filter((t) => t.kind === 'usenet'), ctx);
+    const mineTorrents = mine.filter((t) => t.kind !== 'usenet');
+    return {
+      ...(user?.includeAioInstant ? { direct: mineTorrents.filter(t => t.directUrl && t.source === 'AIOStreams') } : {}),
+      ...(usenet.length ? { usenet } : {}),
+      meta, mode, torrents: mergeResults([...(pub === TIMED_OUT || !pub.length ? snapshot : pub), ...mineTorrents], ctx),
+    };
+  };
   // The shared public job still owns persistence. A deadline must never
   // replace the database with a partial list or abandon private results.
   const boundedPublic = async () => {
@@ -214,7 +242,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   if (!force && previewMs > 0) {
     // A complete public snapshot can be validated while the optional account library is pending.
     const libraryOnly = fresh && user?.provider === 'torbox' && !user.addons?.length &&
-      torboxSearchMode() === 'library-fallback' && userSources.every(s => s === torboxSearch || s === addons);
+      torboxSearchMode() === 'library-fallback' && userSources.every(s => s === torboxSearch || s === addons || (s === newznab && !s.tasks(ctx).length));
     const delay = fresh ? Math.min(libraryOnly ? 75 : 250, previewMs) : previewMs;
     const first = await within(complete, delay - (Date.now() - started));
     if (first !== TIMED_OUT) return first;

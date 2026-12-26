@@ -170,6 +170,10 @@ const tbCheckCache = new Map(); // `${keyPrefix}:${hash}` -> { cached, files, ex
 const tbListCache = new Map(); // keyPrefix -> { exp, data }
 const tbListInFlight = new Map();
 const tbTorrentCache = new Map(); // `${keyPrefix}:${hash}` -> { exp, torrent }
+const tbUsenetCheckCache = new Map(); // `${keyPrefix}:${md5}` -> { cached, files, hasFilesChecked, exp }
+const tbUsenetListCache = new Map(); // keyPrefix -> { exp, data }
+const tbUsenetListInFlight = new Map();
+const tbUsenetItemCache = new Map(); // `${keyPrefix}:${md5}` -> { exp, item }
 
 // TorBox allows 300 requests/minute per key and 60 new (uncached) torrents/hour.
 // We stay under both and back off for a minute after a 429.
@@ -357,6 +361,188 @@ const torbox = (key) => {
         .filter((t) => t?.download_finished && t.files?.length && t.hash)
         .slice(0, 50)
         .map((t) => ({ hash: String(t.hash).toLowerCase(), name: t.name || t.hash, size: Number(t.size) || 0 }));
+    },
+    async checkUsenetCached(hashes, filesMap = null) {
+      const out = new Map();
+      const wantFiles = filesMap instanceof Map;
+      const now = Date.now();
+      const clean = [...new Set((hashes || []).map((h) => String(h || '').toLowerCase()).filter((h) => /^[a-f0-9]{32}$/.test(h)))];
+      const missing = [];
+      for (const h of clean) {
+        const ck = `${tag}:${h}`;
+        const hit = tbUsenetCheckCache.get(ck);
+        if (hit && hit.exp > now && (!wantFiles || hit.hasFilesChecked)) {
+          out.set(h, hit.cached);
+          if (wantFiles && hit.files) filesMap.set(h, hit.files);
+        } else {
+          out.set(h, false);
+          missing.push(h);
+        }
+      }
+      const chunks = [];
+      for (let i = 0; i < missing.length; i += 100) chunks.push(missing.slice(i, i + 100));
+      await Promise.all(
+        chunks.map(async (chunk) => {
+          try {
+            const data = await tbFetch(
+              tag,
+              `${base}/usenet/checkcached?hash=${chunk.join(',')}&format=list&list_files=${wantFiles ? 'true' : 'false'}`,
+              { headers, timeout: 4500 },
+            );
+            if (data?.success === false) {
+              chunk.forEach((h) => out.set(h, null));
+              return;
+            }
+            const found = new Set();
+            for (const item of data?.data || []) {
+              const h = String(item.hash || '').toLowerCase();
+              if (!/^[a-f0-9]{32}$/.test(h)) continue;
+              found.add(h);
+              out.set(h, true);
+              const files =
+                wantFiles && Array.isArray(item.files) && item.files.length
+                  ? item.files.map((f) => ({
+                      id: f.id,
+                      name: f.short_name || String(f.name || '').split('/').pop(),
+                      path: f.name,
+                      size: Number(f.size) || 0,
+                    }))
+                  : null;
+              if (wantFiles && files) filesMap.set(h, files);
+              setBounded(tbUsenetCheckCache, `${tag}:${h}`, { cached: true, files, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
+            }
+            for (const h of chunk) {
+              if (!found.has(h)) {
+                setBounded(tbUsenetCheckCache, `${tag}:${h}`, { cached: false, files: null, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
+              }
+            }
+          } catch {
+            // Non-Pro accounts or transient errors gracefully leave cache state unknown.
+            chunk.forEach((h) => out.set(h, null));
+          }
+        }),
+      );
+      return out;
+    },
+    async resolveUsenet(nzbHash, nzbUrl, ep = {}) {
+      const h = String(nzbHash || '').toLowerCase();
+      const ck = `${tag}:${h}`;
+      const ready = (item) => item?.download_finished && item.files?.length;
+      let item = null;
+      const cachedItem = tbUsenetItemCache.get(ck);
+      if (cachedItem && cachedItem.exp > Date.now()) {
+        item = cachedItem.item;
+      } else {
+        let rows;
+        const listHit = tbUsenetListCache.get(tag);
+        if (listHit && listHit.exp > Date.now()) {
+          rows = listHit.data;
+        } else if (tbUsenetListInFlight.has(tag)) {
+          rows = await tbUsenetListInFlight.get(tag);
+        } else {
+          const p = tbFetch(tag, `${base}/usenet/mylist?bypass_cache=false`, { headers, timeout: 6000 })
+            .then((res) => {
+              const list = Array.isArray(res?.data) ? res.data : [];
+              setBounded(tbUsenetListCache, tag, { exp: Date.now() + TB_LIST_TTL, data: list }, 50);
+              for (const x of list) {
+                if (x?.hash && ready(x)) {
+                  setBounded(tbUsenetItemCache, `${tag}:${String(x.hash).toLowerCase()}`, { exp: Date.now() + TB_ID_TTL, item: x }, 5000);
+                }
+              }
+              return list;
+            })
+            .finally(() => tbUsenetListInFlight.delete(tag));
+          tbUsenetListInFlight.set(tag, p);
+          rows = await p;
+        }
+        item = rows.find((x) => String(x.hash || '').toLowerCase() === h) || null;
+      }
+      const state = tbUsenetCheckCache.get(ck);
+      const cachedOnly = !!ep.disableUncached || (state?.cached === true && state.exp > Date.now());
+      let id = item?.id;
+      if (!item) {
+        const fd = new FormData();
+        fd.append('link', nzbUrl);
+        if (ep.title) fd.append('name', String(ep.title).slice(0, 200));
+        fd.append('post_processing', '-1');
+        fd.append('add_only_if_cached', String(cachedOnly));
+        let created;
+        try {
+          created = await tbFetch(tag, `${base}/usenet/createusenetdownload`, {
+            method: 'POST', headers, body: fd, timeout: 8000,
+          }, { add: !cachedOnly });
+        } catch (err) {
+          const code = String(err?.data?.error || '');
+          const detail = String(err?.data?.detail || '');
+          if (code === 'PLAN_RESTRICTED_FEATURE' || /pro\b|usenet.*plan|plan.*usenet/i.test(detail)) {
+            const pe = new Error('TorBox Pro plan required for Usenet streams');
+            pe.status = 403;
+            throw pe;
+          }
+          throw err;
+        }
+        if (created?.success === false) {
+          const code = String(created?.error || '');
+          const detail = String(created?.detail || '');
+          if (code === 'PLAN_RESTRICTED_FEATURE' || /pro\b|usenet.*plan|plan.*usenet/i.test(detail)) {
+            const pe = new Error('TorBox Pro plan required for Usenet streams');
+            pe.status = 403;
+            throw pe;
+          }
+          throw new Error(detail || 'TorBox could not add this NZB');
+        }
+        id = created?.data?.usenetdownload_id ?? created?.data?.usenet_id ?? created?.data?.id;
+        if (!id) throw new Error('TorBox could not prepare this Usenet file');
+      }
+      if (!ready(item) && id) {
+        for (const delay of (cachedOnly ? [0, 300, 750, 1200] : [0])) {
+          if (delay) await sleep(delay);
+          try {
+            const next = (await tbFetch(tag, `${base}/usenet/myitem?id=${encodeURIComponent(id)}&bypass_cache=true&files=true`, { headers, timeout: 3500 }))?.data;
+            if (next) {
+              item = next;
+              if (ready(item)) break;
+            }
+          } catch (err) {
+            if (err.status === 404) {
+              try {
+                const fallback = await tbFetch(tag, `${base}/usenet/mylist?id=${encodeURIComponent(id)}&bypass_cache=true`, { headers, timeout: 3500 });
+                const found = Array.isArray(fallback?.data) ? fallback.data.find((x) => String(x?.id) === String(id)) : fallback?.data;
+                if (found) {
+                  item = found;
+                  if (ready(item)) break;
+                }
+              } catch (fbErr) {
+                if (fbErr.status !== 404) throw fbErr;
+              }
+            } else {
+              throw err;
+            }
+          }
+        }
+        tbUsenetListCache.delete(tag);
+        if (ready(item)) setBounded(tbUsenetItemCache, ck, { exp: Date.now() + TB_ID_TTL, item }, 5000);
+      }
+      if (!ready(item)) {
+        tbUsenetCheckCache.delete(ck);
+        throw new NotReadyError('Usenet NZB is downloading on TorBox. Try again shortly.');
+      }
+      const files = item.files.map((f) => ({ id: f.id, name: f.short_name || f.name, path: f.name, size: f.size }));
+      const file = pickFile(files, { ...ep, strict: true });
+      if (!file) throw new NoVideoError();
+      const ipParam = ep.clientIp && isIp(ep.clientIp) ? `&user_ip=${encodeURIComponent(ep.clientIp)}` : '';
+      const dlUrl = `${base}/usenet/requestdl?token=${encodeURIComponent(key)}&usenet_id=${item.id}&file_id=${file.id}${ipParam}`;
+      let dl;
+      try {
+        dl = await tbFetch(tag, dlUrl, { headers, timeout: 6000 });
+      } catch (err) {
+        const transient = err.name === 'AbortError' || (err.status >= 500 && err.status < 600);
+        if (!transient) throw err;
+        await sleep(400);
+        dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
+      }
+      if (!dl?.data) throw new Error(dl?.detail || 'TorBox Usenet download link unavailable');
+      return dl.data;
     },
   };
 };
