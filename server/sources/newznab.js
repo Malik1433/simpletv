@@ -54,6 +54,33 @@ function extractEnclosureUrl(xml) {
   return m ? decode(m[1]).trim() : '';
 }
 
+const md5 = (s) => crypto.createHash('md5').update(String(s)).digest('hex');
+
+/** Alternative MD5 hashes TorBox uses to match Usenet cache entries across indexers. */
+export function usenetAltHashes(rawUrl, title = '', primaryHash = '') {
+  const out = new Set();
+  const cleanTitle = String(title || '').trim();
+  if (cleanTitle) {
+    out.add(md5(cleanTitle));
+    out.add(md5(cleanTitle.toLowerCase()));
+    out.add(md5(cleanTitle.replace(/\./g, ' ')));
+  }
+  const cleanUrl = String(rawUrl || '').trim();
+  if (cleanUrl) {
+    try {
+      const u = new URL(cleanUrl);
+      const norm = u.origin + u.pathname;
+      out.add(md5(norm));
+      out.add(md5(norm.toLowerCase()));
+    } catch {
+      // ignore malformed URLs
+    }
+  }
+  const primary = String(primaryHash || '').toLowerCase();
+  if (primary) out.delete(primary);
+  return [...out];
+}
+
 /** Newznab RSS XML -> per-user Usenet result objects with MD5 nzbHash (no raw URL exposed). */
 export function parseNewznab(xml, label = 'Usenet', { byImdb = false } = {}) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
@@ -68,6 +95,7 @@ export function parseNewznab(xml, label = 'Usenet', { byImdb = false } = {}) {
     const size = Number(a.size || tag(it, 'size') || encLen) || 0;
     const grabs = Number(a.grabs) || 0;
     const nzbHash = registerNzb(rawUrl, title, '', byImdb);
+    const altHashes = usenetAltHashes(rawUrl, title, nzbHash);
     out.push({
       kind: 'usenet',
       nzbHash,
@@ -77,6 +105,7 @@ export function parseNewznab(xml, label = 'Usenet', { byImdb = false } = {}) {
       seeders: grabs,
       source: label,
       scope: 'user',
+      ...(altHashes.length ? { altHashes } : {}),
       ...(byImdb ? { byImdb: true } : {}),
     });
   }

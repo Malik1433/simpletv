@@ -407,21 +407,44 @@ test('newznab season-level tvsearch surfaces multi-episode German NZB on episode
   assert.equal(merged[0].title, 'Show.S01E01 - E02.German.DL.1080p');
 });
 
-test('getStreams keeps uncached Newznab German stream when disableUncached is true while hiding uncached torrents', async (t) => {
+test('getStreams returns altHash-cached [TB ⚡ NZB], hides uncached NZB when disableUncached is true, and shows uncached when false', async (t) => {
   quiet(t);
-  const nzbUrl = 'https://nzb-keep.example/getnzb/de.nzb?apikey=KEEP_KEY';
-  const expectedMd5 = crypto.createHash('md5').update(nzbUrl).digest('hex');
+  const cachedTitle = 'Show.Keep.2026.S01E01.German.DL.2160p.WEB.H265-TSCC';
+  const uncachedTitle = 'Show.Keep.2026.S01E01.German.DL.1080p.WEB.H265-MISS';
+  const cachedUrl = 'https://nzb-keep.example/getnzb/de-cached.nzb?apikey=KEEP_KEY';
+  const uncachedUrl = 'https://nzb-keep.example/getnzb/de-uncached.nzb?apikey=KEEP_KEY';
+  const cachedMd5 = crypto.createHash('md5').update(cachedUrl).digest('hex');
+  const uncachedMd5 = crypto.createHash('md5').update(uncachedUrl).digest('hex');
+  const cachedTitleMd5 = crypto.createHash('md5').update(cachedTitle).digest('hex');
   adminSaveIndexers({
     newznab: [{ name: 'NzbKeep', url: 'https://nzb-keep.example/api', apiKey: 'KEEP_KEY' }],
   });
-  const xmlBody = `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>Show.Keep.2026.S01E01.German.DL.1080p.WEB.H265</title><enclosure url="${nzbUrl}" length="4500000000" /><newznab:attr name="size" value="4500000000" /></item></channel></rss>`;
+  const xmlBody = `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+    <item><title>${cachedTitle}</title><enclosure url="${cachedUrl}" length="8500000000" /><newznab:attr name="size" value="8500000000" /></item>
+    <item><title>${uncachedTitle}</title><enclosure url="${uncachedUrl}" length="4500000000" /><newznab:attr name="size" value="4500000000" /></item>
+  </channel></rss>`;
+  let postedHashes = [];
   const mock = mockFetch([
     [/v3-cinemeta\.strem\.io\/meta\/series\/tt8877665\.json/, () => ({ meta: { id: 'tt8877665', type: 'series', name: 'Show Keep' } })],
     [/torrentio\.strem\.fun/, () => ({
       streams: [{ infoHash: hash('9'), title: 'Show.Keep.S01E01.1080p.WEB-DL.mkv\n👤 20 💾 2 GB', behaviorHints: { filename: 'Show.Keep.S01E01.1080p.WEB-DL.mkv' } }],
     })],
     [/api\.torbox\.app\/v1\/api\/torrents\/checkcached/, () => ({ data: [] })],
-    [/api\.torbox\.app\/v1\/api\/usenet\/checkcached/, () => ({ success: true, data: [] })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/checkcached/, (_url, init) => {
+      assert.equal(init.method, 'POST');
+      const body = JSON.parse(init.body);
+      postedHashes = body.hashes || [];
+      if (postedHashes.includes(cachedTitleMd5)) {
+        return {
+          success: true,
+          data: [{
+            hash: cachedTitleMd5,
+            files: [{ id: 11, name: `${cachedTitle}.mkv`, short_name: `${cachedTitle}.mkv`, size: 8500000000 }],
+          }],
+        };
+      }
+      return { success: true, data: [] };
+    }],
   ]);
   const baseFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
@@ -435,17 +458,112 @@ test('getStreams keeps uncached Newznab German stream when disableUncached is tr
     adminSaveIndexers({ newznab: [], torznab: [] });
   });
 
-  const cfg = normalizeConfig({
+  const cachedOnlyCfg = normalizeConfig({
     provider: 'torbox',
-    providerKey: 'tb-keep-uncached-nzb',
+    providerKey: 'tb-alt-hash-filter',
     disableUncached: true,
     preferredLang: ['german'],
     langFirst: true,
   });
-  const streams = await getStreams({ type: 'series', id: 'tt8877665:1:1', cfg, baseUrl: 'https://addon.test', useDb: false });
-  assert.equal(streams.length, 1);
-  assert.match(streams[0].name, /\[TB NZB\]/);
-  assert.match(streams[0].url, new RegExp(`/usenet/[^/]+/${expectedMd5}/1/1`));
+  const cachedStreams = await getStreams({ type: 'series', id: 'tt8877665:1:1', cfg: cachedOnlyCfg, baseUrl: 'https://addon.test', useDb: false });
+  assert.ok(postedHashes.includes(cachedTitleMd5));
+  assert.equal(cachedStreams.length, 1);
+  assert.match(cachedStreams[0].name, /\[TB ⚡ NZB\]/);
+  assert.match(cachedStreams[0].url, new RegExp(`/usenet/[^/]+/${cachedMd5}/1/1`));
+
+  const allowUncachedCfg = normalizeConfig({
+    provider: 'torbox',
+    providerKey: 'tb-alt-hash-filter',
+    disableUncached: false,
+    preferredLang: ['german'],
+    langFirst: true,
+  });
+  const allStreams = await getStreams({ type: 'series', id: 'tt8877665:1:1', cfg: allowUncachedCfg, baseUrl: 'https://addon.test', useDb: false });
+  assert.ok(allStreams.some((s) => /\[TB ⚡ NZB\]/.test(s.name) && s.url.includes(`/${cachedMd5}/`)));
+  assert.ok(allStreams.some((s) => /\[TB NZB\]/.test(s.name) && s.url.includes(`/${uncachedMd5}/`)));
+});
+
+test('checkUsenetCached maps altHashes back to primary hash + filesMap, and resolveUsenet matches mylist by title and uses create details', async (t) => {
+  const { usenetAltHashes } = await import('./sources/newznab.js');
+  const title1 = 'Alpha.Show.S01E01.German.1080p-GRP';
+  const title2 = 'Beta.Show.S01E02.1080p-GRP';
+  const url1 = 'https://idx.example/dl/1.nzb?apikey=sec';
+  const url2 = 'https://idx.example/dl/2.nzb?apikey=sec';
+  const h1 = registerNzb(url1, title1);
+  const h2 = registerNzb(url2, title2);
+  const alt1 = usenetAltHashes(url1, title1, h1);
+  const alt2 = usenetAltHashes(url2, title2, h2);
+  const title1Md5 = crypto.createHash('md5').update(title1).digest('hex');
+  const title2SpacesMd5 = crypto.createHash('md5').update(title2.replace(/\./g, ' ')).digest('hex');
+
+  let myitemCalls = 0;
+  let detailsSent = null;
+  const mock = mockFetch([
+    [/usenet\/checkcached/, (_url, init) => {
+      const { hashes } = JSON.parse(init.body);
+      const data = [];
+      if (hashes.includes(title1Md5)) {
+        data.push({ hash: title1Md5, files: [{ id: 1, short_name: `${title1}.mkv`, name: `${title1}.mkv`, size: 2000 }] });
+      }
+      if (hashes.includes(title2SpacesMd5)) {
+        data.push({ hash: title2SpacesMd5, files: [{ id: 2, short_name: `${title2}.mkv`, name: `${title2}.mkv`, size: 3000 }] });
+      }
+      return { success: true, data };
+    }],
+    [/usenet\/mylist\?bypass_cache=false/, () => ({
+      success: true,
+      data: [{
+        id: 201,
+        hash: 'cccccccccccccccccccccccccccccccc',
+        name: title1,
+        download_finished: true,
+        files: [{ id: 1, short_name: `${title1}.mkv`, name: `${title1}.mkv`, size: 2000 }],
+      }],
+    })],
+    [/usenet\/createusenetdownload/, (_url, init) => {
+      detailsSent = init.body.get('details');
+      return {
+        success: true,
+        data: {
+          usenetdownload_id: 202,
+          details: {
+            id: 202,
+            hash: title2SpacesMd5,
+            download_finished: true,
+            files: [{ id: 2, short_name: `${title2}.mkv`, name: `${title2}.mkv`, size: 3000 }],
+          },
+        },
+      };
+    }],
+    [/usenet\/myitem/, () => {
+      myitemCalls++;
+      return { status: 404, body: { success: false } };
+    }],
+    [/usenet\/requestdl/, (u) => ({
+      success: true,
+      data: u.includes('usenet_id=201') ? 'https://cdn.tb-cdn.io/usenet/alpha.mkv' : 'https://cdn.tb-cdn.io/usenet/beta.mkv',
+    })],
+  ]);
+  t.after(() => mock.restore());
+
+  const tb = getProvider('torbox', 'tb-althash-unit');
+  const filesMap = new Map();
+  const altMap = new Map([[h1, alt1], [h2, alt2]]);
+  const res = await tb.checkUsenetCached([h1, h2], filesMap, altMap);
+  assert.equal(res.get(h1), true);
+  assert.equal(res.get(h2), true);
+  assert.equal(filesMap.get(h1)?.[0]?.id, 1);
+  assert.equal(filesMap.get(h2)?.[0]?.id, 2);
+
+  // Matches mylist by title
+  const cdn1 = await tb.resolveUsenet(h1, url1, { season: 1, episode: 1, title: title1 });
+  assert.equal(cdn1, 'https://cdn.tb-cdn.io/usenet/alpha.mkv');
+
+  // Uses created.data.details without polling myitem
+  const cdn2 = await tb.resolveUsenet(h2, url2, { season: 1, episode: 2, title: title2 });
+  assert.equal(detailsSent, 'true');
+  assert.equal(myitemCalls, 0);
+  assert.equal(cdn2, 'https://cdn.tb-cdn.io/usenet/beta.mkv');
 });
 
 test('torbox.resolveUsenet sends add_only_if_cached=false when disableUncached is true and item is not cached', async (t) => {

@@ -93,11 +93,17 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
   const accts = accounts(cfg);
   const tbIdx = usenet.length ? accts.findIndex((a) => a.provider === 'torbox' && a.providerKey) : -1;
   const usenetHashes = tbIdx >= 0 ? usenet.map((u) => u.nzbHash) : [];
+  const usenetAltHashesMap = new Map();
+  if (tbIdx >= 0) {
+    for (const u of usenet) {
+      if (u.altHashes?.length) usenetAltHashesMap.set(u.nzbHash, u.altHashes);
+    }
+  }
   const usenetFilesMap = new Map();
   const db = useDb ? getDbSafe() : null;
   const cacheStart = Date.now();
   const usenetCheckPromise = tbIdx >= 0 && usenetHashes.length
-    ? getProvider('torbox', accts[tbIdx].providerKey).checkUsenetCached(usenetHashes, usenetFilesMap).catch(() => new Map())
+    ? getProvider('torbox', accts[tbIdx].providerKey).checkUsenetCached(usenetHashes, usenetFilesMap, usenetAltHashesMap).catch(() => new Map())
     : Promise.resolve(new Map());
   const [checks, usenetCachedMap] = await Promise.all([
     Promise.all(
@@ -180,6 +186,10 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
       const cachedState = u.tbCached === true
         ? true
         : (usenetCachedMap.has(u.nzbHash) ? usenetCachedMap.get(u.nzbHash) : null);
+      if (cfg.disableUncached && cachedState !== true) {
+        inc('stream.unconfirmed_hidden');
+        continue;
+      }
       pick.set(u.nzbHash, tbIdx);
       cachedMap.set(u.nzbHash, cachedState);
       if (usenetFilesMap.has(u.nzbHash)) filesMap.set(u.nzbHash, usenetFilesMap.get(u.nzbHash));

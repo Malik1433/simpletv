@@ -7,6 +7,7 @@ import { accountTag } from './account-tag.js';
 import { fetchJson } from './http.js';
 import { pickFile } from './parse.js';
 import { createLimiter, createBreaker, RateLimitError } from './ratelimit.js';
+import { usenetAltHashes } from './sources/newznab.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const magnet = (h) => `magnet:?xt=urn:btih:${h}`;
@@ -362,43 +363,59 @@ const torbox = (key) => {
         .slice(0, 50)
         .map((t) => ({ hash: String(t.hash).toLowerCase(), name: t.name || t.hash, size: Number(t.size) || 0 }));
     },
-    async checkUsenetCached(hashes, filesMap = null) {
+    async checkUsenetCached(hashes, filesMap = null, altHashesMap = null) {
       const out = new Map();
       const wantFiles = filesMap instanceof Map;
       const now = Date.now();
-      const clean = [...new Set((hashes || []).map((h) => String(h || '').toLowerCase()).filter((h) => /^[a-f0-9]{32}$/.test(h)))];
-      const missing = [];
+      const isMd5 = (x) => /^[a-f0-9]{32}$/.test(x);
+      const clean = [...new Set((hashes || []).map((h) => String(h || '').toLowerCase()).filter(isMd5))];
+      const pending = new Map(); // primary -> deduped candidate hashes
+      const querySet = new Set();
       for (const h of clean) {
-        const ck = `${tag}:${h}`;
-        const hit = tbUsenetCheckCache.get(ck);
+        const hit = tbUsenetCheckCache.get(`${tag}:${h}`);
         if (hit && hit.exp > now && (!wantFiles || hit.hasFilesChecked)) {
           out.set(h, hit.cached);
           if (wantFiles && hit.files) filesMap.set(h, hit.files);
-        } else {
-          out.set(h, false);
-          missing.push(h);
+          continue;
+        }
+        const alts = altHashesMap instanceof Map
+          ? (altHashesMap.get(h) || []).map((x) => String(x || '').toLowerCase()).filter(isMd5)
+          : [];
+        const candidates = [...new Set([h, ...alts])];
+        pending.set(h, candidates);
+        for (const c of candidates) {
+          const ch = tbUsenetCheckCache.get(`${tag}:${c}`);
+          if (!(ch && ch.exp > now && (!wantFiles || ch.hasFilesChecked))) {
+            querySet.add(c);
+          }
         }
       }
+      const queryHashes = [...querySet];
       const chunks = [];
-      for (let i = 0; i < missing.length; i += 100) chunks.push(missing.slice(i, i + 100));
+      for (let i = 0; i < queryHashes.length; i += 100) chunks.push(queryHashes.slice(i, i + 100));
+      const candidateResults = new Map(); // hash -> { cached: boolean|null, files }
       await Promise.all(
         chunks.map(async (chunk) => {
           try {
             const data = await tbFetch(
               tag,
-              `${base}/usenet/checkcached?hash=${chunk.join(',')}&format=list&list_files=${wantFiles ? 'true' : 'false'}`,
-              { headers, timeout: 4500 },
+              `${base}/usenet/checkcached?format=list&list_files=${wantFiles ? 'true' : 'false'}`,
+              {
+                method: 'POST',
+                headers: { ...headers, 'content-type': 'application/json' },
+                body: JSON.stringify({ hashes: chunk }),
+                timeout: 5000,
+              },
             );
             if (data?.success === false) {
-              chunk.forEach((h) => out.set(h, null));
+              chunk.forEach((h) => candidateResults.set(h, { cached: null, files: null }));
               return;
             }
             const found = new Set();
             for (const item of data?.data || []) {
               const h = String(item.hash || '').toLowerCase();
-              if (!/^[a-f0-9]{32}$/.test(h)) continue;
+              if (!isMd5(h)) continue;
               found.add(h);
-              out.set(h, true);
               const files =
                 wantFiles && Array.isArray(item.files) && item.files.length
                   ? item.files.map((f) => ({
@@ -408,25 +425,58 @@ const torbox = (key) => {
                       size: Number(f.size) || 0,
                     }))
                   : null;
-              if (wantFiles && files) filesMap.set(h, files);
+              candidateResults.set(h, { cached: true, files });
               setBounded(tbUsenetCheckCache, `${tag}:${h}`, { cached: true, files, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
             }
             for (const h of chunk) {
               if (!found.has(h)) {
+                candidateResults.set(h, { cached: false, files: null });
                 setBounded(tbUsenetCheckCache, `${tag}:${h}`, { cached: false, files: null, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
               }
             }
           } catch {
             // Non-Pro accounts or transient errors gracefully leave cache state unknown.
-            chunk.forEach((h) => out.set(h, null));
+            chunk.forEach((h) => candidateResults.set(h, { cached: null, files: null }));
           }
         }),
       );
+      const getCandidate = (c) => {
+        if (candidateResults.has(c)) return candidateResults.get(c);
+        const hit = tbUsenetCheckCache.get(`${tag}:${c}`);
+        if (hit && hit.exp > now && (!wantFiles || hit.hasFilesChecked)) return hit;
+        return { cached: null, files: null };
+      };
+      for (const [primary, candidates] of pending) {
+        let hitFiles = null;
+        let anyCached = false;
+        let anyFalse = false;
+        for (const c of candidates) {
+          const res = getCandidate(c);
+          if (res?.cached === true) {
+            anyCached = true;
+            if (wantFiles && !hitFiles && res.files?.length) hitFiles = res.files;
+          } else if (res?.cached === false) {
+            anyFalse = true;
+          }
+        }
+        if (anyCached) {
+          out.set(primary, true);
+          if (wantFiles && hitFiles) filesMap.set(primary, hitFiles);
+          setBounded(tbUsenetCheckCache, `${tag}:${primary}`, { cached: true, files: hitFiles, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
+        } else if (!anyFalse) {
+          out.set(primary, null);
+        } else {
+          out.set(primary, false);
+          setBounded(tbUsenetCheckCache, `${tag}:${primary}`, { cached: false, files: null, hasFilesChecked: wantFiles, exp: Date.now() + TB_CACHE_TTL }, 10000);
+        }
+      }
       return out;
     },
     async resolveUsenet(nzbHash, nzbUrl, ep = {}) {
       const h = String(nzbHash || '').toLowerCase();
       const ck = `${tag}:${h}`;
+      const altHashes = usenetAltHashes(nzbUrl, ep.title, h);
+      const titleLower = String(ep.title || '').trim().toLowerCase();
       const ready = (item) => item?.download_finished && item.files?.length;
       let item = null;
       const cachedItem = tbUsenetItemCache.get(ck);
@@ -455,7 +505,10 @@ const torbox = (key) => {
           tbUsenetListInFlight.set(tag, p);
           rows = await p;
         }
-        item = rows.find((x) => String(x.hash || '').toLowerCase() === h) || null;
+        item = rows.find((x) => {
+          const xh = String(x.hash || '').toLowerCase();
+          return xh === h || altHashes.includes(xh) || (titleLower && String(x.name || '').trim().toLowerCase() === titleLower);
+        }) || null;
       }
       const state = tbUsenetCheckCache.get(ck);
       const cachedOnly = state?.cached === true && state.exp > Date.now();
@@ -471,6 +524,7 @@ const torbox = (key) => {
         if (ep.title) fd.append('name', String(ep.title).slice(0, 200));
         fd.append('post_processing', '-1');
         fd.append('add_only_if_cached', String(cachedOnly));
+        fd.append('details', 'true');
         let created;
         try {
           created = await tbFetch(tag, `${base}/usenet/createusenetdownload`, {
@@ -496,7 +550,12 @@ const torbox = (key) => {
           }
           throw new Error(detail || 'TorBox could not add this NZB');
         }
-        id = created?.data?.usenetdownload_id ?? created?.data?.usenet_id ?? created?.data?.id;
+        if (ready(created?.data?.details)) {
+          item = created.data.details;
+          tbUsenetListCache.delete(tag);
+          setBounded(tbUsenetItemCache, ck, { exp: Date.now() + TB_ID_TTL, item }, 5000);
+        }
+        id = item?.id ?? created?.data?.usenetdownload_id ?? created?.data?.usenet_id ?? created?.data?.id;
         if (!id) throw new Error('TorBox could not prepare this Usenet file');
       }
       if (!ready(item) && id) {
