@@ -349,3 +349,62 @@ test('/usenet resolves owned TorBox Library item without nzbRegistry entry and r
   assert.match(await notFound.text(), /Usenet link expired/);
 });
 
+test('newznab season-level tvsearch surfaces multi-episode German NZB on episode 2 and excludes episode 3', async (t) => {
+  const { default: newznab } = await import('./sources/newznab.js');
+  const { mergeUsenet } = await import('./sources/index.js');
+  adminSaveIndexers({
+    newznab: [{ name: 'NzbNestTest', url: 'https://nzbnest-test.example/api', apiKey: 'nest_test_key' }],
+  });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = new URL(String(input));
+    if (u.hostname !== 'nzbnest-test.example') return realFetch(input, init);
+    if (u.searchParams.get('ep') === '2') {
+      return new Response(
+        '<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel></channel></rss>',
+        { status: 200, headers: { 'content-type': 'application/xml' } },
+      );
+    }
+    if (u.searchParams.get('season') === '1' && !u.searchParams.has('ep')) {
+      return new Response(
+        `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+          <item>
+            <title>Show.S01E01 - E02.German.DL.1080p</title>
+            <enclosure url="https://nzbnest-test.example/dl/pack12.nzb?apikey=nest_test_key" length="9500000000" />
+            <newznab:attr name="size" value="9500000000" />
+          </item>
+          <item>
+            <title>Show.S01E03.German.DL.1080p</title>
+            <enclosure url="https://nzbnest-test.example/dl/ep3.nzb?apikey=nest_test_key" length="4500000000" />
+            <newznab:attr name="size" value="4500000000" />
+          </item>
+        </channel></rss>`,
+        { status: 200, headers: { 'content-type': 'application/xml' } },
+      );
+    }
+    return new Response('<rss><channel></channel></rss>', { status: 200 });
+  };
+  t.after(() => {
+    globalThis.fetch = realFetch;
+    adminSaveIndexers({ newznab: [], torznab: [] });
+  });
+
+  const ctx = {
+    type: 'series',
+    imdbId: 'tt1122334',
+    season: '1',
+    episode: '2',
+    name: 'Show',
+    meta: { name: 'Show' },
+    episodeQuery: 'Show S01E02',
+    user: { usenetEnabled: true },
+  };
+  const [task] = newznab.tasks(ctx);
+  const raw = await task.run();
+  assert.equal(raw.length, 2);
+  const merged = mergeUsenet(raw, ctx);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].title, 'Show.S01E01 - E02.German.DL.1080p');
+});
+
+

@@ -166,10 +166,17 @@ export default {
           const q = ctx.movieQueries?.[0] || ctx.name;
           return q ? parseNewznab(await query(ep, { t: 'search', q }), name) : [];
         }
-        const byId = imdbDigits
-          ? parseNewznab(await query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season), ep: Number(ctx.episode) }), name)
-          : [];
-        if (byId.length) return byId;
+        if (imdbDigits) {
+          const [epXml, seasonXml] = await Promise.all([
+            query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season), ep: Number(ctx.episode) }),
+            query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season) }).catch(() => ''),
+          ]);
+          const byId = [
+            ...parseNewznab(epXml, name),
+            ...(seasonXml ? parseNewznab(seasonXml, name) : []),
+          ];
+          if (byId.length) return byId;
+        }
         return ctx.episodeQuery
           ? parseNewznab(await query(ep, { t: 'tvsearch', q: ctx.episodeQuery }), name)
           : [];
