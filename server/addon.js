@@ -6,6 +6,7 @@ import { knownTracks } from './track-probe.js';
 import { accountTag } from './account-tag.js';
 import { invalidFile } from './unplayable.js';
 import { findTorrents } from './sources/index.js';
+import { newznabEndpoints } from './sources/newznab.js';
 import { getProvider, checkStremThruCache, PROVIDER_SHORT } from './debrid.js';
 import { encodeConfig, accounts } from './config.js';
 import { enrich } from './pipeline/enrich.js';
@@ -39,9 +40,10 @@ export async function getStreams(request) {
   const start = Date.now();
   // Only TorBox has the file-aware cache needed to validate a partial list
   // without re-querying the same items when more releases arrive.
-  const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
-    !cfg.addons?.length && !cfg.sortOrder?.length;
   const hasTorBox = accounts(cfg).some((a) => a.provider === 'torbox' && a.providerKey);
+  const hasNewznab = hasTorBox && newznabEndpoints().length > 0;
+  const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
+    !cfg.addons?.length && !cfg.sortOrder?.length && !hasNewznab;
   let batch = await findTorrents(type, id, {
     user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
       usenetEnabled: hasTorBox,
@@ -178,10 +180,6 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
       const cachedState = u.tbCached === true
         ? true
         : (usenetCachedMap.has(u.nzbHash) ? usenetCachedMap.get(u.nzbHash) : null);
-      if (cfg.disableUncached && cachedState !== true) {
-        inc('stream.unconfirmed_hidden');
-        continue;
-      }
       pick.set(u.nzbHash, tbIdx);
       cachedMap.set(u.nzbHash, cachedState);
       if (usenetFilesMap.has(u.nzbHash)) filesMap.set(u.nzbHash, usenetFilesMap.get(u.nzbHash));

@@ -407,4 +407,75 @@ test('newznab season-level tvsearch surfaces multi-episode German NZB on episode
   assert.equal(merged[0].title, 'Show.S01E01 - E02.German.DL.1080p');
 });
 
+test('getStreams keeps uncached Newznab German stream when disableUncached is true while hiding uncached torrents', async (t) => {
+  quiet(t);
+  const nzbUrl = 'https://nzb-keep.example/getnzb/de.nzb?apikey=KEEP_KEY';
+  const expectedMd5 = crypto.createHash('md5').update(nzbUrl).digest('hex');
+  adminSaveIndexers({
+    newznab: [{ name: 'NzbKeep', url: 'https://nzb-keep.example/api', apiKey: 'KEEP_KEY' }],
+  });
+  const xmlBody = `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel><item><title>Show.Keep.2026.S01E01.German.DL.1080p.WEB.H265</title><enclosure url="${nzbUrl}" length="4500000000" /><newznab:attr name="size" value="4500000000" /></item></channel></rss>`;
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/series\/tt8877665\.json/, () => ({ meta: { id: 'tt8877665', type: 'series', name: 'Show Keep' } })],
+    [/torrentio\.strem\.fun/, () => ({
+      streams: [{ infoHash: hash('9'), title: 'Show.Keep.S01E01.1080p.WEB-DL.mkv\n👤 20 💾 2 GB', behaviorHints: { filename: 'Show.Keep.S01E01.1080p.WEB-DL.mkv' } }],
+    })],
+    [/api\.torbox\.app\/v1\/api\/torrents\/checkcached/, () => ({ data: [] })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/checkcached/, () => ({ success: true, data: [] })],
+  ]);
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (/nzb-keep\.example\/api/.test(String(input))) {
+      return new Response(xmlBody, { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    return baseFetch(input, init);
+  };
+  t.after(() => {
+    mock.restore();
+    adminSaveIndexers({ newznab: [], torznab: [] });
+  });
+
+  const cfg = normalizeConfig({
+    provider: 'torbox',
+    providerKey: 'tb-keep-uncached-nzb',
+    disableUncached: true,
+    preferredLang: ['german'],
+    langFirst: true,
+  });
+  const streams = await getStreams({ type: 'series', id: 'tt8877665:1:1', cfg, baseUrl: 'https://addon.test', useDb: false });
+  assert.equal(streams.length, 1);
+  assert.match(streams[0].name, /\[TB NZB\]/);
+  assert.match(streams[0].url, new RegExp(`/usenet/[^/]+/${expectedMd5}/1/1`));
+});
+
+test('torbox.resolveUsenet sends add_only_if_cached=false when disableUncached is true and item is not cached', async (t) => {
+  const nzbUrl = 'https://nzb-add.example/getnzb/item.nzb?apikey=k';
+  const nzbHash = registerNzb(nzbUrl, 'Add.Test.S01E01.German.1080p');
+  let addOnlyFlag = null;
+  const mock = mockFetch([
+    [/usenet\/mylist\?bypass_cache=false/, () => ({ success: true, data: [] })],
+    [/usenet\/createusenetdownload/, (_url, init) => {
+      addOnlyFlag = init.body.get('add_only_if_cached');
+      return { success: true, data: { usenetdownload_id: 99 } };
+    }],
+    [/usenet\/myitem\?id=99/, () => ({
+      success: true,
+      data: {
+        id: 99,
+        hash: nzbHash,
+        download_finished: true,
+        files: [{ id: 3, name: 'Add.Test.S01E01.German.1080p.mkv', short_name: 'Add.Test.S01E01.German.1080p.mkv', size: 4000000000 }],
+      },
+    })],
+    [/usenet\/requestdl/, () => ({ success: true, data: 'https://cdn.tb-cdn.io/usenet/add-test.mkv' })],
+  ]);
+  t.after(() => mock.restore());
+
+  const tb = getProvider('torbox', 'tb-resolve-uncached-flag');
+  const cdn = await tb.resolveUsenet(nzbHash, nzbUrl, { season: 1, episode: 1, disableUncached: true, title: 'Add Test' });
+  assert.equal(addOnlyFlag, 'false');
+  assert.equal(cdn, 'https://cdn.tb-cdn.io/usenet/add-test.mkv');
+});
+
+
 

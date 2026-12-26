@@ -28,7 +28,7 @@ export function applyFilters(streams, cfg, { isEpisode = false } = {}) {
     .filter((t) => !(cfg.excludeUnknownSize && !t.size))
     .filter((t) => !t.size || t.size <= maxBytes)
     .filter((t) => !minBytes || !t.size || t.size >= minBytes)
-    .filter((t) => !(cfg.disableUncached && t.cached === false))
+    .filter((t) => !(cfg.disableUncached && t.cached === false && t.kind !== 'usenet'))
     .filter((t) => !(cfg.hideLineAudio && (t.hindi?.kind === 'line' || t.german?.kind === 'line')))
     .filter((t) => !cfg.minSeeders || t.cached === true || (t.seeders || 0) >= cfg.minSeeders)
     .filter((t) => !t.encode || !noEnc.includes(t.encode))

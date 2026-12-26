@@ -458,7 +458,7 @@ const torbox = (key) => {
         item = rows.find((x) => String(x.hash || '').toLowerCase() === h) || null;
       }
       const state = tbUsenetCheckCache.get(ck);
-      const cachedOnly = !!ep.disableUncached || (state?.cached === true && state.exp > Date.now());
+      const cachedOnly = state?.cached === true && state.exp > Date.now();
       let id = item?.id;
       if (!item) {
         if (!nzbUrl) {
@@ -500,7 +500,7 @@ const torbox = (key) => {
         if (!id) throw new Error('TorBox could not prepare this Usenet file');
       }
       if (!ready(item) && id) {
-        for (const delay of (cachedOnly ? [0, 300, 750, 1200] : [0])) {
+        for (const delay of [0, 350, 850, 1500]) {
           if (delay) await sleep(delay);
           try {
             const next = (await tbFetch(tag, `${base}/usenet/myitem?id=${encodeURIComponent(id)}&bypass_cache=true&files=true`, { headers, timeout: 3500 }))?.data;
