@@ -200,3 +200,152 @@ test('getStreams + /usenet route rank German Newznab #1 for TorBox, gate non-Tor
   assert.equal(ok.status, 302);
   assert.equal(ok.headers.get('location'), 'https://cdn.tb-cdn.io/usenet/german-hp.mkv');
 });
+
+test('torbox-search global mode fetches /usenet/imdb_id when usenetEnabled, registers under u.hash, and survives 403', async (t) => {
+  const { default: torboxSearch } = await import('./sources/torbox-search.js');
+  const nzbHash = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
+  const nzbUrl = 'https://search-nzb.example/item.nzb?token=secret';
+  let usenetStatus = 200;
+  const mock = mockFetch([
+    [/search-api\.torbox\.app\/torrents\/imdb_id:tt7766554/, () => ({
+      success: true,
+      data: { torrents: [{ hash: hash('b'), raw_title: 'Test.Show.S01E01.1080p', size: 1000, last_known_seeders: 5, cached: true }] },
+    })],
+    [/search-api\.torbox\.app\/usenet\/imdb_id:tt7766554/, () => {
+      if (usenetStatus !== 200) return { status: usenetStatus, body: { success: false, detail: 'Forbidden' } };
+      return {
+        success: true,
+        data: {
+          nzbs: [
+            { hash: nzbHash, raw_title: 'Test.Show.S01E01.German.DL.2160p.WEB.H265', size: 5000, nzb: nzbUrl, tracker: 'TBIdx', cached: true },
+            { raw_title: 'Missing hash and url' },
+          ],
+        },
+      };
+    }],
+  ]);
+  t.after(() => mock.restore());
+
+  const run = (key) => torboxSearch.tasks({
+    type: 'series',
+    imdbId: 'tt7766554',
+    season: '1',
+    episode: '1',
+    user: { provider: 'torbox', key, usenetEnabled: true },
+  })[0].run();
+
+  const out = await run('tb-global-nzb-ok');
+  assert.equal(out.length, 2);
+  const usenetRow = out.find((r) => r.kind === 'usenet');
+  assert.deepEqual(usenetRow, {
+    kind: 'usenet',
+    nzbHash,
+    infoHash: nzbHash,
+    title: 'Test.Show.S01E01.German.DL.2160p.WEB.H265',
+    size: 5000,
+    seeders: 0,
+    source: 'TorBox|TBIdx',
+    scope: 'user',
+    tbCached: true,
+  });
+  assert.deepEqual(getNzbEntry(nzbHash), { url: nzbUrl, title: 'Test.Show.S01E01.German.DL.2160p.WEB.H265' });
+
+  // 403 on /usenet/ still returns torrent results cleanly
+  usenetStatus = 403;
+  const fallbackOut = await run('tb-global-nzb-403');
+  assert.equal(fallbackOut.length, 1);
+  assert.equal(fallbackOut[0].infoHash, hash('b'));
+});
+
+test('torbox-search library-fallback returns both torrent and Usenet library items when usenetEnabled', async (t) => {
+  const { default: torboxSearch, torboxSearchMode } = await import('./sources/torbox-search.js');
+  const nzbHash = '0f1e2d3c4b5a69788796a5b4c3d2e1f0';
+  const mock = mockFetch([
+    [/search-api\.torbox\.app/, () => {
+      throw new Error('fetch failed', { cause: { code: 'ENOTFOUND' } });
+    }],
+    [/^https:\/\/api\.torbox\.app\/v1\/api\/downloads\/search\?/, () => ({
+      success: true,
+      data: [
+        { hash: hash('e'), name: 'Alpha.S01E01.1080p.WEB-DL', download_type: 'torrent', size: 2000 },
+        { hash: nzbHash.toUpperCase(), name: 'Alpha.S01E01.German.DL.2160p.WEB.H265', download_type: 'usenet', size: 8000 },
+        { hash: '11223344556677889900aabbccddeeff', name: 'Alpha.S01E02.German.DL.2160p', download_type: 'usenet', size: 8000 },
+      ],
+    })],
+  ]);
+  t.after(() => mock.restore());
+
+  const out = await torboxSearch.tasks({
+    type: 'series',
+    name: 'Alpha',
+    imdbId: 'tt5544332',
+    season: 1,
+    episode: 1,
+    user: { provider: 'torbox', key: 'tb-lib-nzb-1', usenetEnabled: true },
+  })[0].run();
+
+  assert.equal(torboxSearchMode(), 'library-fallback');
+  const libUrl = mock.urls(/downloads\/search/)[0];
+  assert.deepEqual(new URL(libUrl).searchParams.getAll('type'), ['torrent', 'usenet']);
+  assert.equal(out.length, 2);
+  assert.deepEqual(out[1], {
+    kind: 'usenet',
+    nzbHash,
+    infoHash: nzbHash,
+    title: 'Alpha.S01E01.German.DL.2160p.WEB.H265',
+    size: 8000,
+    seeders: 0,
+    source: 'TorBox Library',
+    scope: 'user',
+    tbCached: true,
+  });
+});
+
+test('/usenet resolves owned TorBox Library item without nzbRegistry entry and returns 404 when absent', async (t) => {
+  quiet(t);
+  const { app } = await import('./index.js');
+  const { createStoredConfig } = await import('./config-store.js');
+  const ownedHash = 'deadbeef00112233445566778899aabb';
+  const missingHash = 'feedface00112233445566778899ccdd';
+  assert.equal(getNzbEntry(ownedHash), null);
+  assert.equal(getNzbEntry(missingHash), null);
+
+  const realFetch = globalThis.fetch;
+  const mock = mockFetch([
+    [/api\.torbox\.app\/v1\/api\/usenet\/mylist/, () => ({
+      success: true,
+      data: [{
+        id: 123,
+        hash: ownedHash,
+        download_finished: true,
+        files: [{ id: 7, name: 'Library.Movie.2026.German.1080p.mkv', short_name: 'Library.Movie.2026.German.1080p.mkv', size: 4200000000 }],
+      }],
+    })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/requestdl/, () => ({
+      success: true,
+      data: 'https://cdn.tb-cdn.io/usenet/library-movie.mkv',
+    })],
+  ]);
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    if (String(input).startsWith('http://127.0.0.1:')) return realFetch(input, init);
+    return baseFetch(input, init);
+  };
+  const server = app.listen(0);
+  t.after(() => {
+    server.close();
+    mock.restore();
+  });
+
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const { token } = createStoredConfig({ provider: 'torbox', providerKey: 'tb-lib-resolve-test' });
+
+  const ok = await fetch(`${base}/usenet/${token}/${ownedHash}`, { redirect: 'manual' });
+  assert.equal(ok.status, 302);
+  assert.equal(ok.headers.get('location'), 'https://cdn.tb-cdn.io/usenet/library-movie.mkv');
+
+  const notFound = await fetch(`${base}/usenet/${token}/${missingHash}`, { redirect: 'manual' });
+  assert.equal(notFound.status, 404);
+  assert.match(await notFound.text(), /Usenet link expired/);
+});
+

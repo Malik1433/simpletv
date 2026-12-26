@@ -437,7 +437,7 @@ export function Admin({ toast }) {
             </span>
           </div>
           <p className="hint" style={{ margin: 0 }}>
-            Add German Usenet indexers (e.g. SceneNZBs, HouseOfUsenet, NZBGeek) for day-1 German scene releases with TorBox Pro, or Prowlarr/Jackett Torznab endpoints for private trackers. Keys are encrypted at rest with AES-256-GCM and apply immediately without restarting.
+            Add stream-friendly Usenet indexers (e.g. altHUB, NZBFinder) for Usenet releases with TorBox Pro, or Prowlarr/Jackett Torznab endpoints for private trackers. Keys are encrypted at rest with AES-256-GCM and apply immediately without restarting.
           </p>
 
           <div className="field-tight">
@@ -456,11 +456,11 @@ export function Admin({ toast }) {
               <div key={`nzb-${idx}`} className="row row-stack-sm" style={{ gap: '0.5rem', alignItems: 'end', marginTop: '0.5rem' }}>
                 <div className="field-tight" style={{ flex: '0 0 9rem' }}>
                   <label className="label" htmlFor={`nzb_name_${idx}`}>Name</label>
-                  <input id={`nzb_name_${idx}`} className="input" placeholder="SceneNZBs" value={row.name} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'name', e.target.value)} />
+                  <input id={`nzb_name_${idx}`} className="input" placeholder="altHUB" value={row.name} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'name', e.target.value)} />
                 </div>
                 <div className="field-tight" style={{ flex: 2 }}>
                   <label className="label" htmlFor={`nzb_url_${idx}`}>API URL</label>
-                  <input id={`nzb_url_${idx}`} className="input" type="url" placeholder="https://scenenzbs.com/api" value={row.url} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'url', e.target.value)} />
+                  <input id={`nzb_url_${idx}`} className="input" type="url" placeholder="https://api.althub.co.za/api" value={row.url} disabled={idxBusy} onChange={(e) => updateIndexerRow(setNewznabRows, idx, 'url', e.target.value)} />
                 </div>
                 <div className="field-tight" style={{ flex: 1 }}>
                   <label className="label" htmlFor={`nzb_key_${idx}`}>API Key</label>

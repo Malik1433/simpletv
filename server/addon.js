@@ -175,7 +175,9 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
   const candidates = torrents.filter(t => pick.has(t.infoHash));
   if (tbIdx >= 0) {
     for (const u of usenet) {
-      const cachedState = usenetCachedMap.has(u.nzbHash) ? usenetCachedMap.get(u.nzbHash) : null;
+      const cachedState = u.tbCached === true
+        ? true
+        : (usenetCachedMap.has(u.nzbHash) ? usenetCachedMap.get(u.nzbHash) : null);
       if (cfg.disableUncached && cachedState !== true) {
         inc('stream.unconfirmed_hidden');
         continue;

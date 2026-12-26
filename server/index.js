@@ -626,7 +626,6 @@ async function usenetResolveHandler(req, res) {
   }
   if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
   const entry = getNzbEntry(h);
-  if (!entry) return res.status(404).set('cache-control', 'private, no-store').send('Usenet link expired — refresh streams in Stremio');
 
   const cacheKey = `usenet:${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
@@ -655,7 +654,7 @@ async function usenetResolveHandler(req, res) {
     if (!p) {
       const provider = getProvider('torbox', cfg.providerKey);
       p = provider
-        .resolveUsenet(h, entry.url, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, title: entry.title })
+        .resolveUsenet(h, entry?.url || null, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, title: entry?.title || '' })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);
@@ -689,8 +688,10 @@ async function usenetResolveHandler(req, res) {
       ? (err.message || 'TorBox Pro plan required for Usenet streams')
       : status === 401
         ? 'Debrid authentication failed — check your API key'
-        : 'Usenet resolve error — please try again';
-    res.status(status).type('text').send(msg);
+        : status === 404
+          ? (err.message || 'Usenet link expired — refresh streams in Stremio')
+          : 'Usenet resolve error — please try again';
+    res.status(status).set('cache-control', 'private, no-store').type('text').send(msg);
   }
 }
 app.get('/usenet/:config/:hash', openCors, resolveLimit, usenetResolveHandler);

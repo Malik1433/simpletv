@@ -461,6 +461,11 @@ const torbox = (key) => {
       const cachedOnly = !!ep.disableUncached || (state?.cached === true && state.exp > Date.now());
       let id = item?.id;
       if (!item) {
+        if (!nzbUrl) {
+          const nf = new Error('Usenet link expired — refresh streams in Stremio');
+          nf.status = 404;
+          throw nf;
+        }
         const fd = new FormData();
         fd.append('link', nzbUrl);
         if (ep.title) fd.append('name', String(ep.title).slice(0, 200));

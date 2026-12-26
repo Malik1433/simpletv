@@ -13,9 +13,12 @@ const REGISTRY_MAX = 10_000;
 const nzbRegistry = new Map(); // md5 -> { url, title, exp }
 const responseCache = new Map(); // queryUrl -> { value, exp }
 
-export function registerNzb(url, title = '') {
+export function registerNzb(url, title = '', preferredHash = '') {
   const cleanUrl = String(url || '').trim();
-  const nzbHash = crypto.createHash('md5').update(cleanUrl).digest('hex');
+  const cleanHash = String(preferredHash || '').trim().toLowerCase();
+  const nzbHash = /^[a-f0-9]{32}$/.test(cleanHash)
+    ? cleanHash
+    : crypto.createHash('md5').update(cleanUrl).digest('hex');
   if (nzbRegistry.size >= REGISTRY_MAX && !nzbRegistry.has(nzbHash)) {
     nzbRegistry.delete(nzbRegistry.keys().next().value);
   }

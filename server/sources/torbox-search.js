@@ -9,8 +9,9 @@ import { matchesTitle } from '../content-match.js';
 import { matchesEpisode } from '../parse.js';
 import { inc } from '../metrics.js';
 import { createLimiter } from '../ratelimit.js';
+import { registerNzb } from './newznab.js';
 
-const BASE = 'https://search-api.torbox.app';
+const BASE = process.env.TORBOX_SEARCH_API_BASE || 'https://search-api.torbox.app';
 const limiter = createLimiter({ capacity: 60, perMs: 60_000 });
 
 // Only share concurrent work for the same account and content. Never store results.
@@ -70,19 +71,29 @@ async function library(ctx) {
   const query = String(ctx.name || '').trim().split(/\s+/).slice(0,10).join(' ').slice(0,200);
   if (!query) return [];
   inc('torbox_search.library_attempts');
-  const qs = new URLSearchParams({ query, type: 'torrent', cached: 'true', limit: '50', files: 'false' });
+  const qs = new URLSearchParams({ query, cached: 'true', limit: '50', files: 'false' });
+  qs.append('type', 'torrent');
+  if (ctx.user?.usenetEnabled) qs.append('type', 'usenet');
   const result = await fetchJson('https://api.torbox.app/v1/api/downloads/search?' + qs, {
     headers: { authorization: 'Bearer ' + ctx.user.key }, timeout: 1500,
   });
   if (result?.success === false) throw Object.assign(new Error(), {code:'PROVIDER_ERROR'});
   const rows = result?.data;
   if (!Array.isArray(rows)) throw Object.assign(new Error(), {code:'INVALID_RESPONSE'});
-  const found = rows
-    .filter(t => t?.download_type === 'torrent' && /^[a-f0-9]{40}$/i.test(t.hash) &&
-      matchesTitle(t.name, ctx.meta || {name: ctx.name}, ctx.type) &&
-      (ctx.type !== 'series' || matchesEpisode(t.name,ctx.season,ctx.episode)))
-    .map(t => ({infoHash:t.hash.toLowerCase(), title:t.name, size:Number(t.size)||0,
-      seeders:0, source:'TorBox Library', scope:'user'}));
+  const meta = ctx.meta || {name: ctx.name};
+  const found = [];
+  for (const t of rows) {
+    if (!t?.name || !matchesTitle(t.name, meta, ctx.type)) continue;
+    if (ctx.type === 'series' && !matchesEpisode(t.name, ctx.season, ctx.episode)) continue;
+    if (t.download_type === 'torrent' && /^[a-f0-9]{40}$/i.test(t.hash)) {
+      found.push({infoHash:t.hash.toLowerCase(), title:t.name, size:Number(t.size)||0,
+        seeders:0, source:'TorBox Library', scope:'user'});
+    } else if (ctx.user?.usenetEnabled && t.download_type === 'usenet' && /^[a-f0-9]{32}$/i.test(t.hash)) {
+      const nzbHash = t.hash.toLowerCase();
+      found.push({kind:'usenet', nzbHash, infoHash:nzbHash, title:t.name, size:Number(t.size)||0,
+        seeders:0, source:'TorBox Library', scope:'user', tbCached:true});
+    }
+  }
   inc('torbox_search.library_ok');
   return found;
 }
@@ -109,13 +120,17 @@ async function globalSearch(ctx) {
     qs.set('season', String(Number(ctx.season)));
     qs.set('episode', String(Number(ctx.episode)));
   }
-  const data = await fetchJson(`${BASE}/torrents/imdb_id:${ctx.imdbId}?${qs}`, {
-    headers: { authorization: `Bearer ${key}` },
-    timeout: 4000,
-  });
+  const reqOpts = { headers: { authorization: `Bearer ${key}` }, timeout: 4000 };
+  const usenetPromise = ctx.user?.usenetEnabled
+    ? fetchJson(`${BASE}/usenet/imdb_id:${ctx.imdbId}?${qs}`, reqOpts).catch(() => null)
+    : Promise.resolve(null);
+  const [data, usenetData] = await Promise.all([
+    fetchJson(`${BASE}/torrents/imdb_id:${ctx.imdbId}?${qs}`, reqOpts),
+    usenetPromise,
+  ]);
   if (data && data.success === false) throw Object.assign(new Error(), { code: 'PROVIDER_ERROR' });
   if (!Array.isArray(data?.data?.torrents)) throw Object.assign(new Error(), { code: 'INVALID_RESPONSE' });
-  return (data?.data?.torrents || [])
+  const torrents = (data?.data?.torrents || [])
     .filter((t) => t?.hash)
     .map((t) => ({
       infoHash: String(t.hash).toLowerCase(),
@@ -126,6 +141,28 @@ async function globalSearch(ctx) {
       scope: 'user',
       ...(typeof t.cached === 'boolean' ? { tbCached: t.cached } : {}),
     }));
+  const usenetRows = [];
+  if (Array.isArray(usenetData?.data?.nzbs)) {
+    for (const u of usenetData.data.nzbs) {
+      const title = String(u?.raw_title || u?.title || '').trim();
+      const nzbUrl = typeof u?.nzb === 'string' && /^https?:\/\//i.test(u.nzb) ? u.nzb.trim() : '';
+      const hash = typeof u?.hash === 'string' && /^[a-f0-9]{32}$/i.test(u.hash) ? u.hash.toLowerCase() : '';
+      if (!title || (!nzbUrl && !hash)) continue;
+      const nzbHash = nzbUrl ? registerNzb(nzbUrl, title, hash) : hash;
+      usenetRows.push({
+        kind: 'usenet',
+        nzbHash,
+        infoHash: nzbHash,
+        title,
+        size: Number(u?.size) || 0,
+        seeders: 0,
+        source: u?.tracker ? `TorBox|${u.tracker}` : 'TorBox Usenet',
+        scope: 'user',
+        ...(typeof u?.cached === 'boolean' ? { tbCached: u.cached } : {}),
+      });
+    }
+  }
+  return [...torrents, ...usenetRows];
 }
 
 export default {
