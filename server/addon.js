@@ -41,12 +41,13 @@ export async function getStreams(request) {
   // Only TorBox has the file-aware cache needed to validate a partial list
   // without re-querying the same items when more releases arrive.
   const hasTorBox = accounts(cfg).some((a) => a.provider === 'torbox' && a.providerKey);
-  const hasNewznab = hasTorBox && newznabEndpoints().length > 0;
+  const hasNewznab = hasTorBox && (newznabEndpoints().length > 0 || (cfg.userNewznab?.length || 0) > 0);
   const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
     !cfg.addons?.length && !cfg.sortOrder?.length && !hasNewznab;
   let batch = await findTorrents(type, id, {
     user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
       usenetEnabled: hasTorBox,
+      userNewznab: cfg.userNewznab || [],
       includeAioInstant: cfg.includeAioInstant && request.configToken?.startsWith('c_') },
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });

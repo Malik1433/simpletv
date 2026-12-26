@@ -153,43 +153,59 @@ export function ConfigurePage({ toast, unlockedKey = '', onUnlockKey }) {
   const [info, setInfo] = useState(null);
   const [me, setMe] = useState(null);
   const [unlocked, setUnlocked] = useState(null);
+  const [ownerEdit, setOwnerEdit] = useState(null);
+  const [ownerLoading, setOwnerLoading] = useState(() => !storedId && Boolean(sessionStorage.getItem('dc_edit_owned_id')));
 
   useEffect(() => {
     api('GET', '/info').then(setInfo).catch(() => setInfo({}));
     api('GET', '/auth/me').then(setMe).catch(() => setMe({}));
   }, []);
 
+  useEffect(() => {
+    if (storedId) return;
+    const ownedId = sessionStorage.getItem('dc_edit_owned_id');
+    if (!ownedId) return;
+    sessionStorage.removeItem('dc_edit_owned_id');
+    api('GET', `/account/configs/${ownedId}`)
+      .then((res) => setOwnerEdit({ id: ownedId, config: res.config, manifestUrl: res.manifestUrl }))
+      .catch((err) => toast?.(err.message || 'Could not load installed addon'))
+      .finally(() => setOwnerLoading(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedId]);
+
   if (storedId && !unlocked) return <Unlock id={storedId} onUnlock={setUnlocked} />;
-  if (!storedId && (info === null || me === null)) {
+  if (!storedId && (info === null || me === null || ownerLoading)) {
     return <div className="card card-narrow"><p className="hint" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', margin: 0 }}><span className="spinner" aria-hidden="true" /> Loading configurator…</p></div>;
   }
   const hasActiveAccount = Boolean(me?.subscription?.active);
-  if (!storedId && info?.subscriptionRequired && !hasActiveAccount && !unlockedKey && !info?.accessCodeRequired) {
+  if (!storedId && !ownerEdit && info?.subscriptionRequired && !hasActiveAccount && !unlockedKey && !info?.accessCodeRequired) {
     return <AccessGate me={me} onUnlockWithKey={onUnlockKey} />;
   }
 
   let draft = null;
-  if (!storedId) {
+  if (!storedId && !ownerEdit) {
     try { draft = JSON.parse(sessionStorage.getItem('dc_draft_cfg') || 'null'); } catch { draft = null; }
   }
 
   return (
     <Configure
-      key={unlocked ? 'edit' : unlockedKey || 'new'}
+      key={ownerEdit ? `own-${ownerEdit.id}` : unlocked ? 'edit' : unlockedKey || 'new'}
       toast={toast}
       info={info || {}}
       me={me || {}}
       initialKey={unlockedKey}
       storedId={unlocked ? storedId : null}
+      ownerEditId={ownerEdit?.id || null}
+      onCancelOwnerEdit={() => setOwnerEdit(null)}
       editPassword={unlocked?.editPassword || ''}
-      initialManifestUrl={unlocked?.manifestUrl || ''}
-      initial={unlocked?.config || configFromLocation() || draft || {}}
+      initialManifestUrl={ownerEdit?.manifestUrl || unlocked?.manifestUrl || ''}
+      initial={ownerEdit?.config || unlocked?.config || configFromLocation() || draft || {}}
     />
   );
 }
 
-function Configure({ toast, info, me, initialKey = '', storedId, editPassword: unlockedPassword, initialManifestUrl = '', initial }) {
-  const editing = Boolean(storedId);
+function Configure({ toast, info, me, initialKey = '', storedId, ownerEditId = null, onCancelOwnerEdit, editPassword: unlockedPassword, initialManifestUrl = '', initial }) {
+  const editing = Boolean(storedId || ownerEditId);
   const [accessCode, setAccessCode] = useState('');
   const [debridcoreKey, setDebridcoreKey] = useState(initialKey);
   const [editPassword, setEditPassword] = useState('');
@@ -254,11 +270,17 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     proxyPassword: initial.proxyPassword || '',
     useStremThruCache: initial.useStremThruCache === undefined ? !editing : Boolean(initial.useStremThruCache),
     enableCatalog: Boolean(initial.enableCatalog),
+    enableDiscoveryCatalogs: Boolean(initial.enableDiscoveryCatalogs),
     sortOrder: initial.sortOrder || [],
     nameTemplate: initial.nameTemplate || '',
     titleTemplate: initial.titleTemplate || '',
     addons: (initial.addons || []).join('\n'),
   }));
+  const [userNewznab, setUserNewznab] = useState(() =>
+    Array.isArray(initial.userNewznab)
+      ? initial.userNewznab.map((r) => ({ name: r?.name || '', url: r?.url || '', apiKey: r?.apiKey || '' }))
+      : [],
+  );
   const [extras, setExtras] = useState(() => [0, 1].map((i) => ({ provider: initial.extraProviders?.[i]?.provider || '', providerKey: initial.extraProviders?.[i]?.providerKey || '' })));
   const [preset, setPreset] = useState(initial.preset && presetById(initial.preset) ? initial.preset : '');
   const [presetUndo, setPresetUndo] = useState(null);
@@ -575,14 +597,16 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       proxyPassword: adv.proxyPassword,
       useStremThruCache: !isP2P && adv.useStremThruCache,
       enableCatalog: !isP2P && adv.enableCatalog,
+      enableDiscoveryCatalogs: Boolean(adv.enableDiscoveryCatalogs),
       sortOrder: adv.sortOrder,
       nameTemplate: adv.nameTemplate,
       titleTemplate: adv.titleTemplate,
       addons: adv.addons.split('\n').map((x) => x.trim()).filter(Boolean),
+      userNewznab: userNewznab.filter((r) => r.url.trim()).map((r) => ({ name: r.name.trim(), url: r.url.trim(), apiKey: r.apiKey.trim() })),
       extraProviders: isP2P ? [] : extras.filter((e) => e.provider && e.provider !== 'p2p' && e.providerKey.trim()).map((e) => ({ provider: e.provider, providerKey: e.providerKey.trim() })),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [provider, isP2P, providerKey, disableUncached, verifyTracks, includeAioInstant, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, extras],
+    [provider, isP2P, providerKey, disableUncached, verifyTracks, includeAioInstant, maxSize, maxReturn, resOrder, resOn, excluded, langs, langPriority, langFirst, hideLineAudio, preset, adv, userNewznab, extras],
   );
 
   const applyFormatterPreset = (fp) => {
@@ -597,6 +621,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     delete safe.providerKey;
     delete safe.proxyPassword;
     delete safe.extraProviders;
+    delete safe.userNewznab;
     const blob = new Blob([JSON.stringify(safe, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -655,6 +680,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
           proxyUrl: typeof parsed.proxyUrl === 'string' ? parsed.proxyUrl : prev.proxyUrl,
           useStremThruCache: typeof parsed.useStremThruCache === 'boolean' ? parsed.useStremThruCache : prev.useStremThruCache,
           enableCatalog: typeof parsed.enableCatalog === 'boolean' ? parsed.enableCatalog : prev.enableCatalog,
+          enableDiscoveryCatalogs: typeof parsed.enableDiscoveryCatalogs === 'boolean' ? parsed.enableDiscoveryCatalogs : prev.enableDiscoveryCatalogs,
           sortOrder: Array.isArray(parsed.sortOrder) ? parsed.sortOrder : prev.sortOrder,
           nameTemplate: typeof parsed.nameTemplate === 'string' ? parsed.nameTemplate : prev.nameTemplate,
           titleTemplate: typeof parsed.titleTemplate === 'string' ? parsed.titleTemplate : prev.titleTemplate,
@@ -680,6 +706,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     : addonLines.some((u) => !/^https:\/\/.+\..+/i.test(u))
       ? 'Each addon URL must start with https://'
       : '';
+  const userNewznabErr = userNewznab.some((r) => r.url.trim() && !/^https:\/\/.+\..+/i.test(r.url.trim()))
+    ? 'Each Newznab indexer URL must start with https://'
+    : '';
 
   const hasActiveAccount = Boolean(me?.subscription?.active);
   const needsSubOrKey = Boolean(!editing && info.subscriptionRequired && !hasActiveAccount && !info.accessCodeRequired);
@@ -697,14 +726,14 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
   const sizeRangeErr = !minSizeErr && !maxSizeErr && adv.minSize && maxSize && Number(adv.minSize) > Number(maxSize) ? 'Minimum size cannot exceed maximum size.' : '';
   const missingBackupIdx = isP2P ? -1 : extras.findIndex((e) => e.provider && !e.providerKey.trim());
   const backupErr = missingBackupIdx >= 0 ? `Enter an API key for backup account ${missingBackupIdx + 1} (or set it to None).` : '';
-  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || noResolutions || allQualitiesExcluded || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
-  const hasAdvancedError = Boolean(noResolutions || allQualitiesExcluded || reqRegexErr || excRegexErr || addonsErr || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
+  const hasFieldErrors = Boolean(editPwErr || reqRegexErr || excRegexErr || addonsErr || userNewznabErr || noResolutions || allQualitiesExcluded || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
+  const hasAdvancedError = Boolean(noResolutions || allQualitiesExcluded || reqRegexErr || excRegexErr || addonsErr || userNewznabErr || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr || minSeedersErr || minSizeErr || sizeRangeErr || backupErr);
   const showAdvanced = advanced || hasAdvancedError;
 
   useEffect(() => {
     if (editing) return;
     try {
-      const { providerKey: _pk, proxyPassword: _pp, extraProviders: _ep, ...safeDraft } = config;
+      const { providerKey: _pk, proxyPassword: _pp, extraProviders: _ep, userNewznab: _un, ...safeDraft } = config;
       sessionStorage.setItem('dc_draft_cfg', JSON.stringify(safeDraft));
     } catch { /* ignore storage quota */ }
   }, [editing, config]);
@@ -720,7 +749,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
       : editPwErr || maxSizeErr || maxSizeEpErr || maxReturnErr || maxTotalErr || proxyUrlErr
         || (allQualitiesExcluded ? 'Uncheck at least one quality under Exclude Quality.' : '')
         || (noResolutions ? 'Select at least one resolution in Advanced settings.' : '')
-        || minSeedersErr || minSizeErr || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr
+        || minSeedersErr || minSizeErr || sizeRangeErr || reqRegexErr || excRegexErr || backupErr || addonsErr || userNewznabErr
         || (!editing && info.accessCodeRequired && !accessCode.trim() ? 'Enter your access code.' : '')
         || (needsSubOrKey && !debridcoreKey.trim() ? 'Sign in or enter your DebridCore API key.' : '');
 
@@ -752,7 +781,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     setBusy(true);
     setApiError('');
     try {
-      const { manifestUrl } = await api('PUT', `/config/${storedId}`, { config, editPassword: unlockedPassword });
+      const { manifestUrl } = ownerEditId
+        ? await api('PUT', `/account/configs/${ownerEditId}`, { config })
+        : await api('PUT', `/config/${storedId}`, { config, editPassword: unlockedPassword });
       if (manifestUrl) setInstall({ sig, url: manifestUrl });
       toast('Saved. Stremio uses the new settings on the next search.');
     } catch (err) {
@@ -766,8 +797,14 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
     if (!confirmDelete) return setConfirmDelete(true);
     setBusy(true);
     try {
-      await api('DELETE', `/config/${storedId}`, { editPassword: unlockedPassword });
-      window.location.href = '/configure';
+      if (ownerEditId) {
+        await api('DELETE', `/account/configs/${ownerEditId}`);
+        onCancelOwnerEdit?.();
+        window.location.hash = 'account';
+      } else {
+        await api('DELETE', `/config/${storedId}`, { editPassword: unlockedPassword });
+        window.location.href = '/configure';
+      }
     } catch (err) {
       setApiError(err.message);
       setBusy(false);
@@ -852,10 +889,18 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 : 'Pick your debrid service, choose a quick preset, then install in Stremio.'}
             </p>
           </div>
-          {editing && (
+          {ownerEditId && onCancelOwnerEdit ? (
+            <button type="button" className="btn btn-ghost" style={{ width: 'auto' }} onClick={onCancelOwnerEdit}>Cancel / New install</button>
+          ) : editing && (
             <a href="/configure" className="btn btn-ghost" style={{ width: 'auto' }}>New install</a>
           )}
         </div>
+
+        {ownerEditId && (
+          <div className="notice" role="status" style={{ marginBottom: '1rem' }}>
+            <strong>Live edit mode:</strong> Saving updates your installed Stremio / DebridXtream addon immediately — no reinstall needed.
+          </div>
+        )}
 
         <form id="config-form" className="form" noValidate onSubmit={submitForm}>
           <div className="field">
@@ -879,7 +924,9 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
 
           {isP2P ? (
             <div className="field">
-              <span className="label">Direct P2P Mode</span>
+              <div className="notice" role="alert">
+                <strong>Privacy &amp; IP warning (Germany / EU):</strong> Direct P2P exposes your real IP address in BitTorrent swarms and can cause copyright notices (<i>Abmahnung</i>) without a VPN. Use <b>TorBox</b> or another debrid service for private HTTPS streaming.
+              </div>
               <span className="hint">Direct P2P streams play via BitTorrent in Stremio — no debrid key needed.</span>
             </div>
           ) : (
@@ -1314,12 +1361,32 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                     </div>
                   )}
                   <div className="field-tight">
+                    <Check id="enableDiscoveryCatalogs" checked={adv.enableDiscoveryCatalogs} onChange={(on) => setA('enableDiscoveryCatalogs')(on)}>
+                      Enable DebridCore Discovery Catalogs (Trending &amp; New Movies/Series)
+                    </Check>
+                    <span className="hint">Adds 4 browsable Stremio Discover rows powered by DebridCore (Trending Movies, Trending Series, New Movies, New Series).</span>
+                  </div>
+                  <div className="field-tight">
                     <label className="label" htmlFor="proxyType">Stream proxy (multi-IP protection)</label>
+                    <div className="chips" style={{ marginBottom: '0.25rem' }}>
+                      <button type="button" className={`chip${adv.proxyType === 'mediaflow' ? ' chip-on' : ''}`} onClick={() => setA('proxyType')('mediaflow')}>MediaFlow Preset</button>
+                      <button type="button" className={`chip${adv.proxyType === 'stremthru' ? ' chip-on' : ''}`} onClick={() => setA('proxyType')('stremthru')}>StremThru Preset</button>
+                      {adv.proxyType && (
+                        <button type="button" className="chip" onClick={() => { setA('proxyType')(''); setA('proxyUrl')(''); setA('proxyPassword')(''); }}>Clear</button>
+                      )}
+                    </div>
                     <select id="proxyType" className="select" value={adv.proxyType} onChange={(e) => setA('proxyType')(e.target.value)}>
                       <option value="">None</option>
                       <option value="mediaflow">MediaFlow Proxy</option>
                       <option value="stremthru">StremThru Proxy</option>
                     </select>
+                    <span className="hint">
+                      {adv.proxyType === 'mediaflow'
+                        ? 'Expected URL: https://mediaflow.example.com (wraps streams via /proxy/stream?d=...).'
+                        : adv.proxyType === 'stremthru'
+                          ? 'Expected URL: https://stremthru.example.com (wraps streams via /v0/proxy?url=...).'
+                          : 'Use MediaFlow or StremThru Proxy when sharing one debrid account across multiple IPs/devices.'}
+                    </span>
                   </div>
                   {adv.proxyType && (
                     <>
@@ -1350,7 +1417,7 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                 </div>
               </details>
 
-              <details className="adv-group" open={Boolean(addonsErr || backupErr) || undefined}>
+              <details className="adv-group" open={Boolean(addonsErr || backupErr || userNewznabErr) || undefined}>
                 <summary>Stream Text, Backup Debrid &amp; Addons</summary>
                 <div className="adv-group-body">
                   <div className="field-tight">
@@ -1426,6 +1493,67 @@ function Configure({ toast, info, me, initialKey = '', storedId, editPassword: u
                         </div>
                       ))}
                       {backupErr && <p id="backup_err" className="err" role="alert">{backupErr}</p>}
+                    </div>
+                  )}
+
+                  {(provider === 'torbox' || extras.some((e) => e.provider === 'torbox')) && (
+                    <div className="field-tight">
+                      <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+                        <span className="label">Your Usenet Indexers (BYO Newznab — TorBox Pro)</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ width: 'auto', height: '1.85rem', fontSize: '0.78rem' }}
+                          disabled={userNewznab.length >= 5}
+                          onClick={() => setUserNewznab((rows) => (rows.length >= 5 ? rows : [...rows, { name: '', url: '', apiKey: '' }]))}
+                        >
+                          + Add Newznab
+                        </button>
+                      </div>
+                      <span className="hint">Optional personal Newznab indexers (e.g. NZBFinder, altHUB, NZBGeek). Encrypted on server, never exported in JSON, and searched only for your account.</span>
+                      {userNewznab.map((row, idx) => (
+                        <div key={`byo-nzb-${idx}`} className="row row-stack-sm" style={{ gap: '0.5rem', alignItems: 'end', marginTop: '0.4rem' }}>
+                          <div className="field-tight" style={{ flex: '0 0 8rem' }}>
+                            <label className="label" htmlFor={`user_nzb_name_${idx}`}>Name</label>
+                            <input
+                              id={`user_nzb_name_${idx}`}
+                              className="input"
+                              placeholder="NZBFinder"
+                              value={row.name}
+                              onChange={(e) => setUserNewznab((rows) => rows.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                            />
+                          </div>
+                          <div className="field-tight" style={{ flex: 2 }}>
+                            <label className="label" htmlFor={`user_nzb_url_${idx}`}>HTTPS API URL</label>
+                            <input
+                              id={`user_nzb_url_${idx}`}
+                              className="input"
+                              type="url"
+                              placeholder="https://nzbfinder.ws/api"
+                              value={row.url}
+                              onChange={(e) => setUserNewznab((rows) => rows.map((r, i) => (i === idx ? { ...r, url: e.target.value } : r)))}
+                            />
+                          </div>
+                          <div className="field-tight" style={{ flex: 1 }}>
+                            <label className="label" htmlFor={`user_nzb_key_${idx}`}>API Key</label>
+                            <SecretInput
+                              id={`user_nzb_key_${idx}`}
+                              placeholder="Indexer API key"
+                              value={row.apiKey}
+                              onChange={(e) => setUserNewznab((rows) => rows.map((r, i) => (i === idx ? { ...r, apiKey: e.target.value } : r)))}
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ width: 'auto' }}
+                            onClick={() => setUserNewznab((rows) => rows.filter((_, i) => i !== idx))}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                      {userNewznabErr && <p id="user_newznab_err" className="err" role="alert">{userNewznabErr}</p>}
                     </div>
                   )}
 

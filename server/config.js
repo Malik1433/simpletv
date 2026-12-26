@@ -34,6 +34,7 @@ export const PROXY_TYPES = ['mediaflow', 'stremthru'];
 export const SORT_KEYS = ['resolution', 'language', 'cached', 'quality', 'hdr', 'audio', 'episode', 'seeders', 'size'];
 export const MAX_ADDONS = 5;
 export const MAX_EXTRA_PROVIDERS = 2;
+export const MAX_USER_NEWZNAB = 5;
 
 const strList = (v, { max = 20, len = 40 } = {}) =>
   (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [])
@@ -137,14 +138,33 @@ export function normalizeConfig(raw = {}) {
     proxyPassword: text(raw.proxyPassword, 120),
     useStremThruCache: Boolean(raw.useStremThruCache),
     enableCatalog: Boolean(raw.enableCatalog),
+    enableDiscoveryCatalogs: Boolean(raw.enableDiscoveryCatalogs),
     sortOrder: subset(raw.sortOrder, SORT_KEYS),
     nameTemplate: text(raw.nameTemplate, 300),
     titleTemplate: text(raw.titleTemplate, 600),
     addons: (Array.isArray(raw.addons) ? raw.addons : []).map(addonBase).filter(Boolean).slice(0, MAX_ADDONS),
+    userNewznab: normalizeUserNewznab(raw.userNewznab),
     // Backup debrid accounts (Phase 5): a torrent cached on any of them plays from there.
     extraProviders: normalizeExtras(raw.extraProviders, provider),
     ...(raw.ownerUserId && /^u_[A-Za-z0-9_-]{8,32}$/.test(raw.ownerUserId) ? { ownerUserId: raw.ownerUserId } : {}),
   };
+}
+
+function normalizeUserNewznab(list) {
+  const seen = new Set();
+  const out = [];
+  for (const e of Array.isArray(list) ? list : []) {
+    const url = safeHttpUrl(e?.url).slice(0, 200);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    out.push({
+      name: String(e?.name || '').trim().slice(0, 40),
+      url,
+      apiKey: String(e?.apiKey || '').trim().slice(0, 120),
+    });
+    if (out.length >= MAX_USER_NEWZNAB) break;
+  }
+  return out;
 }
 
 function normalizeExtras(list, primary) {

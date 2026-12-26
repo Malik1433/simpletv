@@ -22,10 +22,26 @@ export function Account({ toast, unlockedKey, onUnlockKey }) {
   const [deletePw, setDeletePw] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [privacyError, setPrivacyError] = useState('');
+  const [configs, setConfigs] = useState([]);
+  const [confirmRevokeId, setConfirmRevokeId] = useState(null);
+  const [revokeBusyId, setRevokeBusyId] = useState(null);
+
+  const loadConfigs = () => {
+    api('GET', '/account/configs')
+      .then((d) => setConfigs(Array.isArray(d?.configs) ? d.configs : []))
+      .catch(() => setConfigs([]));
+  };
 
   useEffect(() => {
     api('GET', '/auth/me')
-      .then((d) => setMe(d?.user ? d : null))
+      .then((d) => {
+        if (d?.user) {
+          setMe(d);
+          loadConfigs();
+        } else {
+          setMe(null);
+        }
+      })
       .catch(() => setMe(null))
       .finally(() => setLoading(false));
   }, []);
@@ -54,11 +70,35 @@ export function Account({ toast, unlockedKey, onUnlockKey }) {
       const data = await api('POST', mode === 'register' ? '/auth/register' : '/auth/login', { email: email.trim(), password });
       setMe(data);
       if (data.apiKey) setRawKey(data.apiKey);
+      loadConfigs();
       toast(mode === 'register' ? 'Account created' : 'Signed in');
     } catch (err) {
       setError(err.message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const editOwnedConfig = (id) => {
+    sessionStorage.setItem('dc_edit_owned_id', id);
+    window.location.hash = 'configure';
+  };
+
+  const revokeConfig = async (id) => {
+    if (confirmRevokeId !== id) {
+      setConfirmRevokeId(id);
+      return;
+    }
+    setRevokeBusyId(id);
+    try {
+      await api('DELETE', `/account/configs/${id}`);
+      setConfigs((list) => list.filter((c) => c.id !== id));
+      setConfirmRevokeId(null);
+      toast('Addon install revoked');
+    } catch (err) {
+      toast(err.message || 'Could not revoke install');
+    } finally {
+      setRevokeBusyId(null);
     }
   };
 
@@ -123,8 +163,10 @@ export function Account({ toast, unlockedKey, onUnlockKey }) {
     onUnlockKey?.('');
     sessionStorage.removeItem('dc_draft_cfg');
     sessionStorage.removeItem('dc_pending_plan');
+    sessionStorage.removeItem('dc_edit_owned_id');
     setMe(null);
     setRawKey('');
+    setConfigs([]);
     toast('Signed out');
   };
 
@@ -370,6 +412,59 @@ export function Account({ toast, unlockedKey, onUnlockKey }) {
                 <a href="#configure" className="btn">Configure addon</a>
               ))}
             </div>
+          </div>
+
+          <div className="field" style={{ borderTopWidth: '1px', paddingTop: '1rem' }}>
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem' }}>
+              <h2 className="label label-lg" style={{ margin: 0 }}>My Installed Addons (Live Edit)</h2>
+              <span className="badge">{configs.length}</span>
+            </div>
+            <p className="hint" style={{ margin: 0 }}>
+              Edit your filters, languages, catalogs, or BYO Usenet indexers here and Stremio / DebridXtream updates automatically — no reinstall needed.
+            </p>
+            {configs.length === 0 ? (
+              <p className="hint" style={{ margin: 0 }}>No saved installs yet. Create one in <a href="#configure">Configure</a>.</p>
+            ) : (
+              <div className="form" style={{ gap: '0.5rem' }}>
+                {configs.map((c) => (
+                  <div key={c.id} className="key-box" style={{ flexWrap: 'wrap', gap: '0.5rem', justifyContent: 'space-between' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.15rem' }}>
+                      <div className="row" style={{ gap: '0.4rem', flexWrap: 'wrap' }}>
+                        <code style={{ fontWeight: 600 }}>{(c.provider || 'addon').toUpperCase()}</code>
+                        {c.disableUncached && <span className="badge badge-ok">Cached only</span>}
+                        {c.userNewznabCount > 0 && <span className="badge">{c.userNewznabCount} BYO NZB</span>}
+                        {c.enableDiscoveryCatalogs && <span className="badge">Catalogs</span>}
+                      </div>
+                      <span className="hint" style={{ margin: 0 }}>
+                        {c.preferredLang?.length ? c.preferredLang.slice(0, 4).join(', ') : 'Default languages'} · Updated {new Date(c.updatedAt).toLocaleDateString()}
+                      </span>
+                    </div>
+                    <div className="row" style={{ gap: '0.35rem', flexWrap: 'wrap' }}>
+                      <button type="button" className="btn btn-blue" style={{ width: 'auto', height: '2rem', fontSize: '0.8rem' }} onClick={() => editOwnedConfig(c.id)}>
+                        Edit live
+                      </button>
+                      <button type="button" className="btn btn-ghost" style={{ width: 'auto', height: '2rem', fontSize: '0.8rem' }} onClick={() => copyKey(c.manifestUrl)}>
+                        Copy link
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn ${confirmRevokeId === c.id ? 'btn-danger' : 'btn-ghost'}`}
+                        style={{ width: 'auto', height: '2rem', fontSize: '0.8rem' }}
+                        disabled={revokeBusyId === c.id}
+                        onClick={() => revokeConfig(c.id)}
+                      >
+                        {revokeBusyId === c.id ? 'Revoking…' : confirmRevokeId === c.id ? 'Confirm revoke' : 'Revoke'}
+                      </button>
+                      {confirmRevokeId === c.id && (
+                        <button type="button" className="btn btn-ghost" style={{ width: 'auto', height: '2rem', fontSize: '0.8rem' }} onClick={() => setConfirmRevokeId(null)}>
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <form className="field" onSubmit={redeem}>

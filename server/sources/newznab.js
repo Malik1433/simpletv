@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import { HOUR, decodeXml as decode } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
+import { assertPublicUrl } from '../ssrf.js';
 
 const REGISTRY_TTL = 6 * HOUR;
 const REGISTRY_MAX = 10_000;
@@ -121,7 +122,7 @@ function withApiKey(rawUrl, apiKey) {
   }
 }
 
-export function newznabEndpoints() {
+export function newznabEndpoints(userList = []) {
   const out = [];
   const seen = new Set();
   for (const raw of String(process.env.NEWZNAB_URLS || '').split(',')) {
@@ -130,7 +131,7 @@ export function newznabEndpoints() {
     seen.add(clean);
     let host = 'Newznab';
     try { host = new URL(clean).hostname; } catch { /* ignore */ }
-    out.push({ url: clean, name: `Usenet|${host}` });
+    out.push({ url: clean, name: `Usenet|${host}`, trusted: true });
   }
   const stored = getIndexersRuntimeConfig().newznab || [];
   for (const entry of stored) {
@@ -138,17 +139,29 @@ export function newznabEndpoints() {
     const url = withApiKey(entry.url, entry.apiKey);
     if (seen.has(url)) continue;
     seen.add(url);
-    out.push({ url, name: entry.name ? `Usenet|${entry.name}` : 'Usenet' });
+    out.push({ url, name: entry.name ? `Usenet|${entry.name}` : 'Usenet', trusted: true });
+  }
+  for (const entry of Array.isArray(userList) ? userList : []) {
+    if (!entry?.url || !/^https?:\/\//i.test(entry.url)) continue;
+    const url = withApiKey(entry.url, entry.apiKey);
+    if (seen.has(url)) continue;
+    seen.add(url);
+    let label = entry.name ? `Usenet|${entry.name}` : '';
+    if (!label) {
+      try { label = `Usenet|${new URL(entry.url).hostname}`; } catch { label = 'Usenet'; }
+    }
+    out.push({ url, name: label, trusted: false });
   }
   return out;
 }
 
-async function query(endpoint, params) {
+async function query(endpoint, params, { trusted = true } = {}) {
   const url = new URL(endpoint);
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
   }
   const key = url.toString();
+  if (!trusted) await assertPublicUrl(key);
   const hit = responseCache.get(key);
   if (hit && hit.exp > Date.now()) return hit.value;
   const ctrl = new AbortController();
@@ -156,8 +169,10 @@ async function query(endpoint, params) {
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
+      ...(trusted ? {} : { redirect: 'manual' }),
       headers: { accept: 'application/rss+xml, application/xml, text/xml' },
     });
+    if (!trusted && res.status >= 300 && res.status < 400) throw new Error('Newznab redirects not allowed');
     // Never include the URL (which carries apikey) in thrown error messages.
     if (!res.ok) throw new Error(`Newznab HTTP ${res.status}`);
     const text = await res.text();
@@ -183,21 +198,22 @@ export default {
   tasks: (ctx) => {
     if (!ctx.user?.usenetEnabled) return [];
     const imdbDigits = String(ctx.imdbId || '').replace(/^tt/i, '');
-    return newznabEndpoints().map(({ url: ep, name }) => ({
+    return newznabEndpoints(ctx.user?.userNewznab || []).map(({ url: ep, name, trusted }) => ({
       label: `newznab:${hostLabel(ep)}`,
       run: async () => {
+        const qOpts = { trusted };
         if (ctx.type === 'movie') {
           const byId = imdbDigits
-            ? parseNewznab(await query(ep, { t: 'movie', imdbid: imdbDigits }), name, { byImdb: true })
+            ? parseNewznab(await query(ep, { t: 'movie', imdbid: imdbDigits }, qOpts), name, { byImdb: true })
             : [];
           if (byId.length) return byId;
           const q = ctx.movieQueries?.[0] || ctx.name;
-          return q ? parseNewznab(await query(ep, { t: 'search', q }), name) : [];
+          return q ? parseNewznab(await query(ep, { t: 'search', q }, qOpts), name) : [];
         }
         if (imdbDigits) {
           const [epXml, seasonXml] = await Promise.all([
-            query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season), ep: Number(ctx.episode) }),
-            query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season) }).catch(() => ''),
+            query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season), ep: Number(ctx.episode) }, qOpts),
+            query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season) }, qOpts).catch(() => ''),
           ]);
           const byId = [
             ...parseNewznab(epXml, name, { byImdb: true }),
@@ -206,7 +222,7 @@ export default {
           if (byId.length) return byId;
         }
         return ctx.episodeQuery
-          ? parseNewznab(await query(ep, { t: 'tvsearch', q: ctx.episodeQuery }), name)
+          ? parseNewznab(await query(ep, { t: 'tvsearch', q: ctx.episodeQuery }, qOpts), name)
           : [];
       },
     }));

@@ -26,8 +26,10 @@ import { maskKey } from './secure-config.js';
 import { wrapProxyUrl } from './proxy.js';
 import { formatSize } from './parse.js';
 import {
-  resolveConfig, accessPolicy, checkAccessCode, createStoredConfig, readForEdit, updateStoredConfig, revokeStoredConfig, ConfigError,
+  resolveConfig, accessPolicy, checkAccessCode, createStoredConfig, readForEdit, updateStoredConfig, revokeStoredConfig,
+  listUserConfigs, readOwnedConfig, updateOwnedConfig, revokeOwnedConfig, ConfigError,
 } from './config-store.js';
+import { DISCOVERY_CATALOGS, isDiscoveryCatalog, fetchDiscoveryCatalog } from './catalogs.js';
 import {
   PLANS, AuthError, subscriptionRequired, formatSubscription, sessionCookieHeader,
   registerUser, loginUser, getSessionUser, logoutUser, rotateApiKey, verifyApiKey, isUserActive,
@@ -41,20 +43,43 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST = path.resolve(__dirname, '../web/dist');
 const PORT = Number(process.env.PORT) || 7000;
+const HOST = process.env.HOST || '0.0.0.0';
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
 
+function subscriptionBlocked(resolved) {
+  if (!subscriptionRequired()) return false;
+  if (!resolved?.stored) return true;
+  if (resolved.cfg?.ownerUserId && !isUserActive(resolved.cfg.ownerUserId)) return true;
+  return false;
+}
+
+function maskConfigForClient(cfg) {
+  return {
+    ...cfg,
+    providerKey: maskKey(cfg.providerKey),
+    proxyPassword: maskKey(cfg.proxyPassword),
+    extraProviders: (cfg.extraProviders || []).map((e) => ({ ...e, providerKey: maskKey(e.providerKey) })),
+    userNewznab: (cfg.userNewznab || []).map((e) => ({ ...e, apiKey: maskKey(e.apiKey) })),
+  };
+}
+
 export function manifest(configured, cfg = null) {
-  const showCatalog = Boolean(configured && cfg?.enableCatalog && cfg.provider !== 'p2p');
+  const showLibrary = Boolean(configured && cfg?.enableCatalog && cfg.provider !== 'p2p');
+  const showDiscovery = Boolean(configured && cfg?.enableDiscoveryCatalogs);
+  const catalogs = [];
+  if (showLibrary) catalogs.push({ type: 'other', id: 'debridcore-library', name: 'DebridCore Library' });
+  if (showDiscovery) catalogs.push(...DISCOVERY_CATALOGS);
+  const hasCatalogs = catalogs.length > 0;
   return {
     id: 'community.debridcore',
     version: pkg.version,
     name: 'DebridCore',
     description: 'Movies & series from public torrent indexes, streamed through your debrid service (Real-Debrid, AllDebrid, Premiumize, TorBox, Debrid-Link, EasyDebrid, Offcloud) or Direct P2P.',
     logo: `${process.env.PUBLIC_URL || ''}/logo.svg`,
-    resources: showCatalog ? ['stream', 'catalog'] : ['stream'],
-    types: showCatalog ? ['movie', 'series', 'other'] : ['movie', 'series'],
-    idPrefixes: showCatalog ? ['tt', 'kitsu', 'dc:'] : ['tt', 'kitsu'],
-    catalogs: showCatalog ? [{ type: 'other', id: 'debridcore-library', name: 'DebridCore Library' }] : [],
+    resources: hasCatalogs ? ['stream', 'catalog'] : ['stream'],
+    types: showLibrary ? ['movie', 'series', 'other'] : ['movie', 'series'],
+    idPrefixes: showLibrary ? ['tt', 'kitsu', 'dc:'] : ['tt', 'kitsu'],
+    catalogs,
     behaviorHints: { configurable: true, configurationRequired: !configured },
   };
 }
@@ -88,16 +113,22 @@ const usable = (token) => {
   return r && isUsable(r.cfg) ? r : null;
 };
 
-app.get('/health', openCors, (_req, res) => {
+function buildHealthSnapshot() {
   let db = 'ok';
+  let activeConfigs = 0;
+  let dbSizeBytes = 0;
   try {
     const d = getDbSafe();
     if (!d) throw new Error('no db');
     d.raw.prepare('SELECT 1').get();
+    activeConfigs = d.configs.count();
+    const dbPath = process.env.DB_PATH || 'data/simpletv.db';
+    if (dbPath !== ':memory:' && fs.existsSync(dbPath)) {
+      dbSizeBytes = fs.statSync(dbPath).size;
+    }
   } catch {
     db = 'error';
   }
-  // Per-source health from the request counters: ok / degraded (>30% failing) / down (>80%).
   const snap = snapshot();
   const sources = {};
   for (const [name, n] of Object.entries(snap.counters)) {
@@ -124,11 +155,39 @@ app.get('/health', openCors, (_req, res) => {
   for (const [id, state] of Object.entries(hostGuardSnapshot())) {
     sources[id] = { ...(sources[id] || { ok: 0, fail: 0, status: 'degraded' }), ...state };
   }
-  res.set('cache-control', 'no-store').json({ ok: true, version: pkg.version, uptimeSec: snap.uptimeSec, db, sources });
+  return {
+    ok: true,
+    version: pkg.version,
+    uptimeSec: snap.uptimeSec,
+    db,
+    sources,
+    stats: {
+      streamRequests: snap.counters['stream.requests'] || 0,
+      streamResults: snap.counters['stream.results'] || 0,
+      cachedResults: snap.counters['stream.cached_results'] || 0,
+      resolveOk: snap.counters['resolve.ok'] || 0,
+      resolveErrors: snap.counters['resolve.errors'] || 0,
+      activeConfigs,
+      dbSizeBytes,
+    },
+  };
+}
+
+app.get('/health', openCors, (_req, res) => {
+  const { ok, version, uptimeSec, db, sources } = buildHealthSnapshot();
+  res.set('cache-control', 'no-store').json({ ok, version, uptimeSec, db, sources });
 });
 
 app.get('/metrics', (req, res) => {
-  if (accessPolicy().required && !checkAccessCode(req.query.code)) return res.status(403).json({ error: 'access code required' });
+  if (process.env.ADMIN_SECRET) {
+    try {
+      checkAdminSecret(req);
+    } catch (err) {
+      return res.status(err.status || 401).json({ error: err.message || 'Admin secret required' });
+    }
+  } else if (accessPolicy().required && !checkAccessCode(req.query.code)) {
+    return res.status(403).json({ error: 'access code required' });
+  }
   res.set('cache-control', 'no-store').json(snapshot());
 });
 
@@ -295,6 +354,42 @@ api.post('/billing/checkout', async (req, res, next) => {
   }
 });
 
+api.get('/account/configs', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  const configs = listUserConfigs(session.userId).map((c) => ({
+    ...c,
+    manifestUrl: `${baseUrl(req)}/${c.id}/manifest.json`,
+  }));
+  res.set('cache-control', 'private, no-store').json({ configs });
+});
+
+api.get('/account/configs/:id', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  const cfg = readOwnedConfig(req.params.id, session.userId);
+  res.set('cache-control', 'private, no-store').json({
+    manifestUrl: `${baseUrl(req)}/${req.params.id}/manifest.json`,
+    config: maskConfigForClient(cfg),
+  });
+});
+
+api.put('/account/configs/:id', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  const { id, token } = updateOwnedConfig(req.params.id, req.body?.config || {}, session.userId);
+  inc('config.updated');
+  res.json({ id, token, manifestUrl: `${baseUrl(req)}/${id}/manifest.json` });
+});
+
+api.delete('/account/configs/:id', (req, res) => {
+  const session = getSessionUser(req);
+  if (!session) throw new AuthError('Sign in first.', 401);
+  revokeOwnedConfig(req.params.id, session.userId);
+  inc('config.revoked');
+  res.status(204).end();
+});
+
 api.get('/admin/overview', authLimit, (req, res) => {
   checkAdminSecret(req);
   const db = getDb();
@@ -304,6 +399,7 @@ api.get('/admin/overview', authLimit, (req, res) => {
     events: db.paymentEvents.listRecent(30),
     payments: { nowpayments: getNowPaymentsPublicStatus(baseUrl(req)) },
     indexers: getIndexersPublicStatus(),
+    health: buildHealthSnapshot(),
   });
 });
 
@@ -364,12 +460,7 @@ api.post('/config/:id/read', configAuthLimit, (req, res) => {
   const cfg = readForEdit(req.params.id, req.body?.editPassword);
   res.json({
     manifestUrl: `${baseUrl(req)}/${req.params.id}/manifest.json`,
-    config: {
-      ...cfg,
-      providerKey: maskKey(cfg.providerKey),
-      proxyPassword: maskKey(cfg.proxyPassword),
-      extraProviders: (cfg.extraProviders || []).map((e) => ({ ...e, providerKey: maskKey(e.providerKey) })),
-    },
+    config: maskConfigForClient(cfg),
   });
 });
 
@@ -401,11 +492,19 @@ const RESOLVE_TTL = 10 * 60_000;
 
 app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.json'], openCors, ipLimit({ name: 'catalog', capacity: 30, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
-  if (!resolved || req.params.id !== 'debridcore-library' || !resolved.cfg.enableCatalog || resolved.cfg.provider === 'p2p') {
-    return res.json({ metas: [] });
-  }
-  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+  if (!resolved) return res.json({ metas: [] });
+  if (subscriptionBlocked(resolved)) {
     return res.set('cache-control', 'private, no-store').json({ metas: [] });
+  }
+  if (isDiscoveryCatalog(req.params.id)) {
+    if (!resolved.cfg.enableDiscoveryCatalogs) return res.json({ metas: [] });
+    const skipMatch = String(req.params.extra || '').match(/(?:^|&)skip=(\d+)/);
+    const skip = skipMatch ? Number(skipMatch[1]) : 0;
+    const out = await fetchDiscoveryCatalog(req.params.id, { skip });
+    return res.set('cache-control', 'private, max-age=300').json(out);
+  }
+  if (req.params.id !== 'debridcore-library' || !resolved.cfg.enableCatalog || resolved.cfg.provider === 'p2p') {
+    return res.json({ metas: [] });
   }
   try {
     const provider = getProvider(resolved.cfg.provider, resolved.cfg.providerKey);
@@ -426,7 +525,7 @@ app.get(['/:config/catalog/:type/:id.json', '/:config/catalog/:type/:id/:extra.j
 app.get('/:config/stream/:type/:id.json', openCors, ipLimit({ name: 'stream', capacity: 60, perMs: 60_000 }), async (req, res) => {
   const resolved = usable(req.params.config);
   if (!resolved) return res.json({ streams: [] });
-  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+  if (subscriptionBlocked(resolved)) {
     return res.set('cache-control', 'private, no-store').json({
       streams: [{
         name: 'DebridCore\n[Expired]',
@@ -501,7 +600,7 @@ async function resolveHandler(req, res, cachedOnly) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
   if (!resolved || !/^[a-f0-9]{40}$/i.test(hash)) return res.status(400).send('Bad request');
-  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+  if (subscriptionBlocked(resolved)) {
     return res.status(403).set('cache-control', 'private, no-store').send('Subscription expired');
   }
   // ?p=N picks a backup debrid account (0 = primary) chosen when the list was built.
@@ -611,7 +710,7 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
   if (!resolved || !/^[a-f0-9]{32}$/i.test(hash)) return res.status(400).send('Bad request');
-  if (resolved.cfg.ownerUserId && subscriptionRequired() && !isUserActive(resolved.cfg.ownerUserId)) {
+  if (subscriptionBlocked(resolved)) {
     return res.status(403).set('cache-control', 'private, no-store').send('Subscription expired');
   }
   const acct = accounts(resolved.cfg)[Number(req.query.p) || 0] || accounts(resolved.cfg)[0];
@@ -713,7 +812,7 @@ if (fs.existsSync(WEB_DIST)) {
 
 // Listen only when run directly (`node server/index.js`), so tests can import the app.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  app.listen(PORT, () => log.info(`DebridCore addon listening on http://localhost:${PORT}`));
+  app.listen(PORT, HOST, () => log.info(`DebridCore addon listening on http://${HOST}:${PORT}`));
   const db = getDbSafe();
   if (db && process.env.REFRESH !== 'off') startRefresher(db);
   if (!process.env.CONFIG_SECRET) log.warn('[config] CONFIG_SECRET is not set: install links depend on data/secret.key. On hosting that wipes the disk (e.g. Render free) set CONFIG_SECRET, or links stop working after a restart.');

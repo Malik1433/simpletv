@@ -295,6 +295,64 @@ export function Admin({ toast }) {
         </div>
         {error && <p className="err" role="alert">{error}</p>}
 
+        {data.health && (
+          <div className="field" style={{ borderTopWidth: '0', borderBottomWidth: '1px', borderBottomStyle: 'solid', borderBottomColor: 'var(--border)', paddingBottom: '1.25rem', marginBottom: '1.5rem' }}>
+            <div className="row-between" style={{ flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.5rem' }}>
+              <h2 className="label label-lg" style={{ margin: 0 }}>Live Server &amp; Scraper Health</h2>
+              <span className={`badge ${data.health.db === 'ok' ? 'badge-ok' : ''}`}>
+                {data.health.db === 'ok' ? `v${data.health.version} · DB OK` : 'DB Error'}
+              </span>
+            </div>
+            {(() => {
+              const st = data.health.stats || {};
+              const cachePct = st.streamResults > 0 ? Math.round((st.cachedResults / st.streamResults) * 100) : 0;
+              const upMin = Math.floor((data.health.uptimeSec || 0) / 60);
+              const upLabel = upMin >= 60 ? `${Math.floor(upMin / 60)}h ${upMin % 60}m` : `${upMin}m`;
+              const dbMb = ((st.dbSizeBytes || 0) / (1024 * 1024)).toFixed(1);
+              return (
+                <div className="grid-2" style={{ gap: '0.5rem', marginBottom: '0.75rem' }}>
+                  <div className="key-box" style={{ justifyContent: 'space-between' }}>
+                    <span className="hint" style={{ margin: 0 }}>Uptime</span>
+                    <code>{upLabel}</code>
+                  </div>
+                  <div className="key-box" style={{ justifyContent: 'space-between' }}>
+                    <span className="hint" style={{ margin: 0 }}>Active Installs</span>
+                    <code>{st.activeConfigs || 0}</code>
+                  </div>
+                  <div className="key-box" style={{ justifyContent: 'space-between' }}>
+                    <span className="hint" style={{ margin: 0 }}>Streams Served</span>
+                    <code>{st.streamResults || 0} ({cachePct}% ⚡)</code>
+                  </div>
+                  <div className="key-box" style={{ justifyContent: 'space-between' }}>
+                    <span className="hint" style={{ margin: 0 }}>Resolves OK / Err · DB</span>
+                    <code>{st.resolveOk || 0} / {st.resolveErrors || 0} · {dbMb} MB</code>
+                  </div>
+                </div>
+              );
+            })()}
+            <div className="chips" style={{ gap: '0.4rem' }}>
+              {Object.entries(data.health.sources || {}).length === 0 ? (
+                <span className="hint" style={{ margin: 0 }}>No scraper traffic recorded yet since last restart.</span>
+              ) : Object.entries(data.health.sources || {})
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([name, info]) => {
+                  const status = info.status || 'ok';
+                  const tone = status === 'ok' ? 'badge-ok' : '';
+                  const style = status === 'down'
+                    ? { borderColor: 'var(--danger, #e5484d)', color: 'var(--danger, #e5484d)' }
+                    : status === 'degraded'
+                      ? { borderColor: '#d97706', color: '#d97706' }
+                      : undefined;
+                  return (
+                    <span key={name} className={`badge ${tone}`} style={style} title={`${status}: ${info.ok || 0} ok / ${info.fail || 0} fail`}>
+                      {name}: {info.ok || 0}/{info.fail || 0}
+                    </span>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
         <div className="admin-grid">
           <form className="form" noValidate onSubmit={grant}>
             <h2 className="label label-lg" style={{ margin: 0 }}>Grant / Update Subscription</h2>

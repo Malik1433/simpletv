@@ -38,10 +38,12 @@ test('normalizeConfig fills Debridio defaults for an empty object', () => {
     proxyPassword: '',
     useStremThruCache: false,
     enableCatalog: false,
+    enableDiscoveryCatalogs: false,
     sortOrder: [],
     nameTemplate: '',
     titleTemplate: '',
     addons: [],
+    userNewznab: [],
     extraProviders: [],
   });
 });

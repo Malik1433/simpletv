@@ -4,7 +4,7 @@
 
 import crypto from 'node:crypto';
 import { getDbSafe } from './db.js';
-import { decodeConfig, normalizeConfig, isUsable } from './config.js';
+import { decodeConfig, normalizeConfig, isUsable, safeHttpUrl } from './config.js';
 import { compileSafeRegex, RegexError } from './safe-regex.js';
 
 /** Reject settings that can't be saved as given (instead of silently dropping them). */
@@ -150,14 +150,13 @@ export function readForEdit(id, editPassword) {
 }
 
 /** Update in place: the installed addon URL stays the same. A masked or empty key keeps the old one. */
-export function updateStoredConfig(id, raw, editPassword) {
-  const hit = authorize(id, editPassword);
+function mergePreservedSecrets(raw, prevRaw) {
   const next = { ...raw };
-  if (hit.raw.ownerUserId) next.ownerUserId = hit.raw.ownerUserId;
-  if (!next.providerKey || isMasked(next.providerKey)) next.providerKey = hit.raw.providerKey;
-  if (next.proxyPassword === undefined || isMasked(next.proxyPassword)) next.proxyPassword = hit.raw.proxyPassword || '';
+  if (prevRaw.ownerUserId) next.ownerUserId = prevRaw.ownerUserId;
+  if (!next.providerKey || isMasked(next.providerKey)) next.providerKey = prevRaw.providerKey;
+  if (next.proxyPassword === undefined || isMasked(next.proxyPassword)) next.proxyPassword = prevRaw.proxyPassword || '';
   if (Array.isArray(next.extraProviders)) {
-    const old = Array.isArray(hit.raw.extraProviders) ? hit.raw.extraProviders : [];
+    const old = Array.isArray(prevRaw.extraProviders) ? prevRaw.extraProviders : [];
     next.extraProviders = next.extraProviders.map((e) => {
       if (e && (!e.providerKey || isMasked(e.providerKey))) {
         const prev = old.find((o) => o.provider === e.provider);
@@ -166,7 +165,24 @@ export function updateStoredConfig(id, raw, editPassword) {
       return e;
     });
   }
-  const cfg = normalizeConfig(next);
+  if (Array.isArray(next.userNewznab)) {
+    const old = Array.isArray(prevRaw.userNewznab) ? prevRaw.userNewznab : [];
+    next.userNewznab = next.userNewznab.map((e) => {
+      if (!e || typeof e !== 'object') return e;
+      if (!e.apiKey || isMasked(e.apiKey)) {
+        const cleanUrl = safeHttpUrl(e.url);
+        const prev = old.find((o) => safeHttpUrl(o?.url) === cleanUrl);
+        return { ...e, apiKey: prev ? prev.apiKey : '' };
+      }
+      return e;
+    });
+  }
+  return next;
+}
+
+export function updateStoredConfig(id, raw, editPassword) {
+  const hit = authorize(id, editPassword);
+  const cfg = normalizeConfig(mergePreservedSecrets(raw, hit.raw));
   if (!isUsable(cfg)) throw new ConfigError('Pick a provider and enter its API key');
   validate(cfg);
   saveRow(hit.id, cfg, hit.row.editHash);
@@ -178,5 +194,72 @@ export function revokeStoredConfig(token, editPassword) {
   const db = getDbSafe();
   if (!db) throw new ConfigError('Removing an install needs the server database, which is not available', 503);
   if (!db.configs.get(hit.id)) db.configs.insert(hit.id, encrypt(hit.raw, hit.id), hit.row.editHash, Date.now(), hit.raw.ownerUserId || null);
+  db.configs.revoke(hit.id);
+}
+
+function authorizeOwner(token, userId) {
+  const t = parseToken(token);
+  if (!t || !userId) throw new ConfigError('Config not found', 404);
+  const db = getDbSafe();
+  if (!db) throw new ConfigError('Database unavailable', 503);
+  const row = db.configs.get(t.id);
+  if (!row || row.revoked) throw new ConfigError('Config not found', 404);
+  let raw;
+  try {
+    raw = decrypt(row.blob, t.id);
+  } catch {
+    throw new ConfigError('Config not found', 404);
+  }
+  if (row.userId !== userId && raw?.ownerUserId !== userId) {
+    throw new ConfigError('You do not own this config', 403);
+  }
+  return { id: t.id, row, raw };
+}
+
+/** Safe summaries of active configs owned by userId (no secrets). */
+export function listUserConfigs(userId) {
+  const db = getDbSafe();
+  if (!db || !userId) return [];
+  const rows = db.configs.listByUser(userId);
+  const out = [];
+  for (const row of rows) {
+    try {
+      const cfg = normalizeConfig(decrypt(row.blob, row.id));
+      out.push({
+        id: row.id,
+        provider: cfg.provider,
+        disableUncached: cfg.disableUncached,
+        preferredLang: cfg.preferredLang,
+        userNewznabCount: (cfg.userNewznab || []).length,
+        enableCatalog: cfg.enableCatalog,
+        enableDiscoveryCatalogs: cfg.enableDiscoveryCatalogs,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        lastUsedAt: row.lastUsedAt,
+      });
+    } catch {
+      // skip unreadable rows
+    }
+  }
+  return out;
+}
+
+export function readOwnedConfig(id, userId) {
+  const { raw } = authorizeOwner(id, userId);
+  return normalizeConfig(raw);
+}
+
+export function updateOwnedConfig(id, raw, userId) {
+  const hit = authorizeOwner(id, userId);
+  const cfg = normalizeConfig(mergePreservedSecrets(raw, hit.raw));
+  if (!isUsable(cfg)) throw new ConfigError('Pick a provider and enter its API key');
+  validate(cfg);
+  saveRow(hit.id, cfg, hit.row.editHash);
+  return { cfg, id: hit.id, token: makeToken(hit.id, cfg, hit.row.editHash) };
+}
+
+export function revokeOwnedConfig(id, userId) {
+  const hit = authorizeOwner(id, userId);
+  const db = getDbSafe();
   db.configs.revoke(hit.id);
 }

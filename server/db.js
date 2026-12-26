@@ -228,7 +228,8 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
   const trimTitles = db.prepare('DELETE FROM title_index WHERE content_key IN (SELECT content_key FROM title_index ORDER BY updated_at DESC LIMIT -1 OFFSET 5000)');
   let writes = 0;
   const insConfig = db.prepare('INSERT INTO configs (id, blob, edit_hash, created_at, updated_at, user_id) VALUES (?, ?, ?, ?, ?, ?)');
-  const getConfig = db.prepare('SELECT id, blob, edit_hash, revoked, created_at, updated_at, last_used_at FROM configs WHERE id = ?');
+  const getConfig = db.prepare('SELECT id, blob, edit_hash, revoked, created_at, updated_at, last_used_at, user_id FROM configs WHERE id = ?');
+  const listConfigsByUser = db.prepare('SELECT id, blob, edit_hash, created_at, updated_at, last_used_at, user_id FROM configs WHERE user_id = ? AND revoked = 0 ORDER BY updated_at DESC LIMIT 20');
   const updConfig = db.prepare('UPDATE configs SET blob = ?, updated_at = ? WHERE id = ? AND revoked = 0');
   const revokeConfig = db.prepare('UPDATE configs SET revoked = 1, blob = \'\', updated_at = ? WHERE id = ?');
   const touchConfig = db.prepare('UPDATE configs SET last_used_at = ? WHERE id = ?');
@@ -317,7 +318,18 @@ export function openDb(file = process.env.DB_PATH || 'data/simpletv.db') {
       },
       get(id) {
         const r = getConfig.get(id);
-        return r ? { id: r.id, blob: r.blob, editHash: r.edit_hash, revoked: Boolean(r.revoked), createdAt: r.created_at, updatedAt: r.updated_at, lastUsedAt: r.last_used_at } : null;
+        return r ? { id: r.id, blob: r.blob, editHash: r.edit_hash, revoked: Boolean(r.revoked), createdAt: r.created_at, updatedAt: r.updated_at, lastUsedAt: r.last_used_at, userId: r.user_id || null } : null;
+      },
+      listByUser(userId) {
+        return listConfigsByUser.all(userId).map((r) => ({
+          id: r.id,
+          blob: r.blob,
+          editHash: r.edit_hash,
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+          lastUsedAt: r.last_used_at,
+          userId: r.user_id || null,
+        }));
       },
       update(id, blob, now = Date.now()) {
         return updConfig.run(blob, now, id).changes > 0;
