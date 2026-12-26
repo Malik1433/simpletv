@@ -648,7 +648,7 @@ async function usenetResolveHandler(req, res) {
         inc('match.unavailable_episode');
         return res.status(404).set('cache-control', 'private, no-store').send('Episode unavailable');
       }
-      matchContent = (f) => fileMatchesContent(f, meta, type);
+      if (!entry?.byImdb) matchContent = (f) => fileMatchesContent(f, meta, type);
     }
     let p = resolveInFlight.get(cacheKey);
     if (!p) {

@@ -18,7 +18,7 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
     if (filesMap && filesMap.has(t.infoHash)) {
       const files = filesMap.get(t.infoHash);
       // strict: a season pack without this episode is dropped instead of playing the wrong file.
-      const picked = pickFile(files, { season, episode, strict: true, matchContent });
+      const picked = pickFile(files, { season, episode, strict: true, matchContent: t.byImdb ? undefined : matchContent });
       if (!picked) continue; // fake/non-video torrent, or the episode is not inside
       tracks = picked.tracks;
       selectedName = String(picked.path || picked.name || '').split(/[\\/]/).pop();

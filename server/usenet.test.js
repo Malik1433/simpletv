@@ -477,5 +477,106 @@ test('torbox.resolveUsenet sends add_only_if_cached=false when disableUncached i
   assert.equal(cdn, 'https://cdn.tb-cdn.io/usenet/add-test.mkv');
 });
 
+test('IMDb-matched German-localized NZB passes mergeUsenet, enrich, and /usenet route while wrong episode is rejected', async (t) => {
+  quiet(t);
+  const { default: newznab } = await import('./sources/newznab.js');
+  const { mergeUsenet } = await import('./sources/index.js');
+  const { enrich } = await import('./pipeline/enrich.js');
+  const { fileMatchesContent } = await import('./content-match.js');
+  const { app } = await import('./index.js');
+  const { createStoredConfig } = await import('./config-store.js');
+
+  const nzbUrl = 'https://dexter-de.example/dl/s01e01.nzb?apikey=dex_key';
+  const expectedMd5 = crypto.createHash('md5').update(nzbUrl).digest('hex');
+  adminSaveIndexers({
+    newznab: [{ name: 'DexterIdx', url: 'https://dexter-de.example/api', apiKey: 'dex_key' }],
+  });
+
+  const realFetch = globalThis.fetch;
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/series\/tt33043892\.json/, () => ({ meta: { id: 'tt33043892', type: 'series', name: 'Dexter: Resurrection' } })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/mylist/, () => ({
+      success: true,
+      data: [{
+        id: 505,
+        hash: expectedMd5,
+        download_finished: true,
+        files: [{ id: 12, name: 'Dexter.Wiedererwachen.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', short_name: 'Dexter.Wiedererwachen.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', size: 12000000000 }],
+      }],
+    })],
+    [/api\.torbox\.app\/v1\/api\/usenet\/requestdl/, () => ({
+      success: true,
+      data: 'https://cdn.tb-cdn.io/usenet/dexter-de.mkv',
+    })],
+  ]);
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) => {
+    const u = String(input);
+    if (u.startsWith('http://127.0.0.1:')) return realFetch(input, init);
+    if (/dexter-de\.example\/api/.test(u)) {
+      return new Response(
+        `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+          <item>
+            <title>Dexter.Wiedererwachen.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE</title>
+            <enclosure url="${nzbUrl}" length="12000000000" />
+            <newznab:attr name="size" value="12000000000" />
+          </item>
+          <item>
+            <title>Dexter.Wiedererwachen.S01E02.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE</title>
+            <enclosure url="https://dexter-de.example/dl/s01e02.nzb?apikey=dex_key" length="12000000000" />
+            <newznab:attr name="size" value="12000000000" />
+          </item>
+        </channel></rss>`,
+        { status: 200, headers: { 'content-type': 'application/xml' } },
+      );
+    }
+    return baseFetch(input, init);
+  };
+  const server = app.listen(0);
+  t.after(() => {
+    server.close();
+    mock.restore();
+    adminSaveIndexers({ newznab: [], torznab: [] });
+  });
+
+  const ctx = {
+    type: 'series',
+    imdbId: 'tt33043892',
+    season: '1',
+    episode: '1',
+    name: 'Dexter: Resurrection',
+    meta: { name: 'Dexter: Resurrection' },
+    episodeQuery: 'Dexter: Resurrection S01E01',
+    user: { usenetEnabled: true },
+  };
+  const [task] = newznab.tasks(ctx);
+  const raw = await task.run();
+  const merged = mergeUsenet(raw, ctx);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].nzbHash, expectedMd5);
+  assert.equal(merged[0].byImdb, true);
+  assert.deepEqual(getNzbEntry(expectedMd5), {
+    url: nzbUrl,
+    title: 'Dexter.Wiedererwachen.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE',
+    byImdb: true,
+  });
+
+  const filesMap = new Map([[expectedMd5, [{ id: 12, name: 'Dexter.Wiedererwachen.S01E01.German.DL.2160p.DV.HDR.WEB.H265-iSSEYMiYAKE.mkv', size: 12000000000 }]]]);
+  const enriched = enrich(merged, {
+    season: 1,
+    episode: 1,
+    filesMap,
+    matchContent: (f) => fileMatchesContent(f, { name: 'Dexter: Resurrection' }, 'series'),
+  });
+  assert.equal(enriched.length, 1);
+
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const { token } = createStoredConfig({ provider: 'torbox', providerKey: 'tb-dexter-de-test' });
+  const resp = await fetch(`${base}/usenet/${token}/${expectedMd5}/1/1?id=tt33043892:1:1`, { redirect: 'manual' });
+  assert.equal(resp.status, 302);
+  assert.equal(resp.headers.get('location'), 'https://cdn.tb-cdn.io/usenet/dexter-de.mkv');
+});
+
+
 
 

@@ -116,7 +116,7 @@ export function mergeUsenet(all, ctx) {
     if (t?.kind !== 'usenet') continue;
     if (!/^[a-f0-9]{32}$/.test(String(t.nzbHash || ''))) continue;
     if (JUNK_EXT.test(t.title)) continue;
-    if (ctx.name && !matchesTitle(t.title, metadata, ctx.type)) {
+    if (!t.byImdb && ctx.name && !matchesTitle(t.title, metadata, ctx.type)) {
       inc('match.rejected_title');
       continue;
     }

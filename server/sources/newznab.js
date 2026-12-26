@@ -13,7 +13,7 @@ const REGISTRY_MAX = 10_000;
 const nzbRegistry = new Map(); // md5 -> { url, title, exp }
 const responseCache = new Map(); // queryUrl -> { value, exp }
 
-export function registerNzb(url, title = '', preferredHash = '') {
+export function registerNzb(url, title = '', preferredHash = '', byImdb = false) {
   const cleanUrl = String(url || '').trim();
   const cleanHash = String(preferredHash || '').trim().toLowerCase();
   const nzbHash = /^[a-f0-9]{32}$/.test(cleanHash)
@@ -22,7 +22,7 @@ export function registerNzb(url, title = '', preferredHash = '') {
   if (nzbRegistry.size >= REGISTRY_MAX && !nzbRegistry.has(nzbHash)) {
     nzbRegistry.delete(nzbRegistry.keys().next().value);
   }
-  nzbRegistry.set(nzbHash, { url: cleanUrl, title: String(title || '').trim(), exp: Date.now() + REGISTRY_TTL });
+  nzbRegistry.set(nzbHash, { url: cleanUrl, title: String(title || '').trim(), byImdb: Boolean(byImdb), exp: Date.now() + REGISTRY_TTL });
   return nzbHash;
 }
 
@@ -33,7 +33,7 @@ export function getNzbEntry(hash) {
     if (entry) nzbRegistry.delete(h);
     return null;
   }
-  return { url: entry.url, title: entry.title };
+  return { url: entry.url, title: entry.title, ...(entry.byImdb ? { byImdb: true } : {}) };
 }
 
 function tag(xml, name) {
@@ -55,7 +55,7 @@ function extractEnclosureUrl(xml) {
 }
 
 /** Newznab RSS XML -> per-user Usenet result objects with MD5 nzbHash (no raw URL exposed). */
-export function parseNewznab(xml, label = 'Usenet') {
+export function parseNewznab(xml, label = 'Usenet', { byImdb = false } = {}) {
   const items = String(xml || '').match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
   const out = [];
   for (const it of items) {
@@ -67,7 +67,7 @@ export function parseNewznab(xml, label = 'Usenet') {
     const encLen = (it.match(/<enclosure[^>]*\blength="(\d+)"/i) || [])[1];
     const size = Number(a.size || tag(it, 'size') || encLen) || 0;
     const grabs = Number(a.grabs) || 0;
-    const nzbHash = registerNzb(rawUrl, title);
+    const nzbHash = registerNzb(rawUrl, title, '', byImdb);
     out.push({
       kind: 'usenet',
       nzbHash,
@@ -77,6 +77,7 @@ export function parseNewznab(xml, label = 'Usenet') {
       seeders: grabs,
       source: label,
       scope: 'user',
+      ...(byImdb ? { byImdb: true } : {}),
     });
   }
   return out;
@@ -160,7 +161,7 @@ export default {
       run: async () => {
         if (ctx.type === 'movie') {
           const byId = imdbDigits
-            ? parseNewznab(await query(ep, { t: 'movie', imdbid: imdbDigits }), name)
+            ? parseNewznab(await query(ep, { t: 'movie', imdbid: imdbDigits }), name, { byImdb: true })
             : [];
           if (byId.length) return byId;
           const q = ctx.movieQueries?.[0] || ctx.name;
@@ -172,8 +173,8 @@ export default {
             query(ep, { t: 'tvsearch', imdbid: imdbDigits, season: Number(ctx.season) }).catch(() => ''),
           ]);
           const byId = [
-            ...parseNewznab(epXml, name),
-            ...(seasonXml ? parseNewznab(seasonXml, name) : []),
+            ...parseNewznab(epXml, name, { byImdb: true }),
+            ...(seasonXml ? parseNewznab(seasonXml, name, { byImdb: true }) : []),
           ];
           if (byId.length) return byId;
         }
