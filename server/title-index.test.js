@@ -114,3 +114,23 @@ test('slow movie lookup accepts a verified alternate response without waiting fo
   t.after(()=>mock.restore());
   assert.equal((await getMeta('movie','tt833306')).name,'Alternate');
 });
+
+test('IMDb canonical title promotes renamed show name and preserves stale Cinemeta title as alias', async t => {
+  const { matchesTitle, fileMatchesContent } = await import('./content-match.js');
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const mock = mockFetch([
+    [/v3-cinemeta\.strem\.io\/meta\/series\/tt35685457\.json/, () => ({ meta: { id: 'tt35685457', type: 'series', name: 'Show Business', releaseInfo: '2026–' } })],
+    [/v3\.sg\.media-imdb\.com\/suggestion\/t\/tt35685457\.json/, () => ({ d: [{ id: 'tt35685457', l: 'Tantara', y: 2026 }] })],
+  ]);
+  t.after(() => mock.restore());
+
+  const meta = await getMeta('series', 'tt35685457', db);
+  assert.equal(meta.name, 'Tantara');
+  assert.ok(meta.aliases.includes('Show Business'));
+  assert.ok(matchesTitle('Tantara.S01E01.1080p.NF.WEB-DL.mkv', meta, 'series'));
+  assert.ok(fileMatchesContent({ name: 'Show.Business.S01E01.1080p.mkv' }, meta, 'series'));
+  const saved = db.titles.get('series:tt35685457');
+  assert.equal(saved.meta.name, 'Tantara');
+  assert.ok(saved.meta.aliases.includes('Show Business'));
+});

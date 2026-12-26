@@ -26,9 +26,23 @@ async function lookup(type, imdbId, backup) {
   return meta;
 }
 
+async function imdbTitle(imdbId) {
+  if (!/^tt\d+$/.test(imdbId)) return null;
+  try {
+    const data = await fetchJson(`https://v3.sg.media-imdb.com/suggestion/t/${imdbId}.json`, {
+      timeout: 1500, ttl: HOUR,
+    });
+    const item = Array.isArray(data?.d) ? data.d.find((x) => x?.id === imdbId) : null;
+    return typeof item?.l === 'string' && item.l.trim() ? item.l.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 const live = memo(HOUR / 12, async (type, imdbId) => {
   let timer;
   try {
+    const imdbPromise = imdbTitle(imdbId);
     const primary = lookup(type, imdbId, false);
     let meta;
     if (type !== 'movie') {
@@ -47,8 +61,17 @@ const live = memo(HOUR / 12, async (type, imdbId) => {
       if (winner.backup) inc('index.backup_used');
       meta = winner.value;
     }
+    const aliases = new Set(Array.isArray(meta.aliases) ? meta.aliases.filter((x) => typeof x === 'string' && x.trim()) : []);
     const original = type === 'movie' && originalTitles.get(imdbId);
-    return original ? { ...meta, aliases: [...new Set([...(Array.isArray(meta.aliases) ? meta.aliases : []), original])] } : meta;
+    if (original) aliases.add(original);
+    const canonical = await imdbPromise;
+    let name = meta.name;
+    if (canonical && canonical.toLowerCase() !== String(meta.name).trim().toLowerCase()) {
+      aliases.add(meta.name);
+      name = canonical;
+    }
+    const aliasList = [...aliases];
+    return (name !== meta.name || aliasList.length) ? { ...meta, name, aliases: aliasList } : meta;
   } catch {
     return null;
   } finally {

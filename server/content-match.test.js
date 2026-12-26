@@ -116,3 +116,9 @@ test('original movie aliases, punctuation and genre-year labels still reject inc
     assert.ok(!matchesTitle(name,racket,'movie'));
   }
 });
+
+test('accepts compact multi-episode packs and German Staffel/Folge season markers', () => {
+  assert.equal(matchesTitle('Tantara.S01E01E08.720p.Rus.ColdFilm', { name: 'Tantara' }, 'series'), true);
+  assert.equal(matchesTitle('Dark.Staffel.1.German.1080p.WEB-DL', { name: 'Dark' }, 'series'), true);
+  assert.equal(matchesTitle('Dark.Folge.01.German.1080p.WEB-DL', { name: 'Dark' }, 'series'), true);
+});
