@@ -1,9 +1,14 @@
 // Expanded 12-configuration synthetic benchmark suite for SimpleTV.
 // Strictly mocks EVERY active public source host, TorBox library mode, Newznab,
 // extra Stremio addons, Premiumize, and StremThru. Any unexpected URL FAILS the run.
-// Each configuration runs 3 independent times with N = 20 samples per latency stage
-// (cold, warm, stale). Workers exit immediately via process.exit(0) keeping mock fetch
-// active so zero background HTTP calls ever leak to the live network.
+// Uses 100% INDEPENDENT, MANUALLY DEFINED ordered stable-ID expectations
+// (ZERO imports from server/pipeline/*). Validates:
+//   - exact expected identities
+//   - unexpected extra results
+//   - missing results
+//   - duplicate results
+//   - exact first-position ranking & full ordering
+//   - cold (initial), warm (first & repeat), eventual, and stale completeness separately
 //
 // Usage:
 //   node ops/benchmark-configs.mjs
@@ -68,17 +73,32 @@ function makeHash(n) {
   return n.toString(16).padStart(40, '0');
 }
 
-function stableIdsOf(streams) {
-  return [...new Set(streams.map((s) => {
+// Raw (non-deduplicated) ordered stable IDs extracted from stream URLs.
+function rawStableIdsOf(streams) {
+  return streams.map((s) => {
     const m = /\/(?:playback|resolve)\/[^/]+\/([a-f0-9]{32,40})(?:\/|\?|$)/i.exec(s.url || '');
-    return m ? m[1].toLowerCase() : null;
-  }).filter(Boolean))].sort();
+    return m ? m[1].toLowerCase() : `NO_ID:${s.name}`;
+  });
 }
 
-function matchPct(actualIds, expectedIds) {
-  if (!expectedIds.length) return 100;
-  const set = new Set(actualIds);
-  return Math.round((expectedIds.filter((e) => set.has(e)).length / expectedIds.length) * 1000) / 10;
+function validateOrdered(streams, expectedOrderedIds) {
+  const actual = rawStableIdsOf(streams);
+  const seen = new Set();
+  const duplicates = [];
+  for (const id of actual) {
+    if (seen.has(id)) duplicates.push(id);
+    seen.add(id);
+  }
+  const expectedSet = new Set(expectedOrderedIds);
+  const missing = expectedOrderedIds.filter((id) => !seen.has(id));
+  const extra = [...seen].filter((id) => !expectedSet.has(id));
+  const firstMatches = actual[0] === expectedOrderedIds[0];
+  const orderMatches = actual.length === expectedOrderedIds.length && actual.every((id, i) => id === expectedOrderedIds[i]);
+  const completenessPct = expectedOrderedIds.length
+    ? Math.round(((expectedOrderedIds.length - missing.length) / expectedOrderedIds.length) * 1000) / 10
+    : 100;
+  const ok = !missing.length && !extra.length && !duplicates.length && firstMatches && orderMatches;
+  return { ok, completenessPct, missing, extra, duplicates, firstMatches, orderMatches, actual, expected: expectedOrderedIds };
 }
 
 function jsonResp(body, status = 200) {
@@ -99,7 +119,7 @@ function nzbXml(items) {
       <title>${it.title}</title>
       <enclosure url="${it.url}" length="${it.size}" type="application/x-nzb" />
       <newznab:attr name="size" value="${it.size}" />
-      <newznab:attr name="grabs" value="${it.grabs || 10}" />
+      <newznab:attr name="grabs" value="${it.grabs || 4}" />
     </item>`).join('');
   return `<?xml version="1.0"?><rss version="2.0" xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>${body}</channel></rss>`;
 }
@@ -117,33 +137,49 @@ function filterUsenetCheck(init, entries) {
   });
 }
 
+// Independent manually defined ordered key expectations (NO production pipeline calls!).
+// Fixture keys: G0 (4K BluRay pref 8GB 150s), G1 (4K WEB-DL pref 6GB 70s), G2 (4K WEB-DL French 5GB 35s),
+//               G3 (1080p WEB-DL pref 4GB 18s), G4 (1080p WEB-DL pref 3.5GB 9s), G5 (1080p WEB-DL French 2GB 2s),
+//               NZB (4K WEB-DL pref 3GB 4 grabs), ADDON (4K BluRay REMUX DV Atmos pref 20GB 300s).
 function specFor(name, presetById) {
-  const base = { useNzb: false, useAddon: false, addonDelayMs: 0, addonNonEmpty: false, useExtraProvider: false, useCustomSort: false, presetId: null, preferredLang: ['german'], langToken: 'German', expectQualityLead: false };
+  const base = {
+    useNzb: false,
+    useAddon: false,
+    addonDelayMs: 0,
+    addonNonEmpty: false,
+    useExtraProvider: false,
+    useCustomSort: false,
+    presetId: null,
+    preferredLang: ['german'],
+    langToken: 'German',
+    includeUncachedFixture: false,
+    expectedOrderKeys: ['G0', 'G1', 'G2', 'G3', 'G4', 'G5'],
+  };
   switch (name) {
     case 'default_torbox':
-      return { ...base };
+      return { ...base, expectedOrderKeys: ['G0', 'G1', 'G2', 'G3', 'G4', 'G5'] };
     case 'torbox_newznab':
-      return { ...base, useNzb: true };
+      return { ...base, useNzb: true, expectedOrderKeys: ['G0', 'G1', 'NZB', 'G2', 'G3', 'G4', 'G5'] };
     case 'torbox_extra_addon':
-      return { ...base, useNzb: true, useAddon: true, addonDelayMs: 0, addonNonEmpty: false };
+      return { ...base, useNzb: true, useAddon: true, addonDelayMs: 0, addonNonEmpty: false, expectedOrderKeys: ['G0', 'G1', 'NZB', 'G2', 'G3', 'G4', 'G5'] };
     case 'torbox_delayed_addon':
-      return { ...base, useNzb: true, useAddon: true, addonDelayMs: 700, addonNonEmpty: true };
+      return { ...base, useNzb: true, useAddon: true, addonDelayMs: 700, addonNonEmpty: true, expectedOrderKeys: ['ADDON', 'G0', 'G1', 'NZB', 'G2', 'G3', 'G4', 'G5'] };
     case 'torbox_custom_sort':
-      return { ...base, useNzb: true, useCustomSort: true };
+      return { ...base, useNzb: true, useCustomSort: true, expectedOrderKeys: ['G0', 'G1', 'G2', 'NZB', 'G3', 'G4', 'G5'] };
     case 'torbox_extra_provider':
-      return { ...base, useNzb: true, useExtraProvider: true };
+      return { ...base, useNzb: true, useExtraProvider: true, expectedOrderKeys: ['G0', 'G1', 'NZB', 'G2', 'G3', 'G4', 'G5'] };
     case 'torbox_all_combined':
-      return { ...base, useNzb: true, useAddon: true, addonDelayMs: 0, addonNonEmpty: true, useExtraProvider: true, useCustomSort: true };
+      return { ...base, useNzb: true, useAddon: true, addonDelayMs: 0, addonNonEmpty: true, useExtraProvider: true, useCustomSort: true, expectedOrderKeys: ['ADDON', 'G0', 'G1', 'G2', 'NZB', 'G3', 'G4', 'G5'] };
     case 'preset_german_first':
-      return { ...base, useNzb: true, presetId: 'german', preferredLang: presetById('german').settings.preferredLang, langToken: 'German' };
+      return { ...base, useNzb: true, presetId: 'german', preferredLang: presetById('german').settings.preferredLang, langToken: 'German', expectedOrderKeys: ['G0', 'G1', 'NZB', 'G3', 'G4', 'G5'] };
     case 'preset_hindi_first':
-      return { ...base, useNzb: true, presetId: 'hindi', preferredLang: presetById('hindi').settings.preferredLang, langToken: 'Hindi' };
+      return { ...base, useNzb: true, presetId: 'hindi', preferredLang: presetById('hindi').settings.preferredLang, langToken: 'Hindi', expectedOrderKeys: ['G0', 'G1', 'NZB', 'G3', 'G4', 'G5'] };
     case 'preset_urdu_first':
-      return { ...base, useNzb: true, presetId: 'urdu', preferredLang: presetById('urdu').settings.preferredLang, langToken: 'Urdu' };
+      return { ...base, useNzb: true, presetId: 'urdu', preferredLang: presetById('urdu').settings.preferredLang, langToken: 'Urdu', expectedOrderKeys: ['G0', 'G1', 'NZB', 'G3', 'G4', 'G5'] };
     case 'preset_best_quality':
-      return { ...base, useNzb: true, presetId: 'best', preferredLang: [], langToken: 'German', expectQualityLead: true };
+      return { ...base, useNzb: true, presetId: 'best', preferredLang: [], langToken: 'German', expectedOrderKeys: ['G0', 'G1', 'G2', 'NZB', 'G3', 'G4', 'G5'] };
     case 'preset_instant_only':
-      return { ...base, useNzb: true, presetId: 'instant', preferredLang: presetById('instant').settings.preferredLang, langToken: 'Hindi' };
+      return { ...base, useNzb: true, presetId: 'instant', preferredLang: presetById('instant').settings.preferredLang, langToken: 'Hindi', includeUncachedFixture: true, expectedOrderKeys: ['G0', 'G1', 'NZB', 'G3', 'G4', 'G5'] };
     default:
       throw new Error(`Unknown config: ${name}`);
   }
@@ -155,8 +191,6 @@ async function runWorker(configName, runIdx) {
   delete process.env.TORBOX_SEARCH_MODE;
   delete process.env.TORBOX_SEARCH_API_BASE;
 
-  const origWarn = console.warn;
-  const origErr = console.error;
   console.warn = () => {};
   console.error = () => {};
 
@@ -196,44 +230,66 @@ async function runWorker(configName, runIdx) {
     const byHash = new Map();
     const nzbById = new Map();
     const addonById = new Map();
+    const keyMapById = new Map();
     const pmOnlyHashes = new Set();
+    const uncachedHashes = new Set();
 
     allIds.forEach((id, i) => {
-      const rows = Array.from({ length: 6 }, (_, j) => {
-        const infoHash = makeHash(cfgIdx * 100000 + runIdx * 10000 + i * 10 + j + 1);
-        const isTop = j === 0;
-        const qual = spec.expectQualityLead && isTop ? 'BluRay.REMUX.DV.Atmos' : 'WEB-DL';
-        const res = isTop || (j % 2 === 0 && i % 2 === 0) ? '2160p' : '1080p';
-        const lang = isTop || j < 3 ? spec.langToken : 'French';
-        const size = isTop ? 8_000_000_000 : (j + 1) * 1_000_000_000;
-        const row = {
-          infoHash,
-          title: `CfgBench${cfgIdx}.${id.slice(-2)}.2024.${res}.${qual}.${lang}.G${j}.mkv`,
-          size,
-          seeders: 10 + j,
-          source: 'Torrentio',
-        };
-        byHash.set(infoHash, row);
-        if (spec.useExtraProvider && j === 5) pmOnlyHashes.add(infoHash);
-        return row;
+      const baseNum = cfgIdx * 100000 + runIdx * 10000 + i * 10;
+      const g = (j, res, qual, lang, size, seeders, label) => ({
+        infoHash: makeHash(baseNum + j + 1),
+        title: `CfgBench${cfgIdx}.${id.slice(-2)}.2024.${res}.${qual}.${lang}.${label}.mkv`,
+        size,
+        seeders,
+        source: 'Torrentio',
       });
+      const rows = [
+        g(0, '2160p', 'BluRay', spec.langToken, 8_000_000_000, 150, 'G0'),
+        g(1, '2160p', 'WEB-DL', spec.langToken, 6_000_000_000, 70, 'G1'),
+        g(2, '2160p', 'WEB-DL', 'French', 5_000_000_000, 35, 'G2'),
+        g(3, '1080p', 'WEB-DL', spec.langToken, 4_000_000_000, 18, 'G3'),
+        g(4, '1080p', 'WEB-DL', spec.langToken, 3_500_000_000, 9, 'G4'),
+        g(5, '1080p', 'WEB-DL', 'French', 2_000_000_000, 2, 'G5'),
+      ];
+      if (spec.includeUncachedFixture) {
+        const unc = g(6, '1080p', 'WEB-DL', spec.langToken, 1_000_000_000, 1, 'G6UNC');
+        rows.push(unc);
+        uncachedHashes.add(unc.infoHash);
+      }
+      for (const r of rows) byHash.set(r.infoHash, r);
+      if (spec.useExtraProvider) pmOnlyHashes.add(rows[5].infoHash);
       fixtures.set(id, rows);
+
       const nUrl = `https://nzb-cfg.invalid/get?id=${id}&apikey=syn-key`;
-      nzbById.set(id, {
+      const nzb = {
         url: nUrl,
         hash: md5(nUrl),
-        title: `CfgBench${cfgIdx}.${id.slice(-2)}.2024.2160p.${spec.langToken}.NZB.Mock${id}.mkv`,
+        title: `CfgBench${cfgIdx}.${id.slice(-2)}.2024.2160p.WEB-DL.${spec.langToken}.NZB.mkv`,
         size: 3_000_000_000,
-      });
-      const aHash = makeHash(cfgIdx * 100000 + runIdx * 10000 + 8000 + i);
+        grabs: 4,
+      };
+      nzbById.set(id, nzb);
+
       const aRow = {
-        infoHash: aHash,
-        title: `CfgBench${cfgIdx}.${id.slice(-2)}.2024.2160p.BluRay.REMUX.${spec.langToken}.Addon${i}.mkv`,
+        infoHash: makeHash(cfgIdx * 100000 + runIdx * 10000 + 8000 + i),
+        title: `CfgBench${cfgIdx}.${id.slice(-2)}.2024.2160p.BluRay.REMUX.DV.Atmos.${spec.langToken}.Addon.mkv`,
         size: 20_000_000_000,
-        seeders: 5,
+        seeders: 300,
       };
       addonById.set(id, aRow);
-      if (spec.addonNonEmpty) byHash.set(aHash, aRow);
+      if (spec.addonNonEmpty) byHash.set(aRow.infoHash, aRow);
+
+      keyMapById.set(id, {
+        G0: rows[0].infoHash,
+        G1: rows[1].infoHash,
+        G2: rows[2].infoHash,
+        G3: rows[3].infoHash,
+        G4: rows[4].infoHash,
+        G5: rows[5].infoHash,
+        NZB: nzb.hash,
+        ADDON: aRow.infoHash,
+      });
+
       if (id.startsWith('tt7')) {
         db.titles.put(`movie:${id}`, { name: `CfgBench${cfgIdx} ${id.slice(-2)}`, year: 2024 });
         db.torrents.saveForStremId(id, rows);
@@ -241,6 +297,7 @@ async function runWorker(configName, runIdx) {
       }
     });
     const allNzbs = [...nzbById.values()];
+    const expectedPubCount = spec.includeUncachedFixture ? 7 : 6;
 
     // Cross-account isolation probe ID (separate from latency stages).
     const isoId = `tt9${String(cfgIdx).padStart(2, '0')}${runIdx}99`;
@@ -274,7 +331,11 @@ async function runWorker(configName, runIdx) {
       if (h === 'torrentio.strem.fun') {
         const id = path.match(/tt\d+/)?.[0];
         await wait(200);
-        return jsonResp({ streams: fixtures.get(id) || [] });
+        const rows = (fixtures.get(id) || []).map((r) => ({
+          infoHash: r.infoHash,
+          title: `${r.title}\n👤 ${r.seeders} 💾 ${(r.size / 1e9).toFixed(1)} GB`,
+        }));
+        return jsonResp({ streams: rows });
       }
       if (h === 'zileanfortheweebs.midnightignite.me') {
         await wait(2600);
@@ -290,7 +351,7 @@ async function runWorker(configName, runIdx) {
         const hashes = (p.searchParams.get('hash') || '').split(',');
         await wait(40);
         const rows = hashes.filter((xh) => {
-          if (pmOnlyHashes.has(xh)) return false;
+          if (pmOnlyHashes.has(xh) || uncachedHashes.has(xh)) return false;
           if (isA && xh === isoPrivB.infoHash) return false;
           if (isB && xh === isoPrivA.infoHash) return false;
           return byHash.has(xh);
@@ -313,7 +374,7 @@ async function runWorker(configName, runIdx) {
         const id = path.match(/tt\d+/)?.[0];
         if (!spec.addonNonEmpty) return jsonResp({ streams: [] });
         const row = addonById.get(id);
-        return jsonResp({ streams: row ? [{ infoHash: row.infoHash, title: `${row.title}\n💾 20 GB 👤 5` }] : [] });
+        return jsonResp({ streams: row ? [{ infoHash: row.infoHash, title: `${row.title}\n💾 20 GB 👤 300` }] : [] });
       }
       if (h === 'iso-addon-a.invalid') return jsonResp({ streams: [{ infoHash: isoPrivA.infoHash, title: isoPrivA.title }] });
       if (h === 'iso-addon-b.invalid') return jsonResp({ streams: [{ infoHash: isoPrivB.infoHash, title: isoPrivB.title }] });
@@ -346,6 +407,7 @@ async function runWorker(configName, runIdx) {
       return jsonResp({ error: `unexpected unmocked url: ${u}` }, 500);
     };
 
+    // Actual preset settings from web/src/presets.js with ZERO overrides.
     const presetSettings = spec.presetId ? presetById(spec.presetId).settings : {};
     const cfg = normalizeConfig({
       provider: 'torbox',
@@ -354,48 +416,55 @@ async function runWorker(configName, runIdx) {
       preferredLang: spec.preferredLang,
       maxReturnPerQuality: 0,
       ...presetSettings,
-      // Ensure quality/sortOrder overrides match spec; keep preset disableUncached if preset set it.
-      ...(spec.presetId ? {} : { maxReturnPerQuality: 0 }),
-      ...(spec.presetId === 'best' ? { maxReturnPerQuality: 10 } : {}),
       ...(spec.useCustomSort ? { sortOrder: ['resolution', 'quality', 'size', 'cached'] } : {}),
       ...(spec.useAddon ? { addons: ['https://extra-addon.invalid/manifest.json'] } : {}),
       ...(spec.useExtraProvider ? { extraProviders: [{ provider: 'premiumize', providerKey: `pm-cfg-${runIdx}` }] } : {}),
     });
 
-    const { enrich } = await import('../server/pipeline/enrich.js');
-    const { dedupe } = await import('../server/pipeline/dedupe.js');
-    const { applyFilters } = await import('../server/pipeline/filter.js');
-    const { sortStreams } = await import('../server/pipeline/sort.js');
-    const { limitStreams } = await import('../server/pipeline/limit.js');
-
-    const expectedIdsFor = (id) => {
-      const pool = fixtures.get(id).filter((r) => !(pmOnlyHashes.has(r.infoHash) && cfg.disableUncached && !spec.useExtraProvider));
-      const allCandidates = [...pool];
-      if (spec.useNzb) {
-        const n = nzbById.get(id);
-        allCandidates.push({ kind: 'usenet', nzbHash: n.hash, infoHash: n.hash, title: n.title, size: n.size, seeders: 10, source: 'Newznab' });
-      }
-      if (spec.useAddon && spec.addonNonEmpty) allCandidates.push(addonById.get(id));
-      const cmap = new Map(allCandidates.map((c) => [c.kind === 'usenet' ? c.nzbHash : c.infoHash, true]));
-      const fmap = new Map(allCandidates.filter((c) => c.kind !== 'usenet').map((c) => [c.infoHash, [{ id: 1, name: c.title, size: c.size }]]));
-      const parsed = enrich(allCandidates, { cachedMap: cmap, filesMap: fmap });
-      const ordered = sortStreams(applyFilters(dedupe(parsed, cfg.dedupeMode || 'smart'), cfg, { isEpisode: false }), cfg);
-      return limitStreams(ordered, { maxPerResolution: cfg.maxReturnPerQuality, maxTotal: cfg.maxTotalResults })
-        .map((t) => (t.kind === 'usenet' ? t.nzbHash : t.infoHash))
-        .sort();
-    };
+    const manualExpectedIds = (id) => spec.expectedOrderKeys.map((k) => keyMapById.get(id)[k]);
 
     const coldMs = [];
-    const warmMs = [];
+    const warmFirstMs = [];
     const warmRepeatMs = [];
     const staleMs = [];
     const coldPct = [];
-    const warmPct = [];
+    const warmFirstPct = [];
+    const warmRepeatPct = [];
     const stalePct = [];
     const uniqueCounts = [];
     const failures = [];
     const upstreamBound = [];
-    let rankCheckOk = true;
+    let orderChecksOk = true;
+    let firstPosOk = true;
+    let duplicatesTotal = 0;
+    let extraTotal = 0;
+    let missingInitialTotal = 0;
+    let sampleOrdered = null;
+
+    const check = (phase, id, list, pctArr) => {
+      const v = validateOrdered(list, manualExpectedIds(id));
+      pctArr.push(v.completenessPct);
+      duplicatesTotal += v.duplicates.length;
+      extraTotal += v.extra.length;
+      if (!v.firstMatches) firstPosOk = false;
+      if (!v.ok) {
+        orderChecksOk = false;
+        if (phase === 'cold') missingInitialTotal += v.missing.length;
+        failures.push(`${phase} ${id}: missing=${v.missing.length} extra=${v.extra.length} dup=${v.duplicates.length} firstOk=${v.firstMatches} orderOk=${v.orderMatches}`);
+      }
+      if (!sampleOrdered && phase === 'warm') {
+        const inv = Object.fromEntries(Object.entries(keyMapById.get(id)).map(([k, h]) => [h, k]));
+        sampleOrdered = v.actual.map((h) => inv[h] || h);
+      }
+      if (spec.useExtraProvider) {
+        const pmHash = keyMapById.get(id).G5;
+        const pmStream = list.find((s) => s.url.includes(pmHash));
+        const tbStream = list.find((s) => s.url.includes(keyMapById.get(id).G0));
+        if (!pmStream || !pmStream.url.includes('&p=1')) failures.push(`${phase} ${id}: PM-only G5 missing &p=1`);
+        if (tbStream && tbStream.url.includes('&p=1')) failures.push(`${phase} ${id}: TorBox G0 wrongly routed to &p=1`);
+      }
+      return v;
+    };
 
     for (let i = 0; i < coldIds.length; i += 5) {
       const wave = coldIds.slice(i, i + 5);
@@ -406,15 +475,19 @@ async function runWorker(configName, runIdx) {
       }));
       for (const r of cRes) {
         coldMs.push(r.ms);
-        coldPct.push(matchPct(stableIdsOf(r.list), expectedIdsFor(r.id)));
+        check('cold', r.id, r.list, coldPct);
       }
       const waveDeadline = Date.now() + 15_000;
-      while (Date.now() < waveDeadline && !wave.every((id) => db.scrapes.get(id)?.found === 6)) {
+      while (Date.now() < waveDeadline && !wave.every((id) => db.scrapes.get(id)?.found === expectedPubCount)) {
         await wait(50);
       }
-      const missingWave = wave.filter((id) => db.scrapes.get(id)?.found !== 6);
+      const missingWave = wave.filter((id) => db.scrapes.get(id)?.found !== expectedPubCount);
       if (missingWave.length) {
         failures.push(`cold wave DB snapshot incomplete: ${missingWave.join(',')}`);
+      }
+      if (spec.addonDelayMs > 0) {
+        // Explicitly test uncached warm first request with delayed addon (upstream-bound).
+        idxMod.clearPrivateAddonCache();
       }
       const wRes = await Promise.all(wave.map(async (id) => {
         const t0 = performance.now();
@@ -422,24 +495,10 @@ async function runWorker(configName, runIdx) {
         return { id, ms: Math.round(performance.now() - t0), list };
       }));
       for (const r of wRes) {
-        warmMs.push(r.ms);
-        const got = stableIdsOf(r.list);
-        warmPct.push(matchPct(got, expectedIdsFor(r.id)));
-        uniqueCounts.push(got.length);
-        if (spec.addonNonEmpty && r.list.length) {
-          const addonHash = addonById.get(r.id).infoHash;
-          if (!got.includes(addonHash)) rankCheckOk = false;
-          if ((spec.useCustomSort || spec.expectQualityLead) && !r.list[0].url.includes(addonHash)) {
-            rankCheckOk = false;
-          }
-        }
-        if (spec.useExtraProvider) {
-          const pmHash = fixtures.get(r.id)[5].infoHash;
-          const pmStream = r.list.find((s) => s.url.includes(pmHash));
-          if (!pmStream || !pmStream.url.includes('&p=1')) rankCheckOk = false;
-        }
+        warmFirstMs.push(r.ms);
+        const v = check('warm', r.id, r.list, warmFirstPct);
+        uniqueCounts.push(new Set(v.actual).size);
       }
-      // Measure true warm repeat (after privateAddonCache populated on delayed addon).
       if (spec.addonDelayMs > 0) {
         const rRes = await Promise.all(wave.map(async (id) => {
           const t0 = performance.now();
@@ -448,6 +507,7 @@ async function runWorker(configName, runIdx) {
         }));
         for (const r of rRes) {
           warmRepeatMs.push(r.ms);
+          check('warm_repeat', r.id, r.list, warmRepeatPct);
         }
       }
     }
@@ -461,42 +521,45 @@ async function runWorker(configName, runIdx) {
       }));
       for (const r of sRes) {
         staleMs.push(r.ms);
-        stalePct.push(matchPct(stableIdsOf(r.list), expectedIdsFor(r.id)));
+        check('stale', r.id, r.list, stalePct);
       }
     }
 
-    // Cross-account isolation check (uses separate addon URLs per account).
+    // Cross-account isolation check.
     const cfgIsoA = normalizeConfig({ provider: 'torbox', providerKey: `iso-a-${configName}-${runIdx}`, disableUncached: true, addons: ['https://iso-addon-a.invalid/manifest.json'] });
     const cfgIsoB = normalizeConfig({ provider: 'torbox', providerKey: `iso-b-${configName}-${runIdx}`, disableUncached: true, addons: ['https://iso-addon-b.invalid/manifest.json'] });
     const [resA, resB] = await Promise.all([
       getStreams({ type: 'movie', id: isoId, cfg: cfgIsoA, baseUrl }),
       getStreams({ type: 'movie', id: isoId, cfg: cfgIsoB, baseUrl }),
     ]);
-    const idsA = stableIdsOf(resA);
-    const idsB = stableIdsOf(resB);
+    const idsA = rawStableIdsOf(resA);
+    const idsB = rawStableIdsOf(resB);
     let leaks = 0;
     if (idsA.includes(isoPrivB.infoHash) || idsB.includes(isoPrivA.infoHash)) leaks++;
     if (db.torrents.listForStremId(isoId).some((r) => r.infoHash === isoPrivA.infoHash || r.infoHash === isoPrivB.infoHash)) leaks++;
 
+    const overallWarmArr = spec.addonDelayMs > 0 ? [...warmFirstMs, ...warmRepeatMs] : warmFirstMs;
     const stages = {
       cold: summarize(coldMs),
-      warm: summarize(spec.addonDelayMs > 0 ? warmRepeatMs : warmMs),
-      ...(spec.addonDelayMs > 0 ? { warm_first_uncached_addon: summarize(warmMs) } : {}),
+      warm: summarize(spec.addonDelayMs > 0 ? warmRepeatMs : warmFirstMs),
+      ...(spec.addonDelayMs > 0 ? {
+        warm_first_uncached_addon: summarize(warmFirstMs),
+        warm_combined_incl_upstream: summarize(overallWarmArr),
+      } : {}),
       stale: summarize(staleMs),
     };
+
     const initialCompletenessPct = avg(coldPct);
-    const eventualCompletenessPct = avg(warmPct);
+    const warmCompletenessPct = avg(warmFirstPct);
+    const eventualCompletenessPct = avg(spec.addonDelayMs > 0 ? warmRepeatPct : warmFirstPct);
     const staleCompletenessPct = avg(stalePct);
-    const uniqueValidAvg = avg(uniqueCounts);
 
     if (unexpectedUrls.length > 0) failures.push(`unexpected mock URLs (${unexpectedUrls.length}): ${unexpectedUrls.slice(0, 5).join(', ')}`);
     if (stages.cold.p95Ms > 2000) failures.push(`cold p95 ${stages.cold.p95Ms}ms > 2000ms`);
     if (stages.warm.p95Ms > 500) failures.push(`warm p95 ${stages.warm.p95Ms}ms > 500ms`);
     if (spec.addonDelayMs > 0 && stages.warm_first_uncached_addon.p95Ms > 500) {
-      upstreamBound.push(`warm_first_uncached_addon p95=${stages.warm_first_uncached_addon.p95Ms}ms (addon delay ${spec.addonDelayMs}ms > 500ms; higher-ranked REMUX preserved, warm repeat p95=${stages.warm.p95Ms}ms)`);
+      upstreamBound.push(`warm_first_uncached_addon p95=${stages.warm_first_uncached_addon.p95Ms}ms (addon delay ${spec.addonDelayMs}ms > 500ms; warm_combined_incl_upstream p95=${stages.warm_combined_incl_upstream.p95Ms}ms, warm repeat p95=${stages.warm.p95Ms}ms; #1 ADDON preserved)`);
     }
-    if (eventualCompletenessPct < 100) failures.push(`eventual completeness ${eventualCompletenessPct}% < 100%`);
-    if (!rankCheckOk) failures.push('sort/provider-priority/addon ranking assertion failed');
     if (leaks > 0) failures.push(`cross-account or SQLite leaks detected: ${leaks}`);
 
     console.log(JSON.stringify({
@@ -505,11 +568,18 @@ async function runWorker(configName, runIdx) {
       unexpectedRequests: unexpectedUrls.length,
       stages,
       initialCompletenessPct,
+      warmCompletenessPct,
       eventualCompletenessPct,
       staleCompletenessPct,
-      uniqueValidAvg,
+      uniqueValidAvg: avg(uniqueCounts),
+      duplicatesTotal,
+      extraTotal,
+      missingInitialTotal,
+      firstPosOk,
+      orderChecksOk,
+      expectedOrderKeys: spec.expectedOrderKeys,
+      sampleOrderedKeys: sampleOrdered,
       leaks,
-      rankCheckOk,
       upstreamBound,
       failures,
     }));
@@ -585,12 +655,19 @@ if (process.argv[2] === '--worker') {
       status: failures.length ? 'FAIL' : upstreamBound.length ? 'PASS_WITH_UPSTREAM_BOUND' : 'PASS',
       unexpectedRequests: runs.reduce((a, b) => a + b.unexpectedRequests, 0),
       leaks: runs.reduce((a, b) => a + b.leaks, 0),
+      duplicates: runs.reduce((a, b) => a + b.duplicatesTotal, 0),
+      extra: runs.reduce((a, b) => a + b.extraTotal, 0),
+      missingInitial: runs.reduce((a, b) => a + b.missingInitialTotal, 0),
+      firstPosOk: runs.every((x) => x.firstPosOk),
+      orderChecksOk: runs.every((x) => x.orderChecksOk),
+      expectedOrderKeys: runs[0].expectedOrderKeys,
+      sampleOrderedKeys: runs[0].sampleOrderedKeys,
       stages: agg,
       initialCompletenessPctAvg: avg(runs.map((x) => x.initialCompletenessPct)),
+      warmCompletenessPctAvg: avg(runs.map((x) => x.warmCompletenessPct)),
       eventualCompletenessPctAvg: avg(runs.map((x) => x.eventualCompletenessPct)),
       staleCompletenessPctAvg: avg(runs.map((x) => x.staleCompletenessPct)),
       uniqueValidAvg: avg(runs.map((x) => x.uniqueValidAvg)),
-      rankCheckOk: runs.every((x) => x.rankCheckOk),
       upstreamBound,
       failures,
     });

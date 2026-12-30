@@ -45,6 +45,9 @@ export async function getStreams(request) {
     user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
       usenetEnabled: hasTorBox,
       userNewznab: cfg.userNewznab || [],
+      preferredLang: cfg.preferredLang || [],
+      langFirst: Boolean(cfg.langFirst || cfg.sortOrder?.[0] === 'language'),
+      hasCustomSort: Boolean(cfg.sortOrder?.length),
       includeAioInstant: cfg.includeAioInstant && request.configToken?.startsWith('c_') },
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });
@@ -59,8 +62,8 @@ export async function getStreams(request) {
   if (batch.complete) {
     const previewAt = Date.now();
     const preview = await prepareStreams(batch, request, true, batch.libraryOnly || batch.publicOnly || batch.privateUsenetWarm);
-    let early = preview?.good ? preview.streams : null;
-    if (preview && !preview.good) {
+    let early = preview?.good && !batch.pendingAddons ? preview.streams : null;
+    if (preview && (!preview.good || batch.pendingAddons)) {
       const final = await batch.waitForTail();
       if (final) {
         batch = final;
@@ -85,20 +88,28 @@ export async function getStreams(request) {
 function previewSatisfiesCriteria(cached, cfg) {
   const preferred = cfg.preferredLang?.[0];
   const top = cfg.resolutions[0];
+  const order = cfg.sortOrder || [];
   const topRes = (t) => t.resolution === top || (top === '8k' && t.resolution === '4k');
+  const hasRemux = (t) => t.quality === 'BluRay REMUX';
+  const hasTopAudio = (t) => t.audio?.some((x) => x === 'Atmos' || x === 'DTS:X' || x === 'TrueHD' || x === 'DTS-HD MA');
   const langOk = (t) => !preferred || t.languages.includes(preferred);
-  if (!cfg.sortOrder?.length) return cached.some((t) => topRes(t) && langOk(t));
-  const [lead, second] = cfg.sortOrder;
+  if (!order.length) return cached.some((t) => topRes(t) && langOk(t));
+  const [lead, second] = order;
   if (lead === 'language') return !preferred || cached.some((t) => t.languages.includes(preferred) && topRes(t));
   if (lead === 'resolution') {
     if (second === 'quality') {
-      return cached.some((t) => topRes(t) && (t.quality === 'BluRay REMUX' || t.quality === 'BluRay') && langOk(t));
+      return cached.some((t) =>
+        topRes(t) &&
+        hasRemux(t) &&
+        langOk(t) &&
+        (!order.includes('hdr') || t.tags?.includes('DV')) &&
+        (!order.includes('audio') || hasTopAudio(t)));
     }
     return cached.some((t) => topRes(t) && langOk(t));
   }
-  if (lead === 'quality') return cached.some((t) => (t.quality === 'BluRay REMUX' || t.quality === 'BluRay') && langOk(t));
-  if (lead === 'hdr') return cached.some((t) => t.tags?.some((x) => x === 'DV' || x === 'HDR10+' || x === 'HDR') && langOk(t));
-  if (lead === 'audio') return cached.some((t) => t.audio?.some((x) => x === 'Atmos' || x === 'DTS:X' || x === 'TrueHD' || x === 'DTS-HD MA') && langOk(t));
+  if (lead === 'quality') return cached.some((t) => hasRemux(t) && langOk(t));
+  if (lead === 'hdr') return cached.some((t) => t.tags?.includes('DV') && langOk(t));
+  if (lead === 'audio') return cached.some((t) => hasTopAudio(t) && langOk(t));
   return false;
 }
 
@@ -231,10 +242,11 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
       accts[pick.get(t.infoHash) || 0]?.provider !== 'torbox'
     ));
     const preferred = cfg.preferredLang?.[0];
+    const hasCustomSort = Boolean(cfg.sortOrder?.length);
     const langLeads = Boolean(cfg.langFirst || cfg.sortOrder?.[0] === 'language');
     // Leave room for better late matches matching active sortOrder / language preferences.
     good = previewSatisfiesCriteria(cached, cfg);
-    if (allowVerified && cached.length && (cached.length === list.length || (!cfg.disableUncached && cached.length >= 3)) &&
+    if (allowVerified && !hasCustomSort && cached.length && (cached.length === list.length || (!cfg.disableUncached && cached.length >= 3)) &&
         (!langLeads || !preferred || cached.some((t) => t.languages.includes(preferred)))) {
       good = true;
       inc('stream.verified_index');

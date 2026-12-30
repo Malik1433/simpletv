@@ -381,3 +381,310 @@ test('all 5 presets + combined config keep fast latency, filtering, and ranking 
     }
   }
 });
+
+test('P0 #1 cold library-only request (1700ms delay, langFirst=true, disableUncached=true) returns 1 stream <= 2000ms with zero false-empty', async (t) => {
+  setup(t);
+  const db = getDb();
+  const id = 'tt9940501';
+  const libItem = {
+    hash: makeHash(501),
+    name: 'ColdLibOnly.2025.2160p.German.WEB-DL.mkv',
+    download_type: 'torrent',
+    size: 2_500_000_000,
+  };
+  db.titles.put(`movie:${id}`, { name: 'ColdLibOnly', year: 2025 });
+
+  let libCalls = 0;
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    const p = new URL(u);
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/downloads/search') {
+      libCalls++;
+      await wait(1700);
+      return jsonResp({ success: true, data: [libItem] });
+    }
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/torrents/checkcached') {
+      const hs = p.searchParams.get('hash').split(',');
+      return jsonResp({ data: hs.includes(libItem.hash) ? [{ hash: libItem.hash, files: [{ id: 1, name: libItem.name, size: libItem.size }] }] : [] });
+    }
+    if (p.hostname === 'torrentio.strem.fun') return jsonResp({ streams: [] });
+    if (p.hostname === 'zileanfortheweebs.midnightignite.me') return jsonResp([]);
+    return handleUnusedPublic(u) || jsonResp({ error: `unexpected ${u}` }, 500);
+  };
+
+  const cfg = normalizeConfig({
+    provider: 'torbox',
+    providerKey: 'syn-cold-lib-only',
+    langFirst: true,
+    preferredLang: ['german'],
+    disableUncached: true,
+  });
+
+  const t0 = performance.now();
+  const first = await getStreams({ type: 'movie', id, cfg, baseUrl: 'https://test.invalid' });
+  const firstMs = Math.round(performance.now() - t0);
+  assert.equal(first.length, 1, 'cold library-only 1700ms must not return false-empty');
+  assert.deepEqual(stableIds(first), [libItem.hash]);
+  assert.ok(firstMs <= 2000, `cold library-only expected <= 2000ms, got ${firstMs}ms`);
+
+  const t1 = performance.now();
+  const second = await getStreams({ type: 'movie', id, cfg, baseUrl: 'https://test.invalid' });
+  const secondMs = Math.round(performance.now() - t1);
+  assert.deepEqual(stableIds(second), [libItem.hash]);
+  assert.ok(secondMs <= 200, `repeat expected <= 200ms, got ${secondMs}ms`);
+  assert.equal(libCalls, 1, 'repeat must reuse privateLibraryCache');
+  assert.equal(db.torrents.listForStremId(id).some((r) => r.infoHash === libItem.hash), false);
+});
+
+test('P0 #2 warm sortOrder=[size] preserves 45GB TorBox Library delayed 400ms ranked #1 in <= 500ms', async (t) => {
+  setup(t);
+  const db = getDb();
+  const id = 'tt9940502';
+  const pubRows = [
+    { infoHash: makeHash(511), title: 'SizeOnly.2025.1080p.WEB-DL.G1.mkv', size: 1e9, seeders: 100, source: 'Torrentio' },
+    { infoHash: makeHash(512), title: 'SizeOnly.2025.1080p.WEB-DL.G2.mkv', size: 2e9, seeders: 50, source: 'Torrentio' },
+    { infoHash: makeHash(513), title: 'SizeOnly.2025.1080p.WEB-DL.G3.mkv', size: 3e9, seeders: 20, source: 'Torrentio' },
+  ];
+  const bigLib = {
+    hash: makeHash(599),
+    name: 'SizeOnly.2025.2160p.WEB-DL.Big45GB.mkv',
+    download_type: 'torrent',
+    size: 45e9,
+  };
+  const byHash = new Map([...pubRows.map((r) => [r.infoHash, r]), [bigLib.hash, { infoHash: bigLib.hash, title: bigLib.name, size: bigLib.size }]]);
+  db.titles.put(`movie:${id}`, { name: 'SizeOnly', year: 2025 });
+  db.torrents.saveForStremId(id, pubRows);
+  db.scrapes.record(id, 3);
+
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    const p = new URL(u);
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/downloads/search') {
+      await wait(400);
+      return jsonResp({ success: true, data: [bigLib] });
+    }
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/torrents/checkcached') {
+      const hs = p.searchParams.get('hash').split(',').map((x) => byHash.get(x)).filter(Boolean);
+      return jsonResp({ data: hs.map((r) => ({ hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }] })) });
+    }
+    return handleUnusedPublic(u) || jsonResp({ error: `unexpected ${u}` }, 500);
+  };
+
+  const cfg = normalizeConfig({
+    provider: 'torbox',
+    providerKey: 'syn-size-400',
+    sortOrder: ['size'],
+    preferredLang: [],
+    disableUncached: true,
+  });
+
+  const t0 = performance.now();
+  const res = await getStreams({ type: 'movie', id, cfg, baseUrl: 'https://test.invalid' });
+  const ms = Math.round(performance.now() - t0);
+  assert.ok(ms <= 500, `expected <= 500ms, got ${ms}ms`);
+  assert.deepEqual(
+    res.map((s) => /\/(?:playback|resolve)\/[^/]+\/([a-f0-9]{40})/i.exec(s.url)[1]),
+    [bigLib.hash, pubRows[2].infoHash, pubRows[1].infoHash, pubRows[0].infoHash],
+  );
+  assert.equal(db.torrents.listForStremId(id).some((r) => r.infoHash === bigLib.hash), false);
+});
+
+test('P0 #3 Best Quality preset delay matrix (300/400/650/1400/1700ms): plain BluRay != REMUX across Library and Addon', async (t) => {
+  setup(t);
+  const db = getDb();
+  const delays = [300, 400, 650, 1400, 1700];
+
+  for (const sourceKind of ['library', 'addon']) {
+    for (const [idx, delayMs] of delays.entries()) {
+      for (const existingQual of ['BluRay', 'WEB-DL']) {
+        clearPrivateLibraryCache();
+        clearPrivateAddonCache();
+        const tag = `${sourceKind}-${delayMs}-${existingQual === 'BluRay' ? 'br' : 'web'}`;
+        const sid = `tt994${sourceKind === 'library' ? '6' : '7'}${idx}${existingQual === 'BluRay' ? '1' : '2'}`;
+        const baseN = (sourceKind === 'library' ? 6000 : 7000) + idx * 20 + (existingQual === 'BluRay' ? 0 : 10);
+        const pubRows = [1, 2, 3].map((j) => ({
+          infoHash: makeHash(baseN + j),
+          title: `BestMx${tag}.2025.2160p.${existingQual}.G${j}.mkv`,
+          size: (10 + j) * 1e9,
+          seeders: 50 - j * 10,
+          source: 'Torrentio',
+        }));
+        const remux = {
+          infoHash: makeHash(baseN + 9),
+          hash: makeHash(baseN + 9),
+          name: `BestMx${tag}.2025.2160p.BluRay.REMUX.DV.Atmos.mkv`,
+          title: `BestMx${tag}.2025.2160p.BluRay.REMUX.DV.Atmos.mkv`,
+          download_type: 'torrent',
+          size: 45e9,
+          seeders: 5,
+        };
+        const byHash = new Map([...pubRows, remux].map((r) => [r.infoHash, r]));
+        db.titles.put(`movie:${sid}`, { name: `BestMx${tag}`, year: 2025 });
+        db.torrents.saveForStremId(sid, pubRows);
+        db.scrapes.record(sid, 3);
+
+        globalThis.fetch = async (input) => {
+          const u = String(input);
+          const p = new URL(u);
+          if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/downloads/search') {
+            if (sourceKind === 'library') {
+              await wait(delayMs);
+              return jsonResp({ success: true, data: [remux] });
+            }
+            await wait(2400); // slow empty library must NOT block delayed addon!
+            return jsonResp({ success: true, data: [] });
+          }
+          if (p.hostname === 'best-addon.invalid') {
+            await wait(delayMs);
+            return jsonResp({ streams: [{ infoHash: remux.infoHash, title: `${remux.title}\n💾 45 GB 👤 5` }] });
+          }
+          if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/torrents/checkcached') {
+            const hs = p.searchParams.get('hash').split(',').map((x) => byHash.get(x)).filter(Boolean);
+            return jsonResp({ data: hs.map((r) => ({ hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }] })) });
+          }
+          return handleUnusedPublic(u) || jsonResp({ error: `unexpected ${u}` }, 500);
+        };
+
+        const cfg = normalizeConfig({
+          provider: 'torbox',
+          providerKey: `syn-best-${tag}`,
+          ...presetById('best').settings,
+          ...(sourceKind === 'addon' ? { addons: ['https://best-addon.invalid/manifest.json'] } : {}),
+        });
+
+        const t0 = performance.now();
+        const req1 = await getStreams({ type: 'movie', id: sid, cfg, baseUrl: 'https://test.invalid' });
+        const ms1 = Math.round(performance.now() - t0);
+
+        if (sourceKind === 'library') {
+          if (delayMs <= 400) {
+            assert.ok(ms1 <= 500, `${tag} req1 expected <= 500ms, got ${ms1}ms`);
+            assert.equal(req1.length, 4, `${tag} req1 must include delayed REMUX`);
+            assert.ok(req1[0].url.includes(remux.infoHash), `${tag} req1 must rank REMUX #1 over ${existingQual}`);
+          } else {
+            // Trade-off: warm library > 435ms keeps req1 <= 500ms and recovers REMUX #1 on req2.
+            assert.ok(ms1 <= 520, `${tag} req1 warm SLA cap exceeded: ${ms1}ms`);
+            await wait(delayMs - 300);
+            const t1 = performance.now();
+            const req2 = await getStreams({ type: 'movie', id: sid, cfg, baseUrl: 'https://test.invalid' });
+            const ms2 = Math.round(performance.now() - t1);
+            assert.ok(ms2 <= 200, `${tag} req2 expected <= 200ms, got ${ms2}ms`);
+            assert.equal(req2.length, 4, `${tag} req2 must recover REMUX`);
+            assert.ok(req2[0].url.includes(remux.infoHash), `${tag} req2 must rank REMUX #1`);
+          }
+        } else {
+          // Addon path: waits for addon WITHOUT stalling 2400ms on empty TorBox Library.
+          assert.ok(ms1 < 2200, `${tag} must not stall on 2400ms empty library (got ${ms1}ms)`);
+          if (delayMs <= 400) assert.ok(ms1 <= 500, `${tag} req1 expected <= 500ms, got ${ms1}ms`);
+          assert.equal(req1.length, 4, `${tag} req1 must preserve delayed addon REMUX`);
+          assert.ok(req1[0].url.includes(remux.infoHash), `${tag} req1 must rank addon REMUX #1 over ${existingQual}`);
+          const t1 = performance.now();
+          const req2 = await getStreams({ type: 'movie', id: sid, cfg, baseUrl: 'https://test.invalid' });
+          const ms2 = Math.round(performance.now() - t1);
+          assert.ok(ms2 <= 500, `${tag} req2 expected <= 500ms, got ${ms2}ms`);
+          assert.ok(req2[0].url.includes(remux.infoHash));
+        }
+      }
+    }
+  }
+});
+
+test('expanded matrix: all 5 sort keys, mixed torrent+Usenet, late preferred languages, and upstream failure recovery', async (t) => {
+  setup(t);
+  const db = getDb();
+
+  // 1. All 5 custom sort keys independently: size, quality, resolution, hdr, audio
+  const sortId = 'tt9940801';
+  const sItems = [
+    { infoHash: makeHash(801), title: 'SortKeys.2025.2160p.WEB-DL.mkv', size: 5e9, seeders: 10, source: 'Torrentio' },
+    { infoHash: makeHash(802), title: 'SortKeys.2025.1080p.BluRay.REMUX.mkv', size: 30e9, seeders: 10, source: 'Torrentio' },
+    { infoHash: makeHash(803), title: 'SortKeys.2025.1080p.WEB-DL.DV.mkv', size: 6e9, seeders: 10, source: 'Torrentio' },
+    { infoHash: makeHash(804), title: 'SortKeys.2025.1080p.WEB-DL.Atmos.mkv', size: 7e9, seeders: 10, source: 'Torrentio' },
+    { infoHash: makeHash(805), title: 'SortKeys.2025.1080p.WEB-DL.Big45GB.mkv', size: 45e9, seeders: 10, source: 'Torrentio' },
+  ];
+  const sMap = new Map(sItems.map((r) => [r.infoHash, r]));
+  db.titles.put(`movie:${sortId}`, { name: 'SortKeys', year: 2025 });
+  db.torrents.saveForStremId(sortId, sItems);
+  db.scrapes.record(sortId, sItems.length);
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    const p = new URL(u);
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/downloads/search') return jsonResp({ success: true, data: [] });
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/torrents/checkcached') {
+      const hs = p.searchParams.get('hash').split(',').map((x) => sMap.get(x)).filter(Boolean);
+      return jsonResp({ data: hs.map((r) => ({ hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }] })) });
+    }
+    return handleUnusedPublic(u) || jsonResp({ error: `unexpected ${u}` }, 500);
+  };
+  for (const [key, expectedWinner] of [
+    ['size', sItems[4].infoHash],
+    ['quality', sItems[1].infoHash],
+    ['resolution', sItems[0].infoHash],
+    ['hdr', sItems[2].infoHash],
+    ['audio', sItems[3].infoHash],
+  ]) {
+    const cfg = normalizeConfig({ provider: 'torbox', providerKey: `syn-key-${key}`, sortOrder: [key], disableUncached: true });
+    const out = await getStreams({ type: 'movie', id: sortId, cfg, baseUrl: 'https://test.invalid' });
+    assert.ok(out[0].url.includes(expectedWinner), `sortOrder=[${key}] must place expected winner #1`);
+  }
+
+  // 2. Upstream failure -> timeout -> recovery (mixed torrent + Usenet + addon)
+  const recId = 'tt9940802';
+  const pubRow = { infoHash: makeHash(820), title: 'RecoverDemo.2025.1080p.English.mkv', size: 2e9, seeders: 20, source: 'Torrentio' };
+  const nzbRow = { url: `https://rec-nzb.invalid/dl/${recId}`, title: 'RecoverDemo.2025.2160p.Urdu.NZB.mkv', size: 4e9 };
+  nzbRow.hash = md5(nzbRow.url);
+  const addonRow = { infoHash: makeHash(821), title: 'RecoverDemo.2025.2160p.Hindi.Addon.mkv', size: 5e9 };
+  db.titles.put(`movie:${recId}`, { name: 'RecoverDemo', year: 2025 });
+  db.torrents.saveForStremId(recId, [pubRow]);
+  db.scrapes.record(recId, 1);
+  adminSaveIndexers({ newznab: [{ name: 'RecNZB', url: 'https://rec-nzb.invalid/api', apiKey: 'syn-key' }] });
+  let phase = 'fail';
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    const p = new URL(u);
+    if (p.hostname === 'rec-addon.invalid') {
+      if (phase === 'fail') return jsonResp({ error: 'temporary 503' }, 503);
+      if (phase === 'timeout') throw new DOMException('timeout', 'AbortError');
+      return jsonResp({ streams: [{ infoHash: addonRow.infoHash, title: addonRow.title }] });
+    }
+    if (p.hostname === 'rec-nzb.invalid' && p.pathname === '/api') {
+      if (phase === 'fail') return xmlResp('', 503);
+      if (phase === 'timeout') throw new DOMException('timeout', 'AbortError');
+      return xmlResp(nzbXml([nzbRow]));
+    }
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/usenet/checkcached') {
+      return jsonResp({ success: true, data: phase === 'ok' ? [{ hash: nzbRow.hash, files: [{ id: 1, name: nzbRow.title, size: nzbRow.size }] }] : [] });
+    }
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/downloads/search') return jsonResp({ success: true, data: [] });
+    if (p.hostname === 'api.torbox.app' && p.pathname === '/v1/api/torrents/checkcached') {
+      const hs = p.searchParams.get('hash').split(',');
+      const rows = [pubRow, addonRow].filter((r) => hs.includes(r.infoHash));
+      return jsonResp({ data: rows.map((r) => ({ hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }] })) });
+    }
+    return handleUnusedPublic(u) || jsonResp({ error: `unexpected ${u}` }, 500);
+  };
+  const recCfg = normalizeConfig({
+    provider: 'torbox',
+    providerKey: 'syn-recover',
+    disableUncached: true,
+    preferredLang: ['urdu', 'hindi', 'english'],
+    langFirst: true,
+    addons: ['https://rec-addon.invalid/manifest.json'],
+  });
+  // Fail phase returns public item without poisoning privateAddonCache
+  const rFail = await getStreams({ type: 'movie', id: recId, cfg: recCfg, baseUrl: 'https://test.invalid' });
+  assert.deepEqual(stableIds(rFail), [pubRow.infoHash]);
+  // Timeout phase also does not poison privateAddonCache
+  phase = 'timeout';
+  const rTo = await getStreams({ type: 'movie', id: recId, cfg: recCfg, baseUrl: 'https://test.invalid' });
+  assert.deepEqual(stableIds(rTo), [pubRow.infoHash]);
+  // Recovery phase (after HostGuard cooldown window expires) returns all 3 mixed torrent+Usenet+addon items ordered Urdu > Hindi > English
+  resetHostGuards();
+  phase = 'ok';
+  const rOk = await getStreams({ type: 'movie', id: recId, cfg: recCfg, baseUrl: 'https://test.invalid' });
+  assert.deepEqual(
+    rOk.map((s) => /\/(?:playback|resolve)\/[^/]+\/([a-f0-9]{32,40})/i.exec(s.url)[1]),
+    [nzbRow.hash, addonRow.infoHash, pubRow.infoHash],
+  );
+  assert.equal(db.torrents.listForStremId(recId).some((r) => r.infoHash === addonRow.infoHash), false);
+});
