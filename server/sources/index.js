@@ -136,14 +136,34 @@ async function runTasks(sources, ctx, progress) {
   const tasks = sources.flatMap((s) => s.tasks(ctx).map((t) => ({ ...t, sourceId: s.id })));
   progress.pending = tasks.length;
   progress.pendingBySource = new Map();
+  progress.rowsBySource = new Map();
+  progress.failedBySource = new Map();
   for (const t of tasks) {
     progress.pendingBySource.set(t.sourceId, (progress.pendingBySource.get(t.sourceId) || 0) + 1);
   }
   return (await Promise.all(tasks.map(async (t) => {
-    const rows = await settle(t.label, t.run, t.sourceId);
+    let failed = false;
+    const rows = await settle(t.label, async () => {
+      try {
+        return await t.run();
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }, t.sourceId);
     progress.pending--;
     progress.pendingBySource.set(t.sourceId, Math.max(0, (progress.pendingBySource.get(t.sourceId) || 1) - 1));
-    if (Array.isArray(rows)) progress.rows.push(rows);
+    if (failed) {
+      progress.failedBySource.set(t.sourceId, (progress.failedBySource.get(t.sourceId) || 0) + 1);
+    }
+    if (Array.isArray(rows)) {
+      progress.rows.push(rows);
+      if (rows.length) {
+        const bucket = progress.rowsBySource.get(t.sourceId) || [];
+        bucket.push(...rows);
+        progress.rowsBySource.set(t.sourceId, bucket);
+      }
+    }
     return rows;
   }))).flat();
 }
@@ -166,6 +186,10 @@ const privateUsenetCache = new Map(); // acctScopeKey -> { usenet, at, exp }
 const PRIVATE_LIBRARY_MAX = 2000;
 const PRIVATE_LIBRARY_TTL_MS = 5 * 60_000;
 const privateLibraryCache = new Map(); // acctScopeKey -> { torrents, usenet, at, exp }
+const PRIVATE_ADDON_MAX = 2000;
+const PRIVATE_ADDON_TTL_MS = 5 * 60_000;
+const PRIVATE_ADDON_EMPTY_TTL_MS = 2 * 60_000;
+const privateAddonCache = new Map(); // acctAddonScopeKey -> { torrents, direct, empty, at, exp }
 
 export function clearPrivateUsenetCache() {
   privateUsenetCache.clear();
@@ -173,6 +197,10 @@ export function clearPrivateUsenetCache() {
 
 export function clearPrivateLibraryCache() {
   privateLibraryCache.clear();
+}
+
+export function clearPrivateAddonCache() {
+  privateAddonCache.clear();
 }
 
 function privateUsenetKey(type, id, user) {
@@ -189,6 +217,16 @@ function privateLibraryKey(type, id, user) {
   if (user?.provider !== 'torbox' || !user?.key) return null;
   const acct = accountTag(user.provider, user.key);
   return `${acct}:${user.usenetEnabled ? 'u1' : 'u0'}:${type}:${id}`;
+}
+
+function privateAddonKey(type, id, user) {
+  if (!user?.provider || !user?.key || !user?.addons?.length) return null;
+  const acct = accountTag(user.provider, user.key);
+  const addonSig = crypto.createHash('sha256')
+    .update(JSON.stringify([...user.addons].sort()) + ':' + (user.includeAioInstant ? '1' : '0'))
+    .digest('hex')
+    .slice(0, 16);
+  return `${acct}:${addonSig}:${type}:${id}`;
 }
 
 /**
@@ -220,7 +258,8 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const userSources = sources.filter((s) => s.perUser);
   const isLibraryMode = torboxSearchMode() !== 'global';
   // Private rows belong only to this request. A shared job has public inputs only.
-  const privateRows = { rows: [], pending: 0, pendingBySource: new Map() };
+  const otherRows = { rows: [], pending: 0, pendingBySource: new Map(), rowsBySource: new Map(), failedBySource: new Map() };
+  const libRows = { rows: [], pending: 0, pendingBySource: new Map(), rowsBySource: new Map(), failedBySource: new Map() };
   const pKey = !force && userSources.includes(newznab) ? privateUsenetKey(type, id, user) : null;
   let cachedPrivate = pKey ? privateUsenetCache.get(pKey) : null;
   if (cachedPrivate && cachedPrivate.exp <= Date.now()) {
@@ -237,9 +276,22 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   }
   const hasWarmPrivateLibrary = Boolean(cachedLibrary && (cachedLibrary.torrents.length || cachedLibrary.usenet.length));
   const cachedLibRows = hasWarmPrivateLibrary ? [...cachedLibrary.torrents, ...cachedLibrary.usenet] : [];
-  const activeUserSources = hasWarmPrivateLibrary ? userSources.filter((s) => s !== torboxSearch) : userSources;
-  const userPromise = runTasks(activeUserSources, ctx, privateRows).then((mine) => {
-    const combinedMine = cachedLibRows.length ? [...mine, ...cachedLibRows] : mine;
+  const aKey = userSources.includes(addons) ? privateAddonKey(type, id, user) : null;
+  if (force && aKey) privateAddonCache.delete(aKey);
+  let cachedAddon = !force && aKey ? privateAddonCache.get(aKey) : null;
+  if (cachedAddon && cachedAddon.exp <= Date.now()) {
+    privateAddonCache.delete(aKey);
+    cachedAddon = null;
+  }
+  const hasWarmPrivateAddon = Boolean(cachedAddon);
+  const hasWarmPrivateAddonItems = Boolean(cachedAddon && (cachedAddon.torrents.length || cachedAddon.direct.length));
+  const cachedAddonRows = hasWarmPrivateAddon ? [...cachedAddon.torrents, ...cachedAddon.direct] : [];
+
+  const runLibrarySeparate = isLibraryMode && userSources.includes(torboxSearch);
+  const libSources = runLibrarySeparate && !hasWarmPrivateLibrary ? [torboxSearch] : [];
+  const otherUserSources = userSources.filter((s) => !(runLibrarySeparate && s === torboxSearch) && !(hasWarmPrivateAddon && s === addons));
+
+  const otherUserPromise = runTasks(otherUserSources, ctx, otherRows).then((mine) => {
     if (pKey) {
       const mergedUsenet = mergeUsenet(mine.filter((t) => t.kind === 'usenet' && t.source !== 'TorBox Library'), ctx);
       if (mergedUsenet.length > 0) {
@@ -256,30 +308,54 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
         privateUsenetCache.delete(pKey);
       }
     }
-    if (lKey && !hasWarmPrivateLibrary && isLibraryMode) {
-      const libOnly = mine.filter((t) => t.source === 'TorBox Library');
-      const libTorrents = mergeResults(libOnly.filter((t) => t.kind !== 'usenet'), ctx);
-      const libUsenet = mergeUsenet(libOnly.filter((t) => t.kind === 'usenet'), ctx);
-      if (libTorrents.length || libUsenet.length) {
-        if (privateLibraryCache.size >= PRIVATE_LIBRARY_MAX && !privateLibraryCache.has(lKey)) {
-          privateLibraryCache.delete(privateLibraryCache.keys().next().value);
-        }
-        const now = Date.now();
-        privateLibraryCache.set(lKey, {
-          torrents: libTorrents,
-          usenet: libUsenet,
-          at: now,
-          exp: now + Math.min(freshMs, PRIVATE_LIBRARY_TTL_MS),
-        });
+    if (aKey && !hasWarmPrivateAddon && (otherRows.failedBySource.get('addons') || 0) === 0) {
+      const addonRows = otherRows.rowsBySource.get('addons') || [];
+      const addonTorrents = mergeResults(addonRows.filter((t) => !t.directUrl && t.kind !== 'usenet'), ctx);
+      const addonDirect = user?.includeAioInstant ? addonRows.filter((t) => t.directUrl && t.source === 'AIOStreams') : [];
+      const empty = addonTorrents.length === 0 && addonDirect.length === 0;
+      if (privateAddonCache.size >= PRIVATE_ADDON_MAX && !privateAddonCache.has(aKey)) {
+        privateAddonCache.delete(privateAddonCache.keys().next().value);
       }
+      const now = Date.now();
+      privateAddonCache.set(aKey, {
+        torrents: addonTorrents,
+        direct: addonDirect,
+        empty,
+        at: now,
+        exp: now + Math.min(freshMs, empty ? PRIVATE_ADDON_EMPTY_TTL_MS : PRIVATE_ADDON_TTL_MS),
+      });
     }
-    return combinedMine;
+    return mine;
   });
+
+  const libraryPromise = libSources.length
+    ? runTasks(libSources, ctx, libRows).then((mine) => {
+        if (lKey && !hasWarmPrivateLibrary && isLibraryMode) {
+          const libOnly = mine.filter((t) => t.source === 'TorBox Library');
+          const libTorrents = mergeResults(libOnly.filter((t) => t.kind !== 'usenet'), ctx);
+          const libUsenet = mergeUsenet(libOnly.filter((t) => t.kind === 'usenet'), ctx);
+          if (libTorrents.length || libUsenet.length) {
+            if (privateLibraryCache.size >= PRIVATE_LIBRARY_MAX && !privateLibraryCache.has(lKey)) {
+              privateLibraryCache.delete(privateLibraryCache.keys().next().value);
+            }
+            const now = Date.now();
+            privateLibraryCache.set(lKey, {
+              torrents: libTorrents,
+              usenet: libUsenet,
+              at: now,
+              exp: now + Math.min(freshMs, PRIVATE_LIBRARY_TTL_MS),
+            });
+          }
+        }
+        return mine;
+      })
+    : Promise.resolve([]);
+
   const record = db?.scrapes.get(id);
   const snapshot = db ? mergeResults(db.torrents.listForStremId(id, { maxAgeMs: 7 * 24 * 3600_000 }), ctx) : [];
   const freshPublic = !force && record?.found > 0 && snapshot.length > 0 && record.scrapedAt && Date.now() - record.scrapedAt < freshMs;
   const publicEmptyFresh = !force && record?.found === 0 && snapshot.length === 0 && record.scrapedAt && Date.now() - record.scrapedAt < Math.min(freshMs, 5 * 60_000);
-  const fresh = freshPublic || ((hasWarmPrivateUsenet || hasWarmPrivateLibrary) && publicEmptyFresh);
+  const fresh = freshPublic || ((hasWarmPrivateUsenet || hasWarmPrivateLibrary || hasWarmPrivateAddonItems) && publicEmptyFresh);
   const mode = fresh ? 'warm' : snapshot.length ? 'stale' : 'cold';
   inc('discovery.' + mode);
   let publicPromise;
@@ -287,7 +363,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   if (freshPublic) {
     db.scrapes.hit(id);
     publicPromise = Promise.resolve(snapshot);
-  } else if ((hasWarmPrivateUsenet || hasWarmPrivateLibrary) && publicEmptyFresh) {
+  } else if ((hasWarmPrivateUsenet || hasWarmPrivateLibrary || hasWarmPrivateAddonItems) && publicEmptyFresh) {
     db.scrapes.hit(id);
     publicPromise = Promise.resolve([]);
   } else if (!db) {
@@ -335,11 +411,25 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     inc('discovery.public_deadline');
     return TIMED_OUT;
   };
-  const complete = Promise.all([boundedPublic(), userPromise]).then(([pub, mine]) =>
-    pub === TIMED_OUT ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine));
+  const boundedLibrary = async () => {
+    if (mode !== 'cold' || !db || force || !previewMs || user?.provider !== 'torbox' || !isLibraryMode || hasWarmPrivateLibrary) {
+      return libraryPromise;
+    }
+    const value = await within(libraryPromise, Math.max(650, 1450 - (Date.now() - started)));
+    if (value !== TIMED_OUT) return value;
+    inc('discovery.library_deadline');
+    return TIMED_OUT;
+  };
+  const complete = Promise.all([boundedPublic(), otherUserPromise, boundedLibrary()]).then(([pub, otherMine, libMine]) => {
+    const timedOut = pub === TIMED_OUT || libMine === TIMED_OUT;
+    const mine = [...otherMine, ...(libMine === TIMED_OUT ? libRows.rows.flat() : libMine), ...cachedLibRows, ...cachedAddonRows];
+    return timedOut ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine);
+  });
   if (!force && previewMs > 0) {
-    const pendingOf = (srcId) => privateRows.pendingBySource?.get(srcId) || 0;
-    const canFastLibrary = (fresh || hasWarmPrivateUsenet) && user?.provider === 'torbox' && !user.addons?.length &&
+    const pendingOf = (srcId) => (otherRows.pendingBySource?.get(srcId) || 0) + (libRows.pendingBySource?.get(srcId) || 0);
+    const privatePending = () => otherRows.pending + libRows.pending;
+    const privateCollected = () => [...otherRows.rows.flat(), ...libRows.rows.flat(), ...cachedLibRows, ...cachedAddonRows];
+    const canFastLibrary = (fresh || hasWarmPrivateUsenet) && user?.provider === 'torbox' &&
       isLibraryMode &&
       userSources.every(s => s === torboxSearch || s === addons || s === newznab);
     let first;
@@ -350,7 +440,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
       first = await within(complete, previewMs - (Date.now() - started));
     }
     if (first !== TIMED_OUT) return first;
-    const early = combine([...snapshot, ...publicRows.rows.flat()], [...privateRows.rows.flat(), ...cachedLibRows], hasWarmPrivateUsenet);
+    const early = combine([...snapshot, ...publicRows.rows.flat()], privateCollected(), hasWarmPrivateUsenet);
     const earlyCount = early.torrents.length + (early.usenet?.length || 0);
     const privateUsenetWarm = Boolean(hasWarmPrivateUsenet && early.usenet?.length);
     const libraryOnly = canFastLibrary && pendingOf('newznab') === 0 && pendingOf('addons') === 0;
@@ -363,14 +453,14 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
         waitForTail: () => (privateUsenetWarm && !fresh ? Promise.resolve(null) : complete),
       };
     }
-    const publicOnly = mode === 'cold' && privateRows.pending === 0 && publicRows.pending > 0;
+    const publicOnly = mode === 'cold' && privatePending() === 0 && publicRows.pending > 0;
     if (earlyCount >= 3 || (publicOnly && earlyCount > 0)) {
-      const onlyLibraryUserPending = user?.provider === 'torbox' && !user.addons?.length &&
+      const onlyLibraryUserPending = user?.provider === 'torbox' &&
         isLibraryMode && pendingOf('newznab') === 0 && pendingOf('addons') === 0;
-      const lastPublic = !fresh && (privateRows.pending === 0 || onlyLibraryUserPending) && publicRows.pending <= 1;
+      const publicTailOnly = !fresh && (privatePending() === 0 || onlyLibraryUserPending) && publicRows.pending > 0;
       const waitForTail = async () => {
-        if (!lastPublic) return complete;
-        const final = await within(complete, 1350 - (Date.now() - started));
+        if (!publicTailOnly) return complete;
+        const final = await within(complete, Math.max(150, 1450 - (Date.now() - started)));
         return final === TIMED_OUT ? null : final;
       };
       return { ...early, complete, waitForTail, publicOnly };

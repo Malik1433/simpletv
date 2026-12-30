@@ -40,8 +40,7 @@ export async function getStreams(request) {
   // Only TorBox has the file-aware cache needed to validate a partial list
   // without re-querying the same items when more releases arrive.
   const hasTorBox = accounts(cfg).some((a) => a.provider === 'torbox' && a.providerKey);
-  const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
-    !cfg.addons?.length && !cfg.sortOrder?.length;
+  const quick = cfg.provider === 'torbox';
   let batch = await findTorrents(type, id, {
     user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
       usenetEnabled: hasTorBox,
@@ -81,6 +80,26 @@ export async function getStreams(request) {
   }
   observe('discovery', Date.now() - start);
   return finish(await prepareStreams(batch, request, false));
+}
+
+function previewSatisfiesCriteria(cached, cfg) {
+  const preferred = cfg.preferredLang?.[0];
+  const top = cfg.resolutions[0];
+  const topRes = (t) => t.resolution === top || (top === '8k' && t.resolution === '4k');
+  const langOk = (t) => !preferred || t.languages.includes(preferred);
+  if (!cfg.sortOrder?.length) return cached.some((t) => topRes(t) && langOk(t));
+  const [lead, second] = cfg.sortOrder;
+  if (lead === 'language') return !preferred || cached.some((t) => t.languages.includes(preferred) && topRes(t));
+  if (lead === 'resolution') {
+    if (second === 'quality') {
+      return cached.some((t) => topRes(t) && (t.quality === 'BluRay REMUX' || t.quality === 'BluRay') && langOk(t));
+    }
+    return cached.some((t) => topRes(t) && langOk(t));
+  }
+  if (lead === 'quality') return cached.some((t) => (t.quality === 'BluRay REMUX' || t.quality === 'BluRay') && langOk(t));
+  if (lead === 'hdr') return cached.some((t) => t.tags?.some((x) => x === 'DV' || x === 'HDR10+' || x === 'HDR') && langOk(t));
+  if (lead === 'audio') return cached.some((t) => t.audio?.some((x) => x === 'Atmos' || x === 'DTS:X' || x === 'TrueHD' || x === 'DTS-HD MA') && langOk(t));
+  return false;
 }
 
 async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { type, id, cfg, baseUrl, configToken, useDb = true }, preview, allowVerified = false) {
@@ -206,20 +225,22 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
   const list = filterAndSort(candidates, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', runtimeMin, matchContent: f => fileMatchesContent(f, meta, type) });
   let good = false;
   if (preview) {
-    const cached = list.filter(t => t.cached === true && (t.kind === 'usenet' || filesMap.get(t.infoHash)?.length));
+    const cached = list.filter((t) => t.cached === true && (
+      t.kind === 'usenet' ||
+      filesMap.get(t.infoHash)?.length ||
+      accts[pick.get(t.infoHash) || 0]?.provider !== 'torbox'
+    ));
     const preferred = cfg.preferredLang?.[0];
-    // Leave room for better late matches. Treat 4K as sufficient when 8K
-    // leads the default resolution list. Do not trade a preferred dub for speed.
-    const top = cfg.resolutions[0];
-    good = cached.some(t => (t.resolution === top || (top === '8k' && t.resolution === '4k')) &&
-      (!preferred || t.languages.includes(preferred)));
-    if (allowVerified && cached.length && cached.length === list.length &&
-        (!cfg.langFirst || !preferred || cached.some(t => t.languages.includes(preferred)))) {
+    const langLeads = Boolean(cfg.langFirst || cfg.sortOrder?.[0] === 'language');
+    // Leave room for better late matches matching active sortOrder / language preferences.
+    good = previewSatisfiesCriteria(cached, cfg);
+    if (allowVerified && cached.length && (cached.length === list.length || (!cfg.disableUncached && cached.length >= 3)) &&
+        (!langLeads || !preferred || cached.some((t) => t.languages.includes(preferred)))) {
       good = true;
       inc('stream.verified_index');
     } else if (cached.length < 3) return null;
     // Keep an explicit language-first choice, even when the last source is slow.
-    if (!good && cfg.langFirst && preferred && !cached.some(t => t.languages.includes(preferred))) return null;
+    if (!good && langLeads && preferred && !cached.some((t) => t.languages.includes(preferred))) return null;
   }
   const ctx = { baseUrl, contentId: id, verifyTracks: cfg.verifyTracks, encodedConfig: configToken || encodeConfig(cfg), providerShort: PROVIDER_SHORT[cfg.provider], season, episode, nameTemplate: cfg.nameTemplate, titleTemplate: cfg.titleTemplate };
   const streams = list.map((t) => {

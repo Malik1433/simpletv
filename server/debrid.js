@@ -113,19 +113,35 @@ const alldebrid = (key) => {
 };
 
 // ---------------- Premiumize ----------------
+const pmCheckCache = new Map(); // `${tag}:${hash}` -> { cached, exp }
+const PM_CACHE_TTL = 30_000;
+
 const premiumize = (key) => {
   const base = 'https://www.premiumize.me/api';
+  const tag = accountTag('premiumize', key);
   return {
     async checkCached(hashes) {
       const out = new Map();
+      const now = Date.now();
+      const missing = [];
+      for (const h of hashes) {
+        const hit = pmCheckCache.get(`${tag}:${h}`);
+        if (hit && hit.exp > now) out.set(h, hit.cached);
+        else missing.push(h);
+      }
       const chunks = [];
-      for (let i = 0; i < hashes.length; i += 100) chunks.push(hashes.slice(i, i + 100));
+      for (let i = 0; i < missing.length; i += 100) chunks.push(missing.slice(i, i + 100));
       await Promise.all(
         chunks.map(async (chunk) => {
           const q = chunk.map((h) => `items[]=${h}`).join('&');
           try {
             const data = await fetchJson(`${base}/cache/check?apikey=${encodeURIComponent(key)}&${q}`);
-            chunk.forEach((h, j) => out.set(h, Boolean(data?.response?.[j])));
+            const exp = Date.now() + PM_CACHE_TTL;
+            chunk.forEach((h, j) => {
+              const cached = Boolean(data?.response?.[j]);
+              out.set(h, cached);
+              setBounded(pmCheckCache, `${tag}:${h}`, { cached, exp }, 10000);
+            });
           } catch {
             chunk.forEach((h) => out.set(h, null));
           }
