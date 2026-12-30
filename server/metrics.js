@@ -2,12 +2,21 @@
 
 const counters = new Map();
 const samples = new Map(); // name -> number[] (last 500)
-const sourceEvents = new Map(); // id -> { lastSuccessAt: number|null, lastFailureAt: number|null }
+const sourceEvents = new Map(); // id -> { lastSuccessAt: number|null, lastFailureAt: number|null } (logical)
+const upstreamEvents = new Map(); // id -> { lastSuccessAt: number|null, lastFailureAt: number|null } (real HTTP)
 const startedAt = Date.now();
 
 export function inc(name, by = 1) {
   counters.set(name, (counters.get(name) || 0) + by);
   if (by > 0) {
+    const up = /^source\.(.+)\.(upstream_ok|upstream_fail)$/.exec(name);
+    if (up) {
+      let ev = upstreamEvents.get(up[1]);
+      if (!ev) upstreamEvents.set(up[1], (ev = { lastSuccessAt: null, lastFailureAt: null }));
+      if (up[2] === 'upstream_ok') ev.lastSuccessAt = Date.now();
+      else ev.lastFailureAt = Date.now();
+      return;
+    }
     const m = /^source\.(.+)\.(ok|fail)$/.exec(name);
     if (m) {
       let ev = sourceEvents.get(m[1]);
@@ -33,6 +42,14 @@ export function sourceTimestamps() {
   return out;
 }
 
+export function upstreamSourceTimestamps() {
+  const out = {};
+  for (const [id, ev] of upstreamEvents) {
+    out[id] = { lastSuccessAt: ev.lastSuccessAt, lastFailureAt: ev.lastFailureAt };
+  }
+  return out;
+}
+
 const pct = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] : null);
 
 export function snapshot() {
@@ -48,4 +65,5 @@ export function resetMetrics() {
   counters.clear();
   samples.clear();
   sourceEvents.clear();
+  upstreamEvents.clear();
 }

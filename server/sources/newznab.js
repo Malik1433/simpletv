@@ -5,7 +5,7 @@
 // TorBox /v1/api/usenet/checkcached expects).
 
 import crypto from 'node:crypto';
-import { HOUR, decodeXml as decode, createHostGuard, noteSourceCacheHit, awaitCoalesced } from './util.js';
+import { HOUR, decodeXml as decode, createHostGuard, noteSourceCacheHit, awaitCoalesced, traceHttpExecution, recordSourceValidationError } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
 import { assertPublicUrl } from '../ssrf.js';
 
@@ -184,7 +184,14 @@ async function query(endpoint, params, { trusted = true } = {}) {
     if (v !== undefined && v !== '') url.searchParams.set(k, String(v));
   }
   const key = url.toString();
-  if (!trusted) await assertPublicUrl(key);
+  if (!trusted) {
+    try {
+      await assertPublicUrl(key);
+    } catch (err) {
+      recordSourceValidationError();
+      throw err;
+    }
+  }
   const cacheKey = `${trusted ? 'T' : 'U'}:${key}`;
   const hit = responseCache.get(cacheKey);
   if (hit && hit.exp > Date.now()) {
@@ -192,7 +199,7 @@ async function query(endpoint, params, { trusted = true } = {}) {
     return hit.value;
   }
   if (inFlight.has(cacheKey)) return awaitCoalesced(inFlight.get(cacheKey));
-  const work = guardFor(url.hostname, { trusted }).run(async () => {
+  const work = guardFor(url.hostname, { trusted }).run(() => traceHttpExecution(async () => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
     try {
@@ -217,7 +224,7 @@ async function query(endpoint, params, { trusted = true } = {}) {
     } finally {
       clearTimeout(timer);
     }
-  }).finally(() => inFlight.delete(cacheKey));
+  })).finally(() => inFlight.delete(cacheKey));
   inFlight.set(cacheKey, work);
   return work;
 }

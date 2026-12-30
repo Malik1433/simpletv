@@ -10,7 +10,7 @@ import { matchesEpisode } from '../parse.js';
 import { inc } from '../metrics.js';
 import { createLimiter } from '../ratelimit.js';
 import { registerNzb } from './newznab.js';
-import { awaitCoalesced } from './util.js';
+import { awaitCoalesced, recordSourceRateLimited, recordSourceParseError } from './util.js';
 
 const BASE = process.env.TORBOX_SEARCH_API_BASE || 'https://search-api.torbox.app';
 const limiter = createLimiter({ capacity: 60, perMs: 60_000 });
@@ -47,6 +47,8 @@ function search(ctx) {
     return rows;
   }).catch(err => {
     const category = reason(err);
+    if (err?.code === 'RATE_LIMITED') recordSourceRateLimited();
+    else if (err?.code === 'INVALID_RESPONSE' || err?.code === 'PROVIDER_ERROR') recordSourceParseError();
     inc('torbox_search.error.' + category);
     const now = Date.now();
     const prev = failures.get(account);

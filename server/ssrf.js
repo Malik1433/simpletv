@@ -5,6 +5,7 @@
 // redirects, small responses, short timeout.
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { traceHttpExecution, recordSourceValidationError, recordSourceParseError } from './source-trace.js';
 
 export class UnsafeUrlError extends Error {
   constructor(message) {
@@ -69,18 +70,32 @@ const MAX_BYTES = 2 * 1024 * 1024;
 
 /** GET JSON from a user-supplied URL with all the guards on. */
 export async function safeFetchJson(raw, { timeout = 4000, lookup } = {}) {
-  const url = await assertPublicUrl(raw, lookup ? { lookup } : {});
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeout);
+  let url;
   try {
-    const res = await fetch(url, { redirect: 'manual', signal: ctrl.signal, headers: { accept: 'application/json', 'user-agent': 'SimpleTV/1.0 (+stremio addon)' } });
-    if (res.status >= 300 && res.status < 400) throw new UnsafeUrlError('Redirects are not followed');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) throw new Error('Response too large');
-    const text = await res.text();
-    if (text.length > MAX_BYTES) throw new Error('Response too large');
+    url = await assertPublicUrl(raw, lookup ? { lookup } : {});
+  } catch (err) {
+    recordSourceValidationError();
+    throw err;
+  }
+  const text = await traceHttpExecution(async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeout);
+    try {
+      const res = await fetch(url, { redirect: 'manual', signal: ctrl.signal, headers: { accept: 'application/json', 'user-agent': 'SimpleTV/1.0 (+stremio addon)' } });
+      if (res.status >= 300 && res.status < 400) throw new UnsafeUrlError('Redirects are not followed');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) throw new Error('Response too large');
+      const bodyText = await res.text();
+      if (bodyText.length > MAX_BYTES) throw new Error('Response too large');
+      return bodyText;
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+  try {
     return JSON.parse(text);
-  } finally {
-    clearTimeout(timer);
+  } catch (err) {
+    recordSourceParseError();
+    throw err;
   }
 }

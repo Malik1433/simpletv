@@ -1,7 +1,13 @@
 // Tiny fetch helper with timeout + in-memory TTL cache.
+import { traceHttpExecution, noteSourceCacheHit, awaitCoalesced } from './source-trace.js';
 
 const cache = new Map();
 const inFlight = new Map();
+
+export function clearHttpCache() {
+  cache.clear();
+  inFlight.clear();
+}
 
 export function hasCached(url) {
   const hit = cache.get(url);
@@ -20,10 +26,13 @@ export async function fetchJson(url, { timeout = 8000, ttl = 0, headers = {}, me
   const key = method === 'GET' && ttl ? url : null;
   if (key) {
     const hit = cache.get(key);
-    if (hit && hit.exp > Date.now()) return hit.value;
-    if (inFlight.has(key)) return inFlight.get(key);
+    if (hit && hit.exp > Date.now()) {
+      noteSourceCacheHit(0);
+      return hit.value;
+    }
+    if (inFlight.has(key)) return awaitCoalesced(inFlight.get(key));
   }
-  const run = (async () => {
+  const run = traceHttpExecution(async () => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeout);
     try {
@@ -56,7 +65,7 @@ export async function fetchJson(url, { timeout = 8000, ttl = 0, headers = {}, me
     } finally {
       clearTimeout(timer);
     }
-  })();
+  });
   if (!key) return run;
   inFlight.set(key, run);
   try {
@@ -69,11 +78,14 @@ export async function fetchJson(url, { timeout = 8000, ttl = 0, headers = {}, me
 export function memo(ttl, fn, cacheIf = () => true) {
   const store = new Map();
   const pending = new Map();
-  return async (...args) => {
+  const wrapped = async (...args) => {
     const key = JSON.stringify(args);
     const hit = store.get(key);
-    if (hit && hit.exp > Date.now()) return hit.value;
-    if (pending.has(key)) return pending.get(key);
+    if (hit && hit.exp > Date.now()) {
+      noteSourceCacheHit(0);
+      return hit.value;
+    }
+    if (pending.has(key)) return awaitCoalesced(pending.get(key));
     const task = Promise.resolve().then(() => fn(...args)).then(value => {
       if (cacheIf(value)) store.set(key, { value, exp: Date.now() + ttl });
       if (store.size > 1000) store.delete(store.keys().next().value);
@@ -82,4 +94,9 @@ export function memo(ttl, fn, cacheIf = () => true) {
     pending.set(key, task);
     return task;
   };
+  wrapped.clear = () => {
+    store.clear();
+    pending.clear();
+  };
+  return wrapped;
 }

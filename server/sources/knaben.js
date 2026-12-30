@@ -30,6 +30,10 @@ const search = memo(15 * 60_000, async (query) => {
     }));
 });
 
+export function clearKnabenCache() {
+  search.clear();
+}
+
 export default {
   id: 'knaben',
   tasks(ctx) {

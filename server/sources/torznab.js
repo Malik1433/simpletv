@@ -4,7 +4,7 @@
 //   http://prowlarr:9696/1/api?apikey=XXXX
 // These are the owner's own settings (may point at the LAN), not user input,
 // so they skip the SSRF guard. The URL holds a key: it is never logged.
-import { HOUR, decodeXml as decode, noteSourceCacheHit } from './util.js';
+import { HOUR, decodeXml as decode, noteSourceCacheHit, traceHttpExecution } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
 
 function tag(xml, name) {
@@ -44,6 +44,10 @@ export function parseTorznab(xml, label = 'Torznab') {
 
 const cache = new Map();
 
+export function clearTorznabCache() {
+  cache.clear();
+}
+
 async function query(endpoint, params) {
   const url = new URL(endpoint);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
@@ -53,18 +57,20 @@ async function query(endpoint, params) {
     noteSourceCacheHit();
     return hit.value;
   }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 6000);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal, headers: { accept: 'application/rss+xml, application/xml, text/xml' } });
-    if (!res.ok) throw new Error(`Torznab HTTP ${res.status}`);
-    const text = await res.text();
-    cache.set(key, { value: text, exp: Date.now() + HOUR });
-    if (cache.size > 500) cache.delete(cache.keys().next().value);
-    return text;
-  } finally {
-    clearTimeout(timer);
-  }
+  return traceHttpExecution(async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 6000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, headers: { accept: 'application/rss+xml, application/xml, text/xml' } });
+      if (!res.ok) throw new Error(`Torznab HTTP ${res.status}`);
+      const text = await res.text();
+      cache.set(key, { value: text, exp: Date.now() + HOUR });
+      if (cache.size > 500) cache.delete(cache.keys().next().value);
+      return text;
+    } finally {
+      clearTimeout(timer);
+    }
+  });
 }
 
 export function endpoints() {

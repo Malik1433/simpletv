@@ -392,10 +392,21 @@ export function Admin({ toast }) {
                       : status === 'insufficient_data'
                         ? { borderColor: 'var(--border, #6b7280)', color: 'var(--muted, #9ca3af)' }
                         : undefined;
-                  const extra = info.cooldown?.active ? ` · cooldown ${info.cooldown.remainingSec}s` : '';
+                  const upOk = info.upstream?.ok ?? info.ok ?? 0;
+                  const upFail = info.upstream?.fail ?? info.fail ?? 0;
+                  const logOk = info.logical?.ok ?? info.ok ?? 0;
+                  const logFail = info.logical?.fail ?? info.fail ?? 0;
+                  const hasDiff = logOk !== upOk || logFail !== upFail;
+                  const cacheHits = info.upstream?.cacheHits || 0;
+                  const coalesced = info.upstream?.coalesced || 0;
+                  const cooldownPart = info.cooldown?.active ? ` · cooldown ${info.cooldown.remainingSec}s` : '';
+                  const title = `${status}: upstream ${upOk} ok / ${upFail} fail · logical ${logOk} ok / ${logFail} fail`
+                    + (cacheHits ? ` · ${cacheHits} cache hits` : '')
+                    + (coalesced ? ` · ${coalesced} coalesced` : '')
+                    + cooldownPart;
                   return (
-                    <span key={name} className={`badge ${tone}`} style={style} title={`${status}: ${info.ok || 0} ok / ${info.fail || 0} fail${extra}`}>
-                      {name}: {info.ok || 0}/{info.fail || 0}
+                    <span key={name} className={`badge ${tone}`} style={style} title={title}>
+                      {name}: {upOk}/{upFail}{hasDiff ? ` (${logOk}/${logFail} tasks)` : ''}
                     </span>
                   );
                 })}

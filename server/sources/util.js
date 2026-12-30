@@ -1,32 +1,32 @@
 // Helpers shared by source plugins.
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { inc, observe } from '../metrics.js';
 import { log } from '../log.js';
+import {
+  getSourceTrace,
+  runWithSourceTrace,
+  runWithGuardSpan,
+  recordUpstreamAttempt,
+  traceHttpExecution,
+  noteSourceCacheHit,
+  awaitCoalesced,
+  recordSourceQueueWait,
+  recordSourceCooldownSkip,
+  recordSourceRateLimited,
+  recordSourceValidationError,
+  recordSourceParseError,
+} from '../source-trace.js';
+
+export {
+  traceHttpExecution,
+  noteSourceCacheHit,
+  awaitCoalesced,
+  recordSourceRateLimited,
+  recordSourceValidationError,
+  recordSourceParseError,
+};
 
 export const HOUR = 3600_000;
 const SAFE_PUBLIC_SOURCE_ID = /^[a-z0-9][a-z0-9_-]*$/i;
-const sourceTrace = new AsyncLocalStorage();
-
-export function noteSourceCacheHit(ms = 0) {
-  const ctx = sourceTrace.getStore();
-  if (ctx) ctx.cacheHitRecords.push(Math.max(0, ms));
-}
-
-export async function awaitCoalesced(promise) {
-  const ctx = sourceTrace.getStore();
-  if (!ctx) return promise;
-  const t0 = Date.now();
-  try {
-    const out = await promise;
-    ctx.coalescedRecords.push({ ms: Math.max(0, Date.now() - t0), ok: true });
-    return out;
-  } catch (err) {
-    if (err?.code !== 'SEARCH_COOLDOWN') {
-      ctx.coalescedRecords.push({ ms: Math.max(0, Date.now() - t0), ok: false });
-    }
-    throw err;
-  }
-}
 
 export function decodeXml(str) {
   return String(str || '')
@@ -72,106 +72,40 @@ export function titleVariants(name) {
 
 export const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 
-function recordQueueWaits(sourceId, queueWaits) {
-  for (const w of queueWaits) {
-    if (w > 0) {
-      inc(`source.${sourceId}.queue_wait`);
-      observe(`source.${sourceId}.queue_wait`, w);
-    }
-  }
-}
-
-function recordCooldownSkips(sourceId, skips) {
-  if (!skips.length) return;
-  inc(`source.${sourceId}.cooldown_skip`, skips.length);
-  for (const ms of skips) {
-    observe(`source.${sourceId}.cooldown_skip`, ms);
-  }
-}
-
-function recordCacheHits(sourceId, hits) {
-  if (!hits.length) return;
-  inc(`source.${sourceId}.cache_hit`, hits.length);
-  for (const ms of hits) {
-    observe(`source.${sourceId}.cache_hit`, ms);
-  }
-}
-
-function recordCoalesced(sourceId, records) {
-  if (!records.length) return;
-  inc(`source.${sourceId}.coalesced`, records.length);
-  for (const { ms } of records) {
-    observe(`source.${sourceId}.coalesced`, ms);
-  }
-}
-
-function recordAttempts(sourceId, attemptRecords, fallbackMs, fallbackOk, allowFallback) {
-  if (attemptRecords.length > 0) {
-    inc(`source.${sourceId}.attempts`, attemptRecords.length);
-    for (const { ms, ok } of attemptRecords) {
-      inc(`source.${sourceId}.${ok ? 'upstream_ok' : 'upstream_fail'}`);
-      observe(`source.${sourceId}`, ms);
-      observe(`source.${sourceId}.upstream`, ms);
-      observe(`source.${sourceId}.${ok ? 'ok' : 'fail'}`, ms);
-    }
-  } else if (allowFallback) {
-    inc(`source.${sourceId}.attempts`, 1);
-    inc(`source.${sourceId}.${fallbackOk ? 'upstream_ok' : 'upstream_fail'}`);
-    observe(`source.${sourceId}`, fallbackMs);
-    observe(`source.${sourceId}.upstream`, fallbackMs);
-    observe(`source.${sourceId}.${fallbackOk ? 'ok' : 'fail'}`, fallbackMs);
-  }
-}
-
-/** Run a source task; a failure is logged and counts as "no results". */
+/** Run a source task; a failure is logged and counts as "no results".
+ * Never synthesizes upstream HTTP attempts: real HTTP executions are recorded
+ * at the actual execution boundary (http.js, ssrf.js, newznab.js, torznab.js).
+ */
 export async function settle(label, run, sourceId = label) {
-  const ctx = {
-    sourceId,
-    attemptRecords: [], // { ms, ok }
-    queueWaits: [], // ms
-    cacheHitRecords: [], // ms
-    coalescedRecords: [], // { ms, ok }
-    cooldownSkipRecords: [], // ms
-  };
   const started = Date.now();
-  return sourceTrace.run(ctx, async () => {
+  return runWithSourceTrace(sourceId, async (ctx) => {
     try {
       const out = await run();
       const totalMs = Math.max(0, Date.now() - started);
       inc(`source.${sourceId}.ok`);
-      recordQueueWaits(sourceId, ctx.queueWaits);
-      recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
-      recordCacheHits(sourceId, ctx.cacheHitRecords);
-      recordCoalesced(sourceId, ctx.coalescedRecords);
-      const allowFallback =
-        ctx.cacheHitRecords.length === 0 &&
-        ctx.coalescedRecords.length === 0 &&
-        ctx.cooldownSkipRecords.length === 0;
-      recordAttempts(sourceId, ctx.attemptRecords, totalMs, true, allowFallback);
+      observe(`source.${sourceId}.task`, totalMs);
       return out;
     } catch (err) {
       const totalMs = Math.max(0, Date.now() - started);
-      recordQueueWaits(sourceId, ctx.queueWaits);
       if (err?.code === 'SEARCH_COOLDOWN') {
-        if (ctx.cooldownSkipRecords.length === 0) {
-          inc('source.cooldown_skip');
-          ctx.cooldownSkipRecords.push(totalMs);
-        }
-        recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
-        recordCacheHits(sourceId, ctx.cacheHitRecords);
-        recordCoalesced(sourceId, ctx.coalescedRecords);
-        recordAttempts(sourceId, ctx.attemptRecords, totalMs, false, false);
+        if (!ctx.cooldownRecorded) recordSourceCooldownSkip(totalMs);
         return [];
       }
-      recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
-      recordCacheHits(sourceId, ctx.cacheHitRecords);
-      recordCoalesced(sourceId, ctx.coalescedRecords);
+      if (err?.code === 'RATE_LIMITED' && !ctx.rateLimitRecorded) {
+        recordSourceRateLimited();
+      } else if (err?.code === 'UNSAFE_URL' && !ctx.validationRecorded) {
+        recordSourceValidationError();
+      } else if (
+        !ctx.httpFailed &&
+        !ctx.parseRecorded &&
+        !ctx.coalescedFailed &&
+        !ctx.rateLimitRecorded &&
+        !ctx.validationRecorded
+      ) {
+        recordSourceParseError();
+      }
       inc(`source.${sourceId}.fail`);
-      const allowFallback =
-        ctx.cacheHitRecords.length === 0 &&
-        ctx.coalescedRecords.length === 0 &&
-        ctx.cooldownSkipRecords.length === 0;
-      recordAttempts(sourceId, ctx.attemptRecords, totalMs, false, allowFallback);
+      observe(`source.${sourceId}.task`, totalMs);
       log.warn(`[scraper:${label}] ${err.message}`);
       return [];
     }
@@ -220,10 +154,9 @@ export function createHostGuard(
   let strikes = 0;
   const errLabel = publicSourceId || (!exposeInHealth ? 'private-source' : hostId);
 
-  const throwCooldown = (ctx, enteredAt) => {
+  const throwCooldown = (enteredAt) => {
     if (cooldownUntil - now() > 0) {
-      inc('source.cooldown_skip');
-      if (ctx) ctx.cooldownSkipRecords.push(Math.max(0, Date.now() - enteredAt));
+      recordSourceCooldownSkip(Math.max(0, Date.now() - enteredAt));
       const err = new Error(`${errLabel} cooling down`);
       err.code = 'SEARCH_COOLDOWN';
       throw err;
@@ -233,9 +166,9 @@ export function createHostGuard(
   const guard = {
     async run(fn, { bypass = false } = {}) {
       if (bypass) return fn();
-      const ctx = sourceTrace.getStore();
+      const ctx = getSourceTrace();
       const enteredAt = Date.now();
-      throwCooldown(ctx, enteredAt);
+      throwCooldown(enteredAt);
       let queueWaitMs = 0;
       if (active >= maxConcurrent) {
         const qStart = Date.now();
@@ -244,26 +177,33 @@ export function createHostGuard(
       }
       active++;
       try {
-        throwCooldown(ctx, enteredAt);
+        throwCooldown(enteredAt);
         if (minGapMs > 0 && lastSuccessAt > 0) {
           const wait = lastSuccessAt + minGapMs - now();
           if (wait > 0) {
             const gStart = Date.now();
             await sleep(wait);
             queueWaitMs += Math.max(0, Date.now() - gStart);
-            throwCooldown(ctx, enteredAt);
+            throwCooldown(enteredAt);
           }
         }
-        if (queueWaitMs > 0 && ctx) ctx.queueWaits.push(queueWaitMs);
+        if (queueWaitMs > 0) recordSourceQueueWait(queueWaitMs);
+        const span = { httpRecorded: false, cacheOrCoalesced: false, blockedBeforeHttp: false };
         const fnStart = Date.now();
         try {
-          const result = await fn();
-          if (ctx) ctx.attemptRecords.push({ ms: Math.max(0, Date.now() - fnStart), ok: true });
-          strikes = 0;
-          lastSuccessAt = now();
+          const result = await runWithGuardSpan(span, fn);
+          if (ctx && !span.httpRecorded && !span.cacheOrCoalesced && !span.blockedBeforeHttp) {
+            recordUpstreamAttempt(ctx.sourceId, Math.max(0, Date.now() - fnStart), true);
+          }
+          if (span.httpRecorded || !span.cacheOrCoalesced) {
+            strikes = 0;
+            lastSuccessAt = now();
+          }
           return result;
         } catch (err) {
-          if (ctx) ctx.attemptRecords.push({ ms: Math.max(0, Date.now() - fnStart), ok: false });
+          if (ctx && !span.httpRecorded && !span.cacheOrCoalesced && !span.blockedBeforeHttp) {
+            recordUpstreamAttempt(ctx.sourceId, Math.max(0, Date.now() - fnStart), false);
+          }
           throw err;
         }
       } catch (err) {

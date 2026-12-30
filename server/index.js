@@ -20,7 +20,7 @@ import { getProvider, NotReadyError, PROVIDER_SHORT } from './debrid.js';
 import { getDb, getDbSafe } from './db.js';
 import { startRefresher } from './refresher.js';
 import { log } from './log.js';
-import { inc, observe, snapshot, sourceTimestamps } from './metrics.js';
+import { inc, observe, snapshot, sourceTimestamps, upstreamSourceTimestamps } from './metrics.js';
 import { ipLimit, getClientIp } from './ratelimit.js';
 import { maskKey } from './secure-config.js';
 import { wrapProxyUrl } from './proxy.js';
@@ -139,10 +139,10 @@ function buildHealthSnapshot() {
   const SAFE_PUBLIC_SOURCE_ID = /^[a-z0-9][a-z0-9_-]*$/i;
   const sources = {};
   for (const [name, n] of Object.entries(snap.counters)) {
-    const m = name.match(/^source\.(.+)\.(ok|fail)$/);
+    const m = name.match(/^source\.(.+)\.(ok|fail|upstream_ok|upstream_fail)$/);
     if (!m || !SAFE_PUBLIC_SOURCE_ID.test(m[1])) continue;
     sources[m[1]] ??= { ok: 0, fail: 0 };
-    sources[m[1]][m[2]] = n;
+    if (m[2] === 'ok' || m[2] === 'fail') sources[m[1]][m[2]] = n;
   }
   for (const [name, count] of Object.entries(snap.counters)) {
     if (sources['torbox-search'] && name.startsWith('torbox_search.error.')) {
@@ -160,15 +160,31 @@ function buildHealthSnapshot() {
   }
   const MIN_HEALTH_SAMPLES = 5;
   const srcTs = sourceTimestamps();
+  const upstreamTs = upstreamSourceTimestamps();
   const guardAll = hostGuardStates();
   const activeGuards = hostGuardSnapshot();
   for (const [id, s] of Object.entries(sources)) {
     const upstreamOk = snap.counters[`source.${id}.upstream_ok`] || 0;
     const upstreamFail = snap.counters[`source.${id}.upstream_fail`] || 0;
+    const upstreamAttempts = snap.counters[`source.${id}.attempts`] || 0;
+    const cacheHits = snap.counters[`source.${id}.cache_hit`] || 0;
+    const coalesced = snap.counters[`source.${id}.coalesced`] || 0;
+    const cooldownSkips = snap.counters[`source.${id}.cooldown_skip`] || 0;
+    const rateLimited = snap.counters[`source.${id}.rate_limited`] || 0;
+    const parseErrors = snap.counters[`source.${id}.parse_error`] || 0;
+    const validationErrors = snap.counters[`source.${id}.validation_error`] || 0;
     const upstreamSamples = upstreamOk + upstreamFail;
-    const hasUpstream = upstreamSamples > 0;
-    const samples = hasUpstream ? upstreamSamples : (s.ok || 0) + (s.fail || 0);
-    const failCount = hasUpstream ? upstreamFail : (s.fail || 0);
+    const hasUpstreamTelemetry =
+      upstreamSamples > 0 ||
+      upstreamAttempts > 0 ||
+      cacheHits > 0 ||
+      coalesced > 0 ||
+      cooldownSkips > 0 ||
+      rateLimited > 0 ||
+      parseErrors > 0 ||
+      validationErrors > 0;
+    const samples = hasUpstreamTelemetry ? upstreamSamples : (s.ok || 0) + (s.fail || 0);
+    const failCount = hasUpstreamTelemetry ? upstreamFail : (s.fail || 0);
     const guard = guardAll[id] || {
       cooldownSec: 0,
       strikes: 0,
@@ -177,10 +193,25 @@ function buildHealthSnapshot() {
       partialCooldown: false,
       allCooldown: false,
     };
-    const ts = srcTs[id] || { lastSuccessAt: null, lastFailureAt: null };
+    const ts = hasUpstreamTelemetry
+      ? (upstreamTs[id] || { lastSuccessAt: null, lastFailureAt: null })
+      : (srcTs[id] || { lastSuccessAt: null, lastFailureAt: null });
     const lastOk = Math.max(ts.lastSuccessAt || 0, guard.lastSuccessAt || 0) || null;
     const lastFail = Math.max(ts.lastFailureAt || 0, guard.lastFailureAt || 0) || null;
     const insufficientData = samples < MIN_HEALTH_SAMPLES;
+    s.upstream = {
+      ok: hasUpstreamTelemetry ? upstreamOk : (s.ok || 0),
+      fail: hasUpstreamTelemetry ? upstreamFail : (s.fail || 0),
+      samples,
+      attempts: hasUpstreamTelemetry ? upstreamAttempts : samples,
+      cacheHits,
+      coalesced,
+      cooldownSkips,
+      rateLimited,
+      parseErrors,
+      validationErrors,
+    };
+    s.logical = { ok: s.ok || 0, fail: s.fail || 0 };
     s.samples = samples;
     s.lastSuccessAt = lastOk ? new Date(lastOk).toISOString() : null;
     s.lastFailureAt = lastFail ? new Date(lastFail).toISOString() : null;
