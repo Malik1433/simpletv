@@ -51,6 +51,16 @@ export async function getStreams(request) {
       includeAioInstant: cfg.includeAioInstant && request.configToken?.startsWith('c_') },
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });
+  const recordDiscoveryLatency = (ms) => {
+    observe('discovery', ms);
+    if (batch.mode === 'cold') {
+      observe(batch.joinedInFlight ? 'discovery.cold_inflight' : 'discovery.cold_fresh', ms);
+    } else if (batch.mode === 'stale') {
+      observe(batch.joinedInFlight ? 'discovery.stale_inflight' : 'discovery.stale_refresh', ms);
+    } else if (batch.mode === 'warm') {
+      observe('discovery.warm', ms);
+    }
+  };
   const finish = (streams, { isEarly = false } = {}) => {
     if (isEarly || batch.partial) {
       const reason = !streams.length
@@ -71,6 +81,8 @@ export async function getStreams(request) {
     observe('stream.' + (batch.mode || 'unavailable'), elapsed);
     if (batch.mode === 'cold') {
       observe(batch.joinedInFlight ? 'stream.cold_inflight' : 'stream.cold_fresh', elapsed);
+    } else if (batch.mode === 'stale') {
+      observe(batch.joinedInFlight ? 'stream.stale_inflight' : 'stream.stale_refresh', elapsed);
     }
     if (batch.joinedInFlight) {
       observe('stream.inflight', elapsed);
@@ -92,13 +104,13 @@ export async function getStreams(request) {
     }
     if (early) {
       inc('stream.early');
-      observe('discovery', previewAt - start);
+      recordDiscoveryLatency(previewAt - start);
       return finish(early, { isEarly: true });
     }
     inc('stream.waited_for_more');
     if (batch.complete) batch = await batch.complete;
   }
-  observe('discovery', Date.now() - start);
+  recordDiscoveryLatency(Date.now() - start);
   const preferred = cfg.preferredLang?.[0];
   const langLeads = Boolean(cfg.langFirst || cfg.sortOrder?.[0] === 'language');
   let prepared = await prepareStreams(batch, request, false);

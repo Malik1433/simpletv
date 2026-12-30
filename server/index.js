@@ -136,10 +136,11 @@ function buildHealthSnapshot() {
     db = 'error';
   }
   const snap = snapshot();
+  const SAFE_PUBLIC_SOURCE_ID = /^[a-z0-9][a-z0-9_-]*$/i;
   const sources = {};
   for (const [name, n] of Object.entries(snap.counters)) {
     const m = name.match(/^source\.(.+)\.(ok|fail)$/);
-    if (!m) continue;
+    if (!m || !SAFE_PUBLIC_SOURCE_ID.test(m[1])) continue;
     sources[m[1]] ??= { ok: 0, fail: 0 };
     sources[m[1]][m[2]] = n;
   }
@@ -161,14 +162,16 @@ function buildHealthSnapshot() {
   const srcTs = sourceTimestamps();
   const guardAll = hostGuardStates();
   const activeGuards = hostGuardSnapshot();
-  for (const [id, guard] of Object.entries(guardAll)) {
-    if (!sources[id] && (guard.cooldownSec > 0 || guard.lastFailureAt || guard.lastSuccessAt)) {
-      sources[id] = { ok: 0, fail: 0 };
-    }
-  }
   for (const [id, s] of Object.entries(sources)) {
     const samples = (s.ok || 0) + (s.fail || 0);
-    const guard = guardAll[id] || { cooldownSec: 0, strikes: 0, lastSuccessAt: null, lastFailureAt: null };
+    const guard = guardAll[id] || {
+      cooldownSec: 0,
+      strikes: 0,
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      partialCooldown: false,
+      allCooldown: false,
+    };
     const ts = srcTs[id] || { lastSuccessAt: null, lastFailureAt: null };
     const lastOk = Math.max(ts.lastSuccessAt || 0, guard.lastSuccessAt || 0) || null;
     const lastFail = Math.max(ts.lastFailureAt || 0, guard.lastFailureAt || 0) || null;
@@ -179,7 +182,7 @@ function buildHealthSnapshot() {
     s.cooldown = { active: guard.cooldownSec > 0, remainingSec: guard.cooldownSec, strikes: guard.strikes };
     s.insufficientData = insufficientData;
     if (guard.cooldownSec > 0) {
-      s.status = 'cooldown';
+      s.status = guard.partialCooldown ? 'degraded' : 'cooldown';
     } else if (insufficientData) {
       s.status = (s.fail || 0) > 0 ? 'insufficient_data' : 'ok';
     } else {

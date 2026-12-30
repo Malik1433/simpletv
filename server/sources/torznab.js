@@ -4,7 +4,7 @@
 //   http://prowlarr:9696/1/api?apikey=XXXX
 // These are the owner's own settings (may point at the LAN), not user input,
 // so they skip the SSRF guard. The URL holds a key: it is never logged.
-import { HOUR, decodeXml as decode } from './util.js';
+import { HOUR, decodeXml as decode, noteSourceCacheHit } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
 
 function tag(xml, name) {
@@ -49,7 +49,10 @@ async function query(endpoint, params) {
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
   const key = url.toString();
   const hit = cache.get(key);
-  if (hit && hit.exp > Date.now()) return hit.value;
+  if (hit && hit.exp > Date.now()) {
+    noteSourceCacheHit();
+    return hit.value;
+  }
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6000);
   try {

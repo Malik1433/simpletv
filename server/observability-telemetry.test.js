@@ -12,7 +12,9 @@ import { getDb } from './db.js';
 import { encodeConfig, normalizeConfig } from './config.js';
 import { getStreams } from './addon.js';
 import { inc, resetMetrics, snapshot } from './metrics.js';
-import { registerNzb } from './sources/newznab.js';
+import newznab, { clearNewznabCache, registerNzb } from './sources/newznab.js';
+import { adminSaveIndexers } from './billing.js';
+import { _setLookup } from './ssrf.js';
 import { createHostGuard, resetHostGuards, settle } from './sources/util.js';
 import { _setTrackReader, knownTracks } from './track-probe.js';
 import { accountTag } from './account-tag.js';
@@ -48,13 +50,18 @@ function setup(t) {
   quiet(t);
   resetMetrics();
   resetHostGuards();
+  clearNewznabCache();
   clearPrivateAddonCache();
   clearPrivateLibraryCache();
   clearPrivateUsenetCache();
+  adminSaveIndexers({ newznab: [], torznab: [] });
   const prevFetch = globalThis.fetch;
   t.after(() => {
     globalThis.fetch = prevFetch;
     _setTrackReader();
+    _setLookup();
+    clearNewznabCache();
+    adminSaveIndexers({ newznab: [], torznab: [] });
   });
 }
 
@@ -162,7 +169,7 @@ test('usenet and torrent resolves record exact once-per-request latency across h
   assert.equal(m.latencyMs['resolve.cache_hit'].count + m.latencyMs['resolve.cache_miss'].count, m.latencyMs.resolve.count);
 });
 
-test('discovery telemetry distinguishes cold_fresh, cold_inflight, warm, and stale_refresh while preserving historical counters', async (t) => {
+test('discovery telemetry distinguishes cold_fresh, cold_inflight, warm, stale_refresh, and stale_inflight with independent latencies', async (t) => {
   setup(t);
   const db = getDb();
   const coldId = 'tt9950101';
@@ -202,22 +209,35 @@ test('discovery telemetry distinguishes cold_fresh, cold_inflight, warm, and sta
   ]);
   // Repeat after discovery finishes -> 1 warm
   await getStreams({ type: 'movie', id: coldId, cfg, baseUrl: 'https://test.invalid' });
-  // Fire 1 stale refresh
-  await getStreams({ type: 'movie', id: staleId, cfg, baseUrl: 'https://test.invalid' });
+  // Fire 2 concurrent stale requests -> 1 stale_refresh + 1 stale_inflight
+  await Promise.all([
+    getStreams({ type: 'movie', id: staleId, cfg, baseUrl: 'https://test.invalid' }),
+    (async () => { await wait(30); return getStreams({ type: 'movie', id: staleId, cfg, baseUrl: 'https://test.invalid' }); })(),
+  ]);
 
   const m = snapshot();
   assert.equal(m.counters['discovery.cold'], 2, 'historical discovery.cold preserved');
   assert.equal(m.counters['discovery.cold_fresh'], 1);
   assert.equal(m.counters['discovery.cold_inflight'], 1);
-  assert.equal(m.counters['discovery.inflight'], 1);
   assert.equal(m.counters['discovery.warm'], 1);
-  assert.equal(m.counters['discovery.stale'], 1);
+  assert.equal(m.counters['discovery.stale'], 2);
   assert.equal(m.counters['discovery.stale_refresh'], 1);
+  assert.equal(m.counters['discovery.stale_inflight'], 1);
+  assert.equal(m.counters['discovery.inflight'], 2);
+
+  assert.equal(m.latencyMs['discovery.cold_fresh'].count, 1);
+  assert.equal(m.latencyMs['discovery.cold_inflight'].count, 1);
+  assert.equal(m.latencyMs['discovery.stale_refresh'].count, 1);
+  assert.equal(m.latencyMs['discovery.stale_inflight'].count, 1);
+  assert.equal(m.latencyMs['discovery.warm'].count, 1);
+
   assert.equal(m.latencyMs['stream.cold_fresh'].count, 1);
   assert.equal(m.latencyMs['stream.cold_inflight'].count, 1);
-  assert.equal(m.latencyMs['stream.inflight'].count, 1);
+  assert.equal(m.latencyMs['stream.stale_refresh'].count, 1);
+  assert.equal(m.latencyMs['stream.stale_inflight'].count, 1);
+  assert.equal(m.latencyMs['stream.inflight'].count, 2);
   assert.equal(m.latencyMs['stream.warm'].count, 1);
-  assert.equal(m.latencyMs['stream.stale'].count, 1);
+  assert.equal(m.latencyMs['stream.stale'].count, 2);
 });
 
 test('stream.partial matches x-simpletv-partial header exactly with non-overlapping reasons', async (t) => {
@@ -440,4 +460,281 @@ test('source health distinguishes cooldown, insufficient_data, degraded, down, a
   assert.equal(sf.insufficientData, false);
   assert.equal(sf.cooldown.strikes, 0);
   assert.ok(Date.parse(sf.lastSuccessAt) >= Date.parse(sf.lastFailureAt));
+});
+
+const nzbXml = (host, title) =>
+  `<?xml version="1.0"?><rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/" version="2.0"><channel><item><title>${title}</title><enclosure url="https://${host}/get?id=1" length="1500000000" /><newznab:attr name="size" value="1500000000" /><newznab:attr name="grabs" value="10" /></item></channel></rss>`;
+
+function assertCleanPublicHealth(bodyText, health, forbiddenStrings) {
+  for (const s of forbiddenStrings) {
+    assert.equal(bodyText.includes(s), false, `public /health must NOT leak "${s}"`);
+  }
+  const keys = Object.keys(health.sources || {});
+  const newznabKeys = keys.filter((k) => k.toLowerCase().includes('newznab'));
+  assert.ok(newznabKeys.length <= 1, `expected at most 1 aggregate newznab key, got ${JSON.stringify(newznabKeys)}`);
+  for (const [id, entry] of Object.entries(health.sources || {})) {
+    assert.match(id, /^[a-z0-9][a-z0-9_-]*$/i, `unsafe source key leaked in /health: ${id}`);
+    assert.ok(entry.samples > 0, `public /health must not emit zero-sample row for ${id}`);
+  }
+}
+
+test('P0: public /health never leaks admin Newznab hostnames, URLs, credentials, or per-host rows across 429, cooldown, expiry, and recovery', async (t) => {
+  setup(t);
+  let now = 20_000_000;
+  t.mock.method(Date, 'now', () => now);
+  const alphaHost = 'admin-alpha.private.example';
+  const betaHost = 'admin-beta.private.example';
+  const alphaKey = 'APIKEY_ALPHA_999';
+  const betaKey = 'APIKEY_BETA_888';
+  adminSaveIndexers({
+    newznab: [
+      { name: 'AdminAlpha', url: `https://${alphaHost}/api`, apiKey: alphaKey },
+      { name: 'AdminBeta', url: `https://${betaHost}/api`, apiKey: betaKey },
+    ],
+  });
+
+  const hits = { alpha: 0, beta: 0 };
+  const modes = { alpha: 200, beta: 200 };
+  globalThis.fetch = async (input) => {
+    const u = new URL(String(input));
+    if (u.hostname === alphaHost) {
+      hits.alpha++;
+      if (modes.alpha !== 200) return new Response('rate limit', { status: modes.alpha });
+      return new Response(nzbXml(alphaHost, 'AdminTest.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    if (u.hostname === betaHost) {
+      hits.beta++;
+      if (modes.beta !== 200) return new Response('rate limit', { status: modes.beta });
+      return new Response(nzbXml(betaHost, 'AdminTest.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    return new Response('unexpected', { status: 500 });
+  };
+
+  const runOnce = async (imdbId) => {
+    const tasks = newznab.tasks({
+      type: 'movie',
+      imdbId,
+      name: 'AdminTest',
+      user: { usenetEnabled: true, userNewznab: [] },
+    });
+    for (const task of tasks) await settle(task.label, task.run, 'newznab');
+  };
+
+  const server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const forbidden = [alphaHost, betaHost, alphaKey, betaKey, 'AdminAlpha', 'AdminBeta', 'newznab:'];
+  const fetchHealth = async () => {
+    const bodyText = await NATIVE_FETCH(`${base}/health`).then((r) => r.text());
+    const health = JSON.parse(bodyText);
+    assertCleanPublicHealth(bodyText, health, forbidden);
+    return health;
+  };
+
+  // A. Both succeed
+  await runOnce('tt9960001');
+  assert.deepEqual(hits, { alpha: 1, beta: 1 });
+  let h = await fetchHealth();
+  assert.equal(h.sources.newznab.ok, 2);
+  assert.equal(h.sources.newznab.samples, 2);
+  assert.equal(h.sources.newznab.status, 'ok');
+  assert.equal(h.sources.newznab.cooldown.active, false);
+
+  // B. Alpha returns HTTP 429 while Beta keeps succeeding (partial cooldown -> degraded)
+  now += 500;
+  modes.alpha = 429;
+  await runOnce('tt9960002');
+  assert.deepEqual(hits, { alpha: 2, beta: 2 });
+  h = await fetchHealth();
+  assert.equal(h.sources.newznab.cooldown.active, true);
+  assert.equal(h.sources.newznab.status, 'degraded');
+
+  // Next request skips Alpha via internal per-host guard while Beta still fetches
+  now += 500;
+  await runOnce('tt9960003');
+  assert.deepEqual(hits, { alpha: 2, beta: 3 }, 'Alpha must be skipped while cooling down; Beta must still be queried');
+  assert.ok((snapshot().counters['source.newznab.cooldown_skip'] || 0) >= 1);
+
+  // C. Beta also returns HTTP 429 -> all active admin indexers cooling down -> status 'cooldown'
+  now += 500;
+  modes.beta = 429;
+  await runOnce('tt9960004');
+  assert.deepEqual(hits, { alpha: 2, beta: 4 });
+  h = await fetchHealth();
+  assert.equal(h.sources.newznab.status, 'cooldown');
+  assert.equal(h.sources.newznab.cooldown.active, true);
+  assert.ok(h.sources.newznab.cooldown.remainingSec > 0);
+
+  // D. Cooldown expiry (+61s)
+  now += 61_000;
+  h = await fetchHealth();
+  assert.equal(h.sources.newznab.cooldown.active, false);
+  assert.equal(h.sources.newznab.cooldown.remainingSec, 0);
+
+  // E. Recovery on both hosts
+  modes.alpha = 200;
+  modes.beta = 200;
+  for (let i = 0; i < 6; i++) {
+    now += 1000;
+    await runOnce(`tt996001${i}`);
+  }
+  assert.ok(hits.alpha > 2 && hits.beta > 4);
+  h = await fetchHealth();
+  assert.equal(h.sources.newznab.cooldown.active, false);
+  assert.equal(h.sources.newznab.cooldown.strikes, 0);
+  assert.equal(h.sources.newznab.status, 'ok');
+});
+
+test('P0: public /health isolates user-configured Newznab indexers and never leaks hostnames, credentials, or cooldown state', async (t) => {
+  setup(t);
+  let now = 30_000_000;
+  t.mock.method(Date, 'now', () => now);
+  _setLookup(async () => [{ address: '93.184.215.14', family: 4 }]);
+
+  const userHost1 = 'user-secret-one.example';
+  const userHost2 = 'user-secret-two.example';
+  const userKey1 = 'USER_SECRET_1';
+  const userKey2 = 'USER_SECRET_2';
+  const userList = [
+    { name: 'UserOne', url: `https://${userHost1}/api`, apiKey: userKey1 },
+    { name: 'UserTwo', url: `https://${userHost2}/api`, apiKey: userKey2 },
+  ];
+
+  const hits = { one: 0, two: 0 };
+  const modes = { one: 200, two: 200 };
+  globalThis.fetch = async (input) => {
+    const u = new URL(String(input));
+    if (u.hostname === userHost1) {
+      hits.one++;
+      if (modes.one !== 200) return new Response('rate limit', { status: modes.one });
+      return new Response(nzbXml(userHost1, 'UserTest.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    if (u.hostname === userHost2) {
+      hits.two++;
+      if (modes.two !== 200) return new Response('rate limit', { status: modes.two });
+      return new Response(nzbXml(userHost2, 'UserTest.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    return new Response('unexpected', { status: 500 });
+  };
+
+  const runOnce = async (imdbId) => {
+    const tasks = newznab.tasks({
+      type: 'movie',
+      imdbId,
+      name: 'UserTest',
+      user: { usenetEnabled: true, userNewznab: userList },
+    });
+    for (const task of tasks) await settle(task.label, task.run, 'newznab');
+  };
+
+  const server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const forbidden = [userHost1, userHost2, userKey1, userKey2, 'UserOne', 'UserTwo', 'newznab:'];
+  const fetchHealth = async () => {
+    const bodyText = await NATIVE_FETCH(`${base}/health`).then((r) => r.text());
+    const health = JSON.parse(bodyText);
+    assertCleanPublicHealth(bodyText, health, forbidden);
+    return health;
+  };
+
+  // Both succeed
+  await runOnce('tt9961001');
+  assert.deepEqual(hits, { one: 1, two: 1 });
+  let h = await fetchHealth();
+  assert.equal(h.sources.newznab.cooldown.active, false);
+
+  // User indexer 1 hits HTTP 429 -> skipped internally, indexer 2 keeps working, global /health cooldown stays inactive
+  now += 500;
+  modes.one = 429;
+  await runOnce('tt9961002');
+  assert.deepEqual(hits, { one: 2, two: 2 });
+  h = await fetchHealth();
+  assert.equal(h.sources.newznab.cooldown.active, false, 'user-configured indexer 429 must not toggle global /health cooldown');
+
+  now += 500;
+  await runOnce('tt9961003');
+  assert.deepEqual(hits, { one: 2, two: 3 }, 'user indexer 1 must still obey internal per-host cooldown');
+
+  // Cooldown expires and recovers cleanly
+  now += 61_000;
+  modes.one = 200;
+  await runOnce('tt9961004');
+  assert.deepEqual(hits, { one: 3, two: 4 });
+  h = await fetchHealth();
+  assert.equal(h.sources.newznab.cooldown.active, false);
+  assert.equal(h.sources.newznab.cooldown.strikes, 0);
+});
+
+test('P1: upstream latency excludes cooldown skips, separates queue wait and cache hits from actual attempts', async (t) => {
+  setup(t);
+
+  // Part A: Exact independent repro — 1 actual upstream request taking 102ms + 24 cooldown skips
+  const g = createHostGuard('repro-p1', { maxConcurrent: 1, minGapMs: 0, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
+  await settle('repro-p1', () => g.run(async () => {
+    await wait(102);
+    const err = new Error('HTTP 429');
+    err.status = 429;
+    throw err;
+  }), 'repro-p1');
+  for (let i = 0; i < 24; i++) {
+    await settle('repro-p1', () => g.run(async () => 'never'), 'repro-p1');
+  }
+  let m = snapshot();
+  assert.equal(m.counters['source.repro-p1.attempts'], 1);
+  assert.equal(m.counters['source.repro-p1.fail'], 1);
+  assert.equal(m.counters['source.repro-p1.ok'] || 0, 0);
+  assert.equal(m.counters['source.repro-p1.cooldown_skip'], 24);
+  assert.equal(m.counters['source.cooldown_skip'], 24);
+  assert.equal(m.latencyMs['source.repro-p1'].count, 1, 'cooldown skips must never enter source upstream latency');
+  assert.ok(m.latencyMs['source.repro-p1'].p50 >= 95, `expected p50 >= 95ms, got ${m.latencyMs['source.repro-p1'].p50}ms`);
+  assert.ok(m.latencyMs['source.repro-p1'].p95 >= 95, `expected p95 >= 95ms, got ${m.latencyMs['source.repro-p1'].p95}ms`);
+  assert.ok(m.latencyMs['source.repro-p1'].max >= 95);
+  assert.equal(m.latencyMs['source.repro-p1.upstream'].count, 1);
+  assert.equal(m.latencyMs['source.repro-p1.fail'].count, 1);
+  assert.equal(m.latencyMs['source.repro-p1.cooldown_skip'].count, 24);
+
+  // Part B: Queue wait + minGapMs separated from actual upstream execution time
+  const gq = createHostGuard('repro-queue', { maxConcurrent: 1, minGapMs: 60, baseCooldownMs: 60_000 });
+  await Promise.all([
+    settle('repro-queue', () => gq.run(async () => { await wait(50); return ['a']; }), 'repro-queue'),
+    settle('repro-queue', () => gq.run(async () => { await wait(50); return ['b']; }), 'repro-queue'),
+  ]);
+  m = snapshot();
+  assert.equal(m.counters['source.repro-queue.attempts'], 2);
+  assert.equal(m.counters['source.repro-queue.ok'], 2);
+  assert.ok((m.counters['source.repro-queue.queue_wait'] || 0) >= 1);
+  assert.equal(m.latencyMs['source.repro-queue'].count, 2);
+  assert.ok(m.latencyMs['source.repro-queue'].max < 105, `upstream latency must not include queue/gap wait (got ${m.latencyMs['source.repro-queue'].max}ms)`);
+  assert.ok(m.latencyMs['source.repro-queue.queue_wait'].max >= 90, `expected queue wait >= 90ms, got ${m.latencyMs['source.repro-queue.queue_wait'].max}ms`);
+
+  // Part C: Cache hits separated from actual upstream latency in Newznab
+  adminSaveIndexers({ newznab: [{ name: 'CacheSep', url: 'https://cache-sep.private.example/api', apiKey: 'CACHE_KEY' }] });
+  let fetchCount = 0;
+  globalThis.fetch = async () => {
+    fetchCount++;
+    await wait(45);
+    return new Response(nzbXml('cache-sep.private.example', 'CacheSep.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+  };
+  const runCacheTest = async () => {
+    const tasks = newznab.tasks({
+      type: 'movie',
+      imdbId: 'tt9962001',
+      name: 'CacheSep',
+      user: { usenetEnabled: true, userNewznab: [] },
+    });
+    for (const task of tasks) await settle(task.label, task.run, 'newznab');
+  };
+  await runCacheTest();
+  await runCacheTest();
+  assert.equal(fetchCount, 1);
+  m = snapshot();
+  assert.equal(m.counters['source.newznab.attempts'], 1);
+  assert.equal(m.counters['source.newznab.cache_hit'], 1);
+  assert.equal(m.counters['source.newznab.ok'], 2);
+  assert.equal(m.latencyMs['source.newznab'].count, 1, 'cache hit must not pollute upstream latency');
+  assert.ok(m.latencyMs['source.newznab'].p95 >= 35, `expected newznab p95 >= 35ms, got ${m.latencyMs['source.newznab'].p95}ms`);
+  assert.equal(m.latencyMs['source.newznab.cache_hit'].count, 1);
 });

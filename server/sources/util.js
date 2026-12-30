@@ -1,8 +1,16 @@
 // Helpers shared by source plugins.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { inc, observe } from '../metrics.js';
 import { log } from '../log.js';
 
 export const HOUR = 3600_000;
+const SAFE_PUBLIC_SOURCE_ID = /^[a-z0-9][a-z0-9_-]*$/i;
+const sourceTrace = new AsyncLocalStorage();
+
+export function noteSourceCacheHit() {
+  const ctx = sourceTrace.getStore();
+  if (ctx) ctx.cacheHits += 1;
+}
 
 export function decodeXml(str) {
   return String(str || '')
@@ -48,24 +56,84 @@ export function titleVariants(name) {
 
 export const norm = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, ' ').trim();
 
-/** Run a source task; a failure is logged and counts as "no results". */
-export async function settle(label, run, sourceId = label) {
-  const started = Date.now();
-  try {
-    const out = await run();
-    inc(`source.${sourceId}.ok`);
-    return out;
-  } catch (err) {
-    if (err?.code === 'SEARCH_COOLDOWN') return [];
-    inc(`source.${sourceId}.fail`);
-    log.warn(`[scraper:${label}] ${err.message}`);
-    return [];
-  } finally {
-    observe(`source.${sourceId}`, Date.now() - started);
+function recordQueueWaits(sourceId, queueWaits) {
+  for (const w of queueWaits) {
+    if (w > 0) {
+      inc(`source.${sourceId}.queue_wait`);
+      observe(`source.${sourceId}.queue_wait`, w);
+    }
   }
 }
 
-const guards = new Map();
+function recordCooldownSkips(sourceId, skips) {
+  if (!skips.length) return;
+  inc(`source.${sourceId}.cooldown_skip`, skips.length);
+  for (const ms of skips) {
+    observe(`source.${sourceId}.cooldown_skip`, ms);
+  }
+}
+
+function recordAttempts(sourceId, attemptRecords, fallbackMs, fallbackOk) {
+  if (attemptRecords.length > 0) {
+    inc(`source.${sourceId}.attempts`, attemptRecords.length);
+    for (const { ms, ok } of attemptRecords) {
+      observe(`source.${sourceId}`, ms);
+      observe(`source.${sourceId}.upstream`, ms);
+      observe(`source.${sourceId}.${ok ? 'ok' : 'fail'}`, ms);
+    }
+  } else {
+    inc(`source.${sourceId}.attempts`, 1);
+    observe(`source.${sourceId}`, fallbackMs);
+    observe(`source.${sourceId}.upstream`, fallbackMs);
+    observe(`source.${sourceId}.${fallbackOk ? 'ok' : 'fail'}`, fallbackMs);
+  }
+}
+
+/** Run a source task; a failure is logged and counts as "no results". */
+export async function settle(label, run, sourceId = label) {
+  const ctx = {
+    sourceId,
+    attemptRecords: [], // { ms, ok }
+    queueWaits: [], // ms
+    cacheHits: 0,
+    cooldownSkipRecords: [], // ms
+  };
+  const started = Date.now();
+  return sourceTrace.run(ctx, async () => {
+    try {
+      const out = await run();
+      const totalMs = Math.max(0, Date.now() - started);
+      inc(`source.${sourceId}.ok`);
+      recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
+      if (ctx.attemptRecords.length === 0 && ctx.cacheHits > 0) {
+        inc(`source.${sourceId}.cache_hit`);
+        observe(`source.${sourceId}.cache_hit`, totalMs);
+      } else {
+        recordQueueWaits(sourceId, ctx.queueWaits);
+        recordAttempts(sourceId, ctx.attemptRecords, totalMs, true);
+      }
+      return out;
+    } catch (err) {
+      const totalMs = Math.max(0, Date.now() - started);
+      recordQueueWaits(sourceId, ctx.queueWaits);
+      if (err?.code === 'SEARCH_COOLDOWN') {
+        if (ctx.cooldownSkipRecords.length === 0) {
+          inc('source.cooldown_skip');
+          ctx.cooldownSkipRecords.push(totalMs);
+        }
+        recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
+        return [];
+      }
+      recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
+      inc(`source.${sourceId}.fail`);
+      recordAttempts(sourceId, ctx.attemptRecords, totalMs, false);
+      log.warn(`[scraper:${label}] ${err.message}`);
+      return [];
+    }
+  });
+}
+
+const guards = new Map(); // hostId -> { guard, publicSourceId, exposeInHealth }
 const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504, 520, 522, 524]);
 const TRANSIENT_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 
@@ -89,7 +157,15 @@ function sleep(ms) {
 /** Per-host concurrency limiter, polite gap spacer, and exponential 429/timeout cooldown guard. */
 export function createHostGuard(
   hostId,
-  { maxConcurrent = 1, minGapMs = 150, baseCooldownMs = 60_000, maxCooldownMs = 300_000, now = Date.now } = {},
+  {
+    maxConcurrent = 1,
+    minGapMs = 150,
+    baseCooldownMs = 60_000,
+    maxCooldownMs = 300_000,
+    now = () => Date.now(),
+    publicSourceId = null,
+    exposeInHealth = true,
+  } = {},
 ) {
   let active = 0;
   const queue = [];
@@ -97,11 +173,13 @@ export function createHostGuard(
   let lastFailureAt = 0;
   let cooldownUntil = 0;
   let strikes = 0;
+  const errLabel = publicSourceId || (!exposeInHealth ? 'private-source' : hostId);
 
-  const throwCooldown = () => {
+  const throwCooldown = (ctx, enteredAt) => {
     if (cooldownUntil - now() > 0) {
       inc('source.cooldown_skip');
-      const err = new Error(`${hostId} cooling down`);
+      if (ctx) ctx.cooldownSkipRecords.push(Math.max(0, Date.now() - enteredAt));
+      const err = new Error(`${errLabel} cooling down`);
       err.code = 'SEARCH_COOLDOWN';
       throw err;
     }
@@ -110,24 +188,39 @@ export function createHostGuard(
   const guard = {
     async run(fn, { bypass = false } = {}) {
       if (bypass) return fn();
-      throwCooldown();
+      const ctx = sourceTrace.getStore();
+      const enteredAt = Date.now();
+      throwCooldown(ctx, enteredAt);
+      let queueWaitMs = 0;
       if (active >= maxConcurrent) {
+        const qStart = Date.now();
         await new Promise((resolve) => queue.push(resolve));
+        queueWaitMs += Math.max(0, Date.now() - qStart);
       }
       active++;
       try {
-        throwCooldown();
+        throwCooldown(ctx, enteredAt);
         if (minGapMs > 0 && lastSuccessAt > 0) {
           const wait = lastSuccessAt + minGapMs - now();
           if (wait > 0) {
+            const gStart = Date.now();
             await sleep(wait);
-            throwCooldown();
+            queueWaitMs += Math.max(0, Date.now() - gStart);
+            throwCooldown(ctx, enteredAt);
           }
         }
-        const result = await fn();
-        strikes = 0;
-        lastSuccessAt = now();
-        return result;
+        if (queueWaitMs > 0 && ctx) ctx.queueWaits.push(queueWaitMs);
+        const fnStart = Date.now();
+        try {
+          const result = await fn();
+          if (ctx) ctx.attemptRecords.push({ ms: Math.max(0, Date.now() - fnStart), ok: true });
+          strikes = 0;
+          lastSuccessAt = now();
+          return result;
+        } catch (err) {
+          if (ctx) ctx.attemptRecords.push({ ms: Math.max(0, Date.now() - fnStart), ok: false });
+          throw err;
+        }
       } catch (err) {
         if (isTransientError(err)) {
           lastFailureAt = now();
@@ -165,27 +258,49 @@ export function createHostGuard(
     },
   };
 
-  if (hostId) guards.set(hostId, guard);
+  if (hostId) guards.set(hostId, { guard, publicSourceId, exposeInHealth });
   return guard;
 }
 
-export function hostGuardSnapshot() {
+function aggregatePublicGuards() {
+  const groups = new Map();
+  for (const [hostId, meta] of guards) {
+    if (meta.exposeInHealth === false) continue;
+    const groupId = meta.publicSourceId || hostId;
+    if (!SAFE_PUBLIC_SOURCE_ID.test(groupId)) continue;
+    let list = groups.get(groupId);
+    if (!list) groups.set(groupId, (list = []));
+    list.push(meta.guard.details());
+  }
   const out = {};
-  for (const [id, g] of guards) {
-    const s = g.state();
-    if (s.cooldownSec > 0) out[id] = s;
+  for (const [groupId, detailsList] of groups) {
+    const used = detailsList.filter((d) => d.cooldownSec > 0 || d.lastSuccessAt || d.lastFailureAt);
+    const cooling = used.filter((d) => d.cooldownSec > 0);
+    out[groupId] = {
+      cooldownSec: cooling.length ? Math.max(...cooling.map((d) => d.cooldownSec)) : 0,
+      strikes: used.length ? Math.max(...used.map((d) => d.strikes)) : 0,
+      lastSuccessAt: Math.max(0, ...used.map((d) => d.lastSuccessAt || 0)) || null,
+      lastFailureAt: Math.max(0, ...used.map((d) => d.lastFailureAt || 0)) || null,
+      partialCooldown: cooling.length > 0 && cooling.length < used.length,
+      allCooldown: cooling.length > 0 && cooling.length === used.length,
+    };
+  }
+  return out;
+}
+
+export function hostGuardSnapshot() {
+  const all = aggregatePublicGuards();
+  const out = {};
+  for (const [id, s] of Object.entries(all)) {
+    if (s.cooldownSec > 0) out[id] = { cooldownSec: s.cooldownSec, strikes: s.strikes };
   }
   return out;
 }
 
 export function hostGuardStates() {
-  const out = {};
-  for (const [id, g] of guards) {
-    out[id] = g.details();
-  }
-  return out;
+  return aggregatePublicGuards();
 }
 
 export function resetHostGuards() {
-  for (const g of guards.values()) g.reset();
+  for (const meta of guards.values()) meta.guard.reset();
 }

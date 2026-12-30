@@ -5,7 +5,7 @@
 // TorBox /v1/api/usenet/checkcached expects).
 
 import crypto from 'node:crypto';
-import { HOUR, decodeXml as decode, createHostGuard } from './util.js';
+import { HOUR, decodeXml as decode, createHostGuard, noteSourceCacheHit } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
 import { assertPublicUrl } from '../ssrf.js';
 
@@ -14,19 +14,22 @@ const REGISTRY_MAX = 10_000;
 const nzbRegistry = new Map(); // md5 -> { url, title, exp }
 const responseCache = new Map(); // scope:queryUrl -> { value, exp }
 const inFlight = new Map(); // scope:queryUrl -> Promise<string>
-const hostGuards = new Map(); // hostname -> HostGuard
+const hostGuards = new Map(); // scope:hostname -> HostGuard
 
-function guardFor(host) {
-  const key = String(host || 'newznab').toLowerCase();
-  if (!hostGuards.has(key)) {
-    hostGuards.set(key, createHostGuard(`newznab:${key}`, {
+function guardFor(host, { trusted = true } = {}) {
+  const hostKey = String(host || 'newznab').toLowerCase();
+  const scopeKey = `${trusted ? 'admin' : 'user'}:${hostKey}`;
+  if (!hostGuards.has(scopeKey)) {
+    hostGuards.set(scopeKey, createHostGuard(`newznab:${scopeKey}`, {
       maxConcurrent: 2,
       minGapMs: 150,
       baseCooldownMs: 60_000,
       maxCooldownMs: 300_000,
+      publicSourceId: 'newznab',
+      exposeInHealth: Boolean(trusted),
     }));
   }
-  return hostGuards.get(key);
+  return hostGuards.get(scopeKey);
 }
 
 export function clearNewznabCache() {
@@ -184,9 +187,12 @@ async function query(endpoint, params, { trusted = true } = {}) {
   if (!trusted) await assertPublicUrl(key);
   const cacheKey = `${trusted ? 'T' : 'U'}:${key}`;
   const hit = responseCache.get(cacheKey);
-  if (hit && hit.exp > Date.now()) return hit.value;
+  if (hit && hit.exp > Date.now()) {
+    noteSourceCacheHit();
+    return hit.value;
+  }
   if (inFlight.has(cacheKey)) return inFlight.get(cacheKey);
-  const work = guardFor(url.hostname).run(async () => {
+  const work = guardFor(url.hostname, { trusted }).run(async () => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);
     try {
@@ -216,14 +222,6 @@ async function query(endpoint, params, { trusted = true } = {}) {
   return work;
 }
 
-const hostLabel = (u) => {
-  try {
-    return new URL(u).hostname;
-  } catch {
-    return 'newznab';
-  }
-};
-
 export default {
   id: 'newznab',
   perUser: true,
@@ -231,7 +229,7 @@ export default {
     if (!ctx.user?.usenetEnabled) return [];
     const imdbDigits = String(ctx.imdbId || '').replace(/^tt/i, '');
     return newznabEndpoints(ctx.user?.userNewznab || []).map(({ url: ep, name, trusted }) => ({
-      label: `newznab:${hostLabel(ep)}`,
+      label: trusted ? 'newznab:admin' : 'newznab:user',
       run: async () => {
         const qOpts = { trusted };
         if (ctx.type === 'movie') {
