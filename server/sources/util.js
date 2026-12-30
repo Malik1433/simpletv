@@ -7,9 +7,25 @@ export const HOUR = 3600_000;
 const SAFE_PUBLIC_SOURCE_ID = /^[a-z0-9][a-z0-9_-]*$/i;
 const sourceTrace = new AsyncLocalStorage();
 
-export function noteSourceCacheHit() {
+export function noteSourceCacheHit(ms = 0) {
   const ctx = sourceTrace.getStore();
-  if (ctx) ctx.cacheHits += 1;
+  if (ctx) ctx.cacheHitRecords.push(Math.max(0, ms));
+}
+
+export async function awaitCoalesced(promise) {
+  const ctx = sourceTrace.getStore();
+  if (!ctx) return promise;
+  const t0 = Date.now();
+  try {
+    const out = await promise;
+    ctx.coalescedRecords.push({ ms: Math.max(0, Date.now() - t0), ok: true });
+    return out;
+  } catch (err) {
+    if (err?.code !== 'SEARCH_COOLDOWN') {
+      ctx.coalescedRecords.push({ ms: Math.max(0, Date.now() - t0), ok: false });
+    }
+    throw err;
+  }
 }
 
 export function decodeXml(str) {
@@ -73,16 +89,34 @@ function recordCooldownSkips(sourceId, skips) {
   }
 }
 
-function recordAttempts(sourceId, attemptRecords, fallbackMs, fallbackOk) {
+function recordCacheHits(sourceId, hits) {
+  if (!hits.length) return;
+  inc(`source.${sourceId}.cache_hit`, hits.length);
+  for (const ms of hits) {
+    observe(`source.${sourceId}.cache_hit`, ms);
+  }
+}
+
+function recordCoalesced(sourceId, records) {
+  if (!records.length) return;
+  inc(`source.${sourceId}.coalesced`, records.length);
+  for (const { ms } of records) {
+    observe(`source.${sourceId}.coalesced`, ms);
+  }
+}
+
+function recordAttempts(sourceId, attemptRecords, fallbackMs, fallbackOk, allowFallback) {
   if (attemptRecords.length > 0) {
     inc(`source.${sourceId}.attempts`, attemptRecords.length);
     for (const { ms, ok } of attemptRecords) {
+      inc(`source.${sourceId}.${ok ? 'upstream_ok' : 'upstream_fail'}`);
       observe(`source.${sourceId}`, ms);
       observe(`source.${sourceId}.upstream`, ms);
       observe(`source.${sourceId}.${ok ? 'ok' : 'fail'}`, ms);
     }
-  } else {
+  } else if (allowFallback) {
     inc(`source.${sourceId}.attempts`, 1);
+    inc(`source.${sourceId}.${fallbackOk ? 'upstream_ok' : 'upstream_fail'}`);
     observe(`source.${sourceId}`, fallbackMs);
     observe(`source.${sourceId}.upstream`, fallbackMs);
     observe(`source.${sourceId}.${fallbackOk ? 'ok' : 'fail'}`, fallbackMs);
@@ -95,7 +129,8 @@ export async function settle(label, run, sourceId = label) {
     sourceId,
     attemptRecords: [], // { ms, ok }
     queueWaits: [], // ms
-    cacheHits: 0,
+    cacheHitRecords: [], // ms
+    coalescedRecords: [], // { ms, ok }
     cooldownSkipRecords: [], // ms
   };
   const started = Date.now();
@@ -104,14 +139,15 @@ export async function settle(label, run, sourceId = label) {
       const out = await run();
       const totalMs = Math.max(0, Date.now() - started);
       inc(`source.${sourceId}.ok`);
+      recordQueueWaits(sourceId, ctx.queueWaits);
       recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
-      if (ctx.attemptRecords.length === 0 && ctx.cacheHits > 0) {
-        inc(`source.${sourceId}.cache_hit`);
-        observe(`source.${sourceId}.cache_hit`, totalMs);
-      } else {
-        recordQueueWaits(sourceId, ctx.queueWaits);
-        recordAttempts(sourceId, ctx.attemptRecords, totalMs, true);
-      }
+      recordCacheHits(sourceId, ctx.cacheHitRecords);
+      recordCoalesced(sourceId, ctx.coalescedRecords);
+      const allowFallback =
+        ctx.cacheHitRecords.length === 0 &&
+        ctx.coalescedRecords.length === 0 &&
+        ctx.cooldownSkipRecords.length === 0;
+      recordAttempts(sourceId, ctx.attemptRecords, totalMs, true, allowFallback);
       return out;
     } catch (err) {
       const totalMs = Math.max(0, Date.now() - started);
@@ -122,11 +158,20 @@ export async function settle(label, run, sourceId = label) {
           ctx.cooldownSkipRecords.push(totalMs);
         }
         recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
+        recordCacheHits(sourceId, ctx.cacheHitRecords);
+        recordCoalesced(sourceId, ctx.coalescedRecords);
+        recordAttempts(sourceId, ctx.attemptRecords, totalMs, false, false);
         return [];
       }
       recordCooldownSkips(sourceId, ctx.cooldownSkipRecords);
+      recordCacheHits(sourceId, ctx.cacheHitRecords);
+      recordCoalesced(sourceId, ctx.coalescedRecords);
       inc(`source.${sourceId}.fail`);
-      recordAttempts(sourceId, ctx.attemptRecords, totalMs, false);
+      const allowFallback =
+        ctx.cacheHitRecords.length === 0 &&
+        ctx.coalescedRecords.length === 0 &&
+        ctx.cooldownSkipRecords.length === 0;
+      recordAttempts(sourceId, ctx.attemptRecords, totalMs, false, allowFallback);
       log.warn(`[scraper:${label}] ${err.message}`);
       return [];
     }

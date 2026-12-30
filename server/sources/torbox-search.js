@@ -10,6 +10,7 @@ import { matchesEpisode } from '../parse.js';
 import { inc } from '../metrics.js';
 import { createLimiter } from '../ratelimit.js';
 import { registerNzb } from './newznab.js';
+import { awaitCoalesced } from './util.js';
 
 const BASE = process.env.TORBOX_SEARCH_API_BASE || 'https://search-api.torbox.app';
 const limiter = createLimiter({ capacity: 60, perMs: 60_000 });
@@ -35,7 +36,7 @@ function search(ctx) {
   const id = JSON.stringify([account, ctx.type, ctx.imdbId, ctx.season, ctx.episode]);
   if (pending.has(id)) {
     inc('torbox_search.coalesced');
-    return pending.get(id);
+    return awaitCoalesced(pending.get(id));
   }
   if (failures.get(account)?.until > Date.now()) {
     inc('torbox_search.skipped');

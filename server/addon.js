@@ -60,6 +60,9 @@ export async function getStreams(request) {
     } else if (batch.mode === 'warm') {
       observe('discovery.warm', ms);
     }
+    if (batch.joinedInFlight) {
+      observe('discovery.inflight', ms);
+    }
   };
   const finish = (streams, { isEarly = false } = {}) => {
     if (isEarly || batch.partial) {

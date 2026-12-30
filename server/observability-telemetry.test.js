@@ -11,8 +11,9 @@ import { app } from './index.js';
 import { getDb } from './db.js';
 import { encodeConfig, normalizeConfig } from './config.js';
 import { getStreams } from './addon.js';
-import { inc, resetMetrics, snapshot } from './metrics.js';
+import { inc, observe, resetMetrics, snapshot } from './metrics.js';
 import newznab, { clearNewznabCache, registerNzb } from './sources/newznab.js';
+import torboxSearch, { resetTorboxSearchState } from './sources/torbox-search.js';
 import { adminSaveIndexers } from './billing.js';
 import { _setLookup } from './ssrf.js';
 import { createHostGuard, resetHostGuards, settle } from './sources/util.js';
@@ -51,6 +52,7 @@ function setup(t) {
   resetMetrics();
   resetHostGuards();
   clearNewznabCache();
+  resetTorboxSearchState();
   clearPrivateAddonCache();
   clearPrivateLibraryCache();
   clearPrivateUsenetCache();
@@ -61,6 +63,7 @@ function setup(t) {
     _setTrackReader();
     _setLookup();
     clearNewznabCache();
+    resetTorboxSearchState();
     adminSaveIndexers({ newznab: [], torznab: [] });
   });
 }
@@ -229,6 +232,7 @@ test('discovery telemetry distinguishes cold_fresh, cold_inflight, warm, stale_r
   assert.equal(m.latencyMs['discovery.cold_inflight'].count, 1);
   assert.equal(m.latencyMs['discovery.stale_refresh'].count, 1);
   assert.equal(m.latencyMs['discovery.stale_inflight'].count, 1);
+  assert.equal(m.latencyMs['discovery.inflight'].count, m.counters['discovery.inflight']);
   assert.equal(m.latencyMs['discovery.warm'].count, 1);
 
   assert.equal(m.latencyMs['stream.cold_fresh'].count, 1);
@@ -737,4 +741,273 @@ test('P1: upstream latency excludes cooldown skips, separates queue wait and cac
   assert.equal(m.latencyMs['source.newznab'].count, 1, 'cache hit must not pollute upstream latency');
   assert.ok(m.latencyMs['source.newznab'].p95 >= 35, `expected newznab p95 >= 35ms, got ${m.latencyMs['source.newznab'].p95}ms`);
   assert.equal(m.latencyMs['source.newznab.cache_hit'].count, 1);
+});
+
+test('P1: coalesced identical Newznab requests (1, 5, 20, 50) count exactly 1 upstream attempt and track followers separately', async (t) => {
+  setup(t);
+  adminSaveIndexers({ newznab: [{ name: 'CoalMatrix', url: 'https://coal-matrix.private.example/api', apiKey: 'COAL_KEY' }] });
+
+  for (const [idx, n] of [1, 5, 20, 50].entries()) {
+    resetMetrics();
+    resetHostGuards();
+    clearNewznabCache();
+    let fetches = 0;
+    globalThis.fetch = async () => {
+      fetches++;
+      await wait(60);
+      return new Response(nzbXml('coal-matrix.private.example', `Coal${n}.2025.1080p.mkv`), { status: 200, headers: { 'content-type': 'application/xml' } });
+    };
+    const imdbId = `tt997000${idx}`;
+    const runOne = () => {
+      const tasks = newznab.tasks({
+        type: 'movie',
+        imdbId,
+        name: `Coal${n}`,
+        user: { usenetEnabled: true, userNewznab: [] },
+      });
+      return Promise.all(tasks.map((task) => settle(task.label, task.run, 'newznab')));
+    };
+    await Promise.all(Array.from({ length: n }, () => runOne()));
+    const m = snapshot();
+    assert.equal(fetches, 1, `N=${n}: expected exactly 1 HTTP fetch`);
+    assert.equal(m.counters['source.newznab.attempts'], 1, `N=${n}: attempts must equal 1`);
+    assert.equal(m.counters['source.newznab.upstream_ok'], 1, `N=${n}: upstream_ok must equal 1`);
+    assert.equal(m.counters['source.newznab.upstream_fail'] || 0, 0, `N=${n}: upstream_fail must equal 0`);
+    assert.equal(m.counters['source.newznab.ok'], n, `N=${n}: logical ok counter preserved`);
+    assert.equal(m.counters['source.newznab.coalesced'] || 0, n - 1, `N=${n}: coalesced count must equal N-1`);
+    assert.equal(m.latencyMs['source.newznab'].count, 1, `N=${n}: source.newznab latency count must be 1`);
+    assert.equal(m.latencyMs['source.newznab.upstream'].count, 1, `N=${n}: upstream latency count must be 1`);
+    assert.equal(m.latencyMs['source.newznab.ok'].count, 1, `N=${n}: ok latency count must be 1`);
+    assert.equal(m.latencyMs['source.newznab.coalesced']?.count || 0, n - 1, `N=${n}: coalesced latency count must equal N-1`);
+    assert.ok(m.latencyMs['source.newznab.upstream'].p95 >= 50, `N=${n}: leader upstream latency should reflect ~60ms fetch`);
+  }
+});
+
+test('P1: coalesced 429, 503, and timeout failures count 1 upstream attempt, skip during cooldown, report meaningful /health samples, and recover', async (t) => {
+  setup(t);
+  let now = 40_000_000;
+  t.mock.method(Date, 'now', () => now);
+  adminSaveIndexers({ newznab: [{ name: 'CoalFail', url: 'https://coal-fail.private.example/api', apiKey: 'FAIL_KEY' }] });
+
+  const server = app.listen(0);
+  await new Promise((r) => server.once('listening', r));
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const runBatch = (imdbId, n = 5) => Promise.all(Array.from({ length: n }, () => {
+    const tasks = newznab.tasks({
+      type: 'movie',
+      imdbId,
+      name: 'CoalFail',
+      user: { usenetEnabled: true, userNewznab: [] },
+    });
+    return Promise.all(tasks.map((task) => settle(task.label, task.run, 'newznab')));
+  }));
+
+  // 1. HTTP 429 — 5 concurrent -> 1 fetch, 1 attempt, 4 coalesced, logical fail=5, /health samples=1
+  let fetches = 0;
+  globalThis.fetch = async () => {
+    fetches++;
+    await wait(30);
+    return new Response('rate limited', { status: 429 });
+  };
+  await runBatch('tt9971001', 5);
+  let m = snapshot();
+  assert.equal(fetches, 1);
+  assert.equal(m.counters['source.newznab.attempts'], 1);
+  assert.equal(m.counters['source.newznab.upstream_fail'], 1);
+  assert.equal(m.counters['source.newznab.coalesced'], 4);
+  assert.equal(m.counters['source.newznab.fail'], 5);
+  assert.equal(m.latencyMs['source.newznab.upstream'].count, 1);
+  assert.equal(m.latencyMs['source.newznab.fail'].count, 1);
+  assert.equal(m.latencyMs['source.newznab.coalesced'].count, 4);
+
+  // Follow-up request during cooldown triggers cooldown_skip (no extra fetch or attempt)
+  await runBatch('tt9971002', 1);
+  m = snapshot();
+  assert.equal(fetches, 1);
+  assert.equal(m.counters['source.newznab.attempts'], 1);
+  assert.equal(m.counters['source.newznab.cooldown_skip'], 1);
+
+  // /health reports 1 real upstream sample (NOT 5 logical failures)
+  let h = await NATIVE_FETCH(`${base}/health`).then((r) => r.json());
+  assert.equal(h.sources.newznab.samples, 1);
+  assert.equal(h.sources.newznab.insufficientData, true);
+  assert.equal(h.sources.newznab.status, 'cooldown');
+
+  // After cooldown expires, still 1 sample -> insufficient_data (NOT down)
+  now += 61_000;
+  h = await NATIVE_FETCH(`${base}/health`).then((r) => r.json());
+  assert.equal(h.sources.newznab.samples, 1);
+  assert.equal(h.sources.newznab.insufficientData, true);
+  assert.equal(h.sources.newznab.status, 'insufficient_data');
+
+  // 2. HTTP 503 — 5 concurrent -> +1 fetch, +1 attempt, +4 coalesced
+  globalThis.fetch = async () => {
+    fetches++;
+    await wait(30);
+    return new Response('unavailable', { status: 503 });
+  };
+  await runBatch('tt9971003', 5);
+  m = snapshot();
+  assert.equal(fetches, 2);
+  assert.equal(m.counters['source.newznab.attempts'], 2);
+  assert.equal(m.counters['source.newznab.upstream_fail'], 2);
+  assert.equal(m.counters['source.newznab.coalesced'], 8);
+  assert.equal(m.latencyMs['source.newznab.upstream'].count, 2);
+
+  // 3. Timeout (AbortError) — advance past 2nd-strike backoff (120s)
+  now += 121_000;
+  globalThis.fetch = async () => {
+    fetches++;
+    await wait(30);
+    throw new DOMException('timeout', 'AbortError');
+  };
+  await runBatch('tt9971004', 5);
+  m = snapshot();
+  assert.equal(fetches, 3);
+  assert.equal(m.counters['source.newznab.attempts'], 3);
+  assert.equal(m.counters['source.newznab.upstream_fail'], 3);
+  assert.equal(m.counters['source.newznab.coalesced'], 12);
+  assert.equal(m.latencyMs['source.newznab.upstream'].count, 3);
+
+  // 4. Recovery after 3rd-strike backoff (240s)
+  now += 241_000;
+  globalThis.fetch = async () => {
+    fetches++;
+    await wait(20);
+    return new Response(nzbXml('coal-fail.private.example', 'CoalFail.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+  };
+  await runBatch('tt9971005', 5);
+  m = snapshot();
+  assert.equal(fetches, 4);
+  assert.equal(m.counters['source.newznab.attempts'], 4);
+  assert.equal(m.counters['source.newznab.upstream_ok'], 1);
+  assert.equal(m.counters['source.newznab.upstream_fail'], 3);
+  assert.equal(m.counters['source.newznab.coalesced'], 16);
+  assert.equal(m.latencyMs['source.newznab.upstream'].count, 4);
+  h = await NATIVE_FETCH(`${base}/health`).then((r) => r.json());
+  assert.equal(h.sources.newznab.cooldown.active, false);
+  assert.equal(h.sources.newznab.cooldown.strikes, 0);
+  assert.equal(h.sources.newznab.samples, 4);
+});
+
+test('P1: mixed cache hits, coalesced followers, and real fetches maintain exact upstream attempt parity', async (t) => {
+  setup(t);
+  adminSaveIndexers({ newznab: [{ name: 'MixIdx', url: 'https://mix-idx.private.example/api', apiKey: 'MIX_KEY' }] });
+  let fetches = 0;
+  globalThis.fetch = async (input) => {
+    fetches++;
+    const u = new URL(String(input));
+    const ep = u.searchParams.get('ep');
+    await wait(45);
+    const title = ep ? `MixShow.S01E0${ep}.1080p.mkv` : 'MixShow.S01E01.1080p.mkv';
+    return new Response(nzbXml('mix-idx.private.example', title), { status: 200, headers: { 'content-type': 'application/xml' } });
+  };
+
+  const runEp = (episode) => {
+    const tasks = newznab.tasks({
+      type: 'series',
+      imdbId: 'tt9972001',
+      name: 'MixShow',
+      season: 1,
+      episode,
+      user: { usenetEnabled: true, userNewznab: [] },
+    });
+    return Promise.all(tasks.map((task) => settle(task.label, task.run, 'newznab')));
+  };
+
+  // S01E01: ep query + season query -> 2 real fetches
+  await runEp(1);
+  // S01E02: ep query (real fetch) + season query (cache hit!) -> +1 real fetch, +1 cache hit
+  await runEp(2);
+  // Concurrent S01E03 + S01E03: ep query coalesced (1 real fetch + 1 coalesced) + season cache hit (2 cache hits)
+  await Promise.all([runEp(3), runEp(3)]);
+
+  const m = snapshot();
+  assert.equal(fetches, 4);
+  assert.equal(m.counters['source.newznab.attempts'], fetches, 'attempts must match exact real HTTP fetches');
+  assert.equal(m.latencyMs['source.newznab.upstream'].count, fetches, 'upstream latency count must match exact real HTTP fetches');
+  assert.equal(m.counters['source.newznab.cache_hit'], 3);
+  assert.equal(m.counters['source.newznab.coalesced'], 1);
+  assert.equal(m.counters['source.newznab.ok'], 4);
+});
+
+test('P1: Newznab and TorBox Search preserve account isolation while coalescing same-account requests', async (t) => {
+  setup(t);
+  _setLookup(async () => [{ address: '93.184.215.14', family: 4 }]);
+
+  // Part A: Two distinct user Newznab API keys NEVER coalesce across accounts
+  let nzbFetches = 0;
+  let tbFetches = 0;
+  globalThis.fetch = async (input) => {
+    const u = new URL(String(input));
+    if (u.hostname === 'iso-nzb.example') {
+      nzbFetches++;
+      await wait(40);
+      return new Response(nzbXml('iso-nzb.example', 'IsoFilm.2025.1080p.mkv'), { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    if (u.hostname === 'api.torbox.app' && u.pathname === '/v1/api/downloads/search') {
+      tbFetches++;
+      await wait(50);
+      return jsonResp({ success: true, data: [] });
+    }
+    return jsonResp({ error: 'unexpected' }, 500);
+  };
+
+  const runUserNzb = (apiKey) => {
+    const tasks = newznab.tasks({
+      type: 'movie',
+      imdbId: 'tt9973001',
+      name: 'IsoFilm',
+      user: { usenetEnabled: true, userNewznab: [{ name: 'Iso', url: 'https://iso-nzb.example/api', apiKey }] },
+    });
+    return Promise.all(tasks.map((task) => settle(task.label, task.run, 'newznab')));
+  };
+  await Promise.all([runUserNzb('KEY_A'), runUserNzb('KEY_B')]);
+  let m = snapshot();
+  assert.equal(nzbFetches, 2, 'different account API keys must never coalesce');
+  assert.equal(m.counters['source.newznab.attempts'], 2);
+  assert.equal(m.counters['source.newznab.coalesced'] || 0, 0);
+
+  // Part B: TorBox Search coalesces 5 identical same-account calls (1 attempt, 4 coalesced)
+  const runTb = (key) => {
+    const tasks = torboxSearch.tasks({
+      type: 'movie',
+      imdbId: 'tt9973002',
+      name: 'IsoTbFilm',
+      meta: { name: 'IsoTbFilm', year: 2025 },
+      user: { provider: 'torbox', key, usenetEnabled: false },
+    });
+    return Promise.all(tasks.map((task) => settle(task.label, task.run, 'torbox-search')));
+  };
+  await Promise.all(Array.from({ length: 5 }, () => runTb('TB_SAME_KEY')));
+  m = snapshot();
+  assert.equal(tbFetches, 1, 'same-account concurrent TorBox searches must coalesce to 1 fetch');
+  assert.equal(m.counters['source.torbox-search.attempts'], 1);
+  assert.equal(m.counters['source.torbox-search.upstream_ok'], 1);
+  assert.equal(m.counters['source.torbox-search.coalesced'], 4);
+  assert.equal(m.counters['torbox_search.coalesced'], 4);
+  assert.equal(m.counters['source.torbox-search.ok'], 5);
+  assert.equal(m.latencyMs['source.torbox-search.upstream'].count, 1);
+  assert.equal(m.latencyMs['source.torbox-search.coalesced'].count, 4);
+
+  // Different TorBox account never coalesces with TB_SAME_KEY
+  await Promise.all([runTb('TB_KEY_X'), runTb('TB_KEY_Y')]);
+  m = snapshot();
+  assert.equal(tbFetches, 3, 'different TorBox accounts must issue separate fetches');
+  assert.equal(m.counters['source.torbox-search.attempts'], 3);
+  assert.equal(m.latencyMs['source.torbox-search.upstream'].count, 3);
+});
+
+test('P1: latency histogram respects the 500-sample ring buffer while counters retain full totals', () => {
+  resetMetrics();
+  for (let i = 0; i < 520; i++) {
+    inc('discovery.inflight');
+    observe('discovery.inflight', i);
+  }
+  const m = snapshot();
+  assert.equal(m.counters['discovery.inflight'], 520);
+  assert.equal(m.latencyMs['discovery.inflight'].count, Math.min(520, 500));
+  assert.equal(m.latencyMs['discovery.inflight'].max, 519);
 });

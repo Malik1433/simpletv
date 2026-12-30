@@ -5,7 +5,7 @@
 // TorBox /v1/api/usenet/checkcached expects).
 
 import crypto from 'node:crypto';
-import { HOUR, decodeXml as decode, createHostGuard, noteSourceCacheHit } from './util.js';
+import { HOUR, decodeXml as decode, createHostGuard, noteSourceCacheHit, awaitCoalesced } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
 import { assertPublicUrl } from '../ssrf.js';
 
@@ -191,7 +191,7 @@ async function query(endpoint, params, { trusted = true } = {}) {
     noteSourceCacheHit();
     return hit.value;
   }
-  if (inFlight.has(cacheKey)) return inFlight.get(cacheKey);
+  if (inFlight.has(cacheKey)) return awaitCoalesced(inFlight.get(cacheKey));
   const work = guardFor(url.hostname, { trusted }).run(async () => {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 3500);

@@ -163,7 +163,12 @@ function buildHealthSnapshot() {
   const guardAll = hostGuardStates();
   const activeGuards = hostGuardSnapshot();
   for (const [id, s] of Object.entries(sources)) {
-    const samples = (s.ok || 0) + (s.fail || 0);
+    const upstreamOk = snap.counters[`source.${id}.upstream_ok`] || 0;
+    const upstreamFail = snap.counters[`source.${id}.upstream_fail`] || 0;
+    const upstreamSamples = upstreamOk + upstreamFail;
+    const hasUpstream = upstreamSamples > 0;
+    const samples = hasUpstream ? upstreamSamples : (s.ok || 0) + (s.fail || 0);
+    const failCount = hasUpstream ? upstreamFail : (s.fail || 0);
     const guard = guardAll[id] || {
       cooldownSec: 0,
       strikes: 0,
@@ -184,9 +189,9 @@ function buildHealthSnapshot() {
     if (guard.cooldownSec > 0) {
       s.status = guard.partialCooldown ? 'degraded' : 'cooldown';
     } else if (insufficientData) {
-      s.status = (s.fail || 0) > 0 ? 'insufficient_data' : 'ok';
+      s.status = failCount > 0 ? 'insufficient_data' : 'ok';
     } else {
-      const rate = (s.fail || 0) / samples;
+      const rate = failCount / samples;
       s.status = rate > 0.7 ? 'down' : rate > 0.15 ? 'degraded' : 'ok';
     }
     if (activeGuards[id]) {
