@@ -48,12 +48,19 @@ function prefix(url) {
   });
 }
 
+let defaultReader = prefix;
+/** Tests only: replace bounded prefix reader while preserving allowedCDN validation (pass nothing to restore). */
+export function _setTrackReader(fn) {
+  if (fn && process.env.NODE_ENV !== 'test') throw new Error('_setTrackReader is test-only');
+  defaultReader = fn || prefix;
+}
+
 export function knownTracks(tag, hash, id) {
   const item=memory.get(keyOf(tag,hash,id));
   return item?.until>Date.now() ? item.info : undefined;
 }
 
-export async function inspectTracks(tag, hash, id, rawUrl, read=prefix) {
+export async function inspectTracks(tag, hash, id, rawUrl, read=defaultReader) {
   if (id==null || busy>=3) return;
   const key=keyOf(tag,hash,id);
   if (memory.get(key)?.until>Date.now()) return;

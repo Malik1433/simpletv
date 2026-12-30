@@ -740,6 +740,7 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
   const acct = accounts(resolved.cfg)[Number(req.query.p) || 0] || accounts(resolved.cfg)[0];
   if (acct.provider !== 'torbox') return res.status(400).send('TorBox required for Usenet playback');
   const cfg = { ...resolved.cfg, provider: acct.provider, providerKey: acct.providerKey };
+  if (cachedOnly) cfg.disableUncached = true;
   const h = hash.toLowerCase();
   const clientIp = getClientIp(req);
   const contentId = req.query.id;
@@ -750,8 +751,9 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
   }
   if (type === 'series' && (!/^\d+$/.test(season) || !/^[1-9]\d*$/.test(episode))) return res.status(400).send('Invalid episode');
   const entry = getNzbEntry(h);
+  const verifyTracks = req.method === 'GET' && cfg.verifyTracks && cfg.disableUncached && !!contentId;
 
-  const cacheKey = `usenet:${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
+  const cacheKey = `${verifyTracks}:usenet:${accountTag(cfg.provider, cfg.providerKey)}:${cfg.disableUncached}:${cachedOnly}:${h}:${season || ''}:${episode || ''}:${contentId || ''}:${clientIp}`;
   const sendRedirect = (url) => {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', wrapProxyUrl(url, cfg)).end();
@@ -778,7 +780,7 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
     if (!p) {
       const provider = getProvider('torbox', cfg.providerKey);
       p = provider
-        .resolveUsenet(h, entry?.url || null, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, cachedOnly, title: entry?.title || '' })
+        .resolveUsenet(h, entry?.url || null, { season, episode, clientIp, matchContent, disableUncached: cfg.disableUncached, cachedOnly, verifyTracks, title: entry?.title || '' })
         .then((url) => {
           if (!url) throw new NotReadyError();
           if (resolveCache.size >= 5000) resolveCache.delete(resolveCache.keys().next().value);

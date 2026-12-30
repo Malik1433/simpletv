@@ -13,9 +13,10 @@
 // Usage: node ops/verify-playback.mjs [--keep]
 
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -124,6 +125,151 @@ function pixelVariance(rgb) {
   return Math.round((varSum / Math.max(1, n)) * 10) / 10;
 }
 
+function extractWavPcm(wavBuf) {
+  let off = 12;
+  while (off + 8 <= wavBuf.length) {
+    const chunkId = wavBuf.toString('ascii', off, off + 4);
+    const chunkSize = wavBuf.readUInt32LE(off + 4);
+    if (chunkId === 'data') {
+      const end = chunkSize === 0 || off + 8 + chunkSize > wavBuf.length ? wavBuf.length : off + 8 + chunkSize;
+      return wavBuf.subarray(off + 8, end);
+    }
+    off += 8 + chunkSize + (chunkSize % 2);
+  }
+  return wavBuf.subarray(44);
+}
+
+async function verifyContinuousAudioSwitch(mediaUrl, label) {
+  const wavPath = path.join(TMP_DIR, `${label}-continuous.wav`);
+  const ipcSock = path.join(TMP_DIR, `${label}-mpv.sock`);
+  const proc = spawn('mpv', [
+    '--no-config', '--no-terminal', '--vo=null',
+    '--ao=pcm', `--ao-pcm-file=${wavPath}`, '--ao-pcm-waveheader=yes',
+    '--audio-format=s16', '--audio-channels=mono', '--audio-samplerate=16000',
+    `--input-ipc-server=${ipcSock}`,
+    mediaUrl,
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  proc.stderr.on('data', (c) => { stderr += c.toString(); });
+  const exitPromise = new Promise((resolve, reject) => {
+    proc.once('error', reject);
+    proc.once('close', (code) => resolve(code));
+  });
+
+  const sockDeadline = Date.now() + 5000;
+  while (!fs.existsSync(ipcSock)) {
+    if (Date.now() > sockDeadline) {
+      proc.kill('SIGKILL');
+      throw new Error(`${label} mpv IPC socket timeout: ${stderr}`);
+    }
+    await wait(50);
+  }
+
+  const sock = net.createConnection(ipcSock);
+  await new Promise((resolve, reject) => {
+    sock.once('connect', resolve);
+    sock.once('error', reject);
+  });
+
+  let buf = '';
+  let reqId = 1;
+  const waiters = new Map();
+  sock.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      if (msg.request_id && waiters.has(msg.request_id)) {
+        const w = waiters.get(msg.request_id);
+        waiters.delete(msg.request_id);
+        w(msg);
+      }
+    }
+  });
+  const cmd = (command) => new Promise((resolve, reject) => {
+    const id = reqId++;
+    const timer = setTimeout(() => { waiters.delete(id); reject(new Error(`mpv IPC timeout: ${JSON.stringify(command)}`)); }, 5000);
+    waiters.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    sock.write(JSON.stringify({ command, request_id: id }) + '\n');
+  });
+
+  let initialAid = null;
+  let initialLang = null;
+  let switchedAid = null;
+  let switchedLang = null;
+  let switchedAtSec = null;
+  let finalTimeSec = null;
+  try {
+    const readyDeadline = Date.now() + 5000;
+    while (Date.now() < readyDeadline) {
+      const r = await cmd(['get_property', 'playback-time']);
+      if (r.error === 'success' && typeof r.data === 'number' && r.data >= 0.2) break;
+      await wait(80);
+    }
+    initialAid = (await cmd(['get_property', 'aid'])).data;
+    initialLang = (await cmd(['get_property', 'current-tracks/audio/lang'])).data;
+    assert.equal(initialAid, 1, `${label} mpv initial aid should be 1`);
+    assert.match(String(initialLang || ''), /^(ger|deu)$/i, `${label} mpv initial audio lang should be German`);
+
+    const switchDeadline = Date.now() + 8000;
+    while (Date.now() < switchDeadline) {
+      const t = (await cmd(['get_property', 'playback-time'])).data;
+      if (typeof t === 'number' && t >= 2.5) {
+        switchedAtSec = Math.round(t * 100) / 100;
+        break;
+      }
+      await wait(100);
+    }
+    assert.ok(switchedAtSec != null && switchedAtSec >= 2.5, `${label} mpv did not reach 2.5s before switching`);
+
+    // Live mid-playback audio track switch WITHOUT restarting the player process.
+    const setRes = await cmd(['set_property', 'aid', 2]);
+    assert.equal(setRes.error, 'success', `${label} mpv live set_property aid=2 failed`);
+    await wait(250);
+    switchedAid = (await cmd(['get_property', 'aid'])).data;
+    switchedLang = (await cmd(['get_property', 'current-tracks/audio/lang'])).data;
+    assert.equal(switchedAid, 2, `${label} mpv switched aid should be 2`);
+    assert.match(String(switchedLang || ''), /^eng$/i, `${label} mpv switched audio lang should be English`);
+
+    const endDeadline = Date.now() + 9000;
+    while (Date.now() < endDeadline) {
+      const t = (await cmd(['get_property', 'playback-time'])).data;
+      if (typeof t === 'number' && t >= 6.8) {
+        finalTimeSec = Math.round(t * 100) / 100;
+        break;
+      }
+      await wait(100);
+    }
+    assert.ok(finalTimeSec != null && finalTimeSec >= 6.8, `${label} mpv did not continue playing after track switch`);
+    await cmd(['quit']);
+  } finally {
+    sock.destroy();
+  }
+
+  const exitCode = await exitPromise;
+  assert.equal(exitCode, 0, `${label} mpv exited with ${exitCode}: ${stderr}`);
+  const pcm = extractWavPcm(fs.readFileSync(wavPath));
+  const bytesPerSec = 16000 * 2;
+  const beforeSeg = analyzePcm(pcm.subarray(Math.floor(0.5 * bytesPerSec), Math.floor(2.0 * bytesPerSec)), 16000);
+  const afterSeg = analyzePcm(pcm.subarray(Math.floor(4.8 * bytesPerSec), Math.floor(6.3 * bytesPerSec)), 16000);
+  assert.ok(beforeSeg.rms > 0.05 && Math.abs(beforeSeg.estFreqHz - 440) < 35, `${label} continuous PCM before switch expected ~440Hz, got ${JSON.stringify(beforeSeg)}`);
+  assert.ok(afterSeg.rms > 0.05 && Math.abs(afterSeg.estFreqHz - 880) < 45, `${label} continuous PCM after switch expected ~880Hz, got ${JSON.stringify(afterSeg)}`);
+  return {
+    status: 'PASS',
+    playerProcesses: 1,
+    initialTrack: { aid: initialAid, lang: initialLang, pcm: beforeSeg },
+    switchedAtSec,
+    switchedTrack: { aid: switchedAid, lang: switchedLang, pcm: afterSeg },
+    finalTimeSec,
+    totalPcmBytes: pcm.length,
+    totalDurationSec: Math.round((pcm.length / bytesPerSec) * 100) / 100,
+  };
+}
+
 const origWarn = console.warn;
 const origErr = console.error;
 console.warn = () => {};
@@ -217,7 +363,12 @@ try {
   };
 
   const { token } = createStoredConfig({ provider: 'torbox', providerKey: 'syn-real-pb-key', disableUncached: true, verifyTracks: true });
-  const report = { timestamp: new Date().toISOString(), decoder: execFileSync('ffmpeg', ['-version'], { encoding: 'utf8' }).split('\n')[0], containers: {} };
+  const report = {
+    timestamp: new Date().toISOString(),
+    decoder: execFileSync('ffmpeg', ['-version'], { encoding: 'utf8' }).split('\n')[0],
+    player: execFileSync('mpv', ['--version'], { encoding: 'utf8' }).split('\n')[0],
+    containers: {},
+  };
 
   for (const [label, h, misleadingName, expectedAudio, expectedSubs, expectedState] of [
     ['mkv_dual_audio', hMkv, 'Authorized.Demo.2025.French.Hindi.Only.1080p.mkv', ['german', 'english'], ['french'], 'verified_container'],
@@ -325,6 +476,11 @@ try {
       assert.match(streamObj.title, /Unknown audio language/);
     }
 
+    let continuousPlayerSwitch = null;
+    if (aStreams.length >= 2) {
+      continuousPlayerSwitch = await verifyContinuousAudioSwitch(mediaUrl, label);
+    }
+
     report.containers[label] = {
       status: 'PASS',
       fileBytes: prefixBuf.length === 262144 ? 'gt256KB' : prefixBuf.length,
@@ -332,6 +488,7 @@ try {
       firstFrame: { ms: firstFrameMs, bytes: frameBuf.length, pixelVariance: variance },
       audioDecoding: { track0, track1 },
       trackSwitchVerified: Boolean(track1 && Math.abs(track0.estFreqHz - 440) < 25 && Math.abs(track1.estFreqHz - 880) < 35),
+      continuousPlayerSwitch,
       seek: { targetSec: 6.0, landedPtsSec: seekPts, rangeRequests: seekRangeCalls, ok: seekOut === '' },
       bufferedPlayback: { decodedVideoFrames, expectedFrames: 250, durationMs: bufferPlayMs, bytesStreamed: bufferedBytes },
       languageCheck: { misleadingFilename: misleadingName, parsedTracks, audioState: enriched.audioState, audioVerified: enriched.audioVerified },

@@ -614,6 +614,9 @@ const torbox = (key) => {
         dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
       }
       if (!dl?.data) throw new Error(dl?.detail || 'TorBox Usenet download link unavailable');
+      if (ep.verifyTracks && ep.disableUncached && cachedOnly) {
+        void inspectTracks(tag, h, file.id, dl.data);
+      }
       return dl.data;
     },
   };
