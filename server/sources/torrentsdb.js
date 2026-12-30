@@ -2,7 +2,7 @@
 import { fetchJson, hasCached } from '../http.js';
 import { HOUR, parseSizeText, createHostGuard, pickReleaseTitle } from './util.js';
 
-const guard = createHostGuard('torrentsdb', { maxConcurrent: 1, minGapMs: 300, baseCooldownMs: 90_000, maxCooldownMs: 600_000 });
+const guard = createHostGuard('torrentsdb', { maxConcurrent: 1, minGapMs: 1000, baseCooldownMs: 120_000, maxCooldownMs: 900_000 });
 
 export function parseTorrentsDbStreams(streams) {
   return (Array.isArray(streams) ? streams : [])
@@ -34,7 +34,7 @@ async function search(type, id) {
   const data = await guard.run(
     () => fetchJson(url, {
       ttl: HOUR,
-      timeout: 4000,
+      timeout: 3000,
       headers: { 'user-agent': 'Mozilla/5.0' },
     }),
     { bypass: hasCached(url) },

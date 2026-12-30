@@ -2,7 +2,7 @@
 import { fetchJson, hasCached } from '../http.js';
 import { HOUR, createHostGuard } from './util.js';
 
-const guard = createHostGuard('bitsearch', { maxConcurrent: 1, minGapMs: 250, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
+const guard = createHostGuard('bitsearch', { maxConcurrent: 1, minGapMs: 400, baseCooldownMs: 90_000, maxCooldownMs: 300_000 });
 
 export function parseBitsearchHtml(html) {
   const decoded = String(html || '')
@@ -34,7 +34,7 @@ async function search(query) {
   const data = await guard.run(
     () => fetchJson(url, {
       ttl: HOUR,
-      timeout: 4500,
+      timeout: 2500,
       headers: { 'user-agent': 'Mozilla/5.0', accept: 'text/html, */*' },
     }),
     { bypass: hasCached(url) },

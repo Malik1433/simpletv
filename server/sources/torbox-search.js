@@ -60,22 +60,69 @@ function search(ctx) {
   return task;
 }
 
-// Only a DNS failure activates account-library search. This is a separate
-// service from global IMDb search. Never retry auth or rate failures there.
+// DNS outage recovery:
+// Per official TorBox API docs (https://api-docs.torbox.app/operations/search_downloads
+// and https://github.com/TorBox-App/ai-skills/blob/main/skills/torbox-api/SKILL.md),
+// api.torbox.app/v1/api/downloads/search is the supported personal-library search API,
+// while search-api.torbox.app is an external/legacy search host that may fail DNS.
+// Only a DNS failure activates account-library fallback; backoff grows exponentially
+// (15m -> 30m -> 60m -> 2h -> 4h -> 6h) and resets immediately upon global recovery.
+// Never retry auth or rate failures on library(). Set TORBOX_SEARCH_MODE=library to
+// opt out of global DNS probing entirely.
+const DNS_BASE_BACKOFF_MS = 15 * 60_000;
+const DNS_MAX_BACKOFF_MS = 6 * 3600_000;
+let dnsStrikes = 0;
 let retryGlobalAt = 0;
+
 export function torboxSearchMode() {
+  if (process.env.TORBOX_SEARCH_MODE === 'library') return 'library-fallback';
   return Date.now() < retryGlobalAt ? 'library-fallback' : 'global';
 }
 
+export function torboxSearchHealth() {
+  return {
+    mode: torboxSearchMode(),
+    dnsStrikes,
+    retryInSec: process.env.TORBOX_SEARCH_MODE === 'library'
+      ? null
+      : Math.max(0, Math.ceil((retryGlobalAt - Date.now()) / 1000)),
+  };
+}
+
+export function resetTorboxSearchState() {
+  dnsStrikes = 0;
+  retryGlobalAt = 0;
+  failures.clear();
+  pending.clear();
+}
+
+export function sanitizeLibraryQuery(name) {
+  const words = String(name || '')
+    .replace(/[:–—|]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const seen = new Set();
+  const deduped = [];
+  for (const w of words) {
+    const low = w.toLowerCase();
+    if (seen.has(low)) continue;
+    seen.add(low);
+    deduped.push(w);
+    if (deduped.length >= 10) break;
+  }
+  return deduped.join(' ').slice(0, 200);
+}
+
 async function library(ctx) {
-  const query = String(ctx.name || '').trim().split(/\s+/).slice(0,10).join(' ').slice(0,200);
+  const query = sanitizeLibraryQuery(ctx.name);
   if (!query) return [];
   inc('torbox_search.library_attempts');
   const qs = new URLSearchParams({ query, cached: 'true', limit: '50', files: 'false' });
   qs.append('type', 'torrent');
   if (ctx.user?.usenetEnabled) qs.append('type', 'usenet');
   const result = await fetchJson('https://api.torbox.app/v1/api/downloads/search?' + qs, {
-    headers: { authorization: 'Bearer ' + ctx.user.key }, timeout: 1500,
+    headers: { authorization: 'Bearer ' + ctx.user.key }, timeout: 2500,
   });
   if (result?.success === false) throw Object.assign(new Error(), {code:'PROVIDER_ERROR'});
   const rows = result?.data;
@@ -104,11 +151,16 @@ async function request(ctx) {
   await limiter.acquire(tag, { message: 'TorBox search limit reached' });
   if (torboxSearchMode() === 'library-fallback') return library(ctx);
   try {
-    return await globalSearch(ctx);
+    const rows = await globalSearch(ctx);
+    dnsStrikes = 0;
+    retryGlobalAt = 0;
+    return rows;
   } catch (err) {
     if (reason(err) !== 'dns' || !ctx.name) throw err;
     inc('torbox_search.global_dns_failures');
-    retryGlobalAt = Date.now() + 15 * 60_000;
+    dnsStrikes = Math.min(dnsStrikes + 1, 6);
+    const backoff = Math.min(DNS_MAX_BACKOFF_MS, DNS_BASE_BACKOFF_MS * (2 ** (dnsStrikes - 1)));
+    retryGlobalAt = Date.now() + backoff;
     return library(ctx);
   }
 }

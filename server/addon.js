@@ -6,7 +6,6 @@ import { knownTracks } from './track-probe.js';
 import { accountTag } from './account-tag.js';
 import { invalidFile } from './unplayable.js';
 import { findTorrents } from './sources/index.js';
-import { newznabEndpoints } from './sources/newznab.js';
 import { getProvider, checkStremThruCache, PROVIDER_SHORT } from './debrid.js';
 import { encodeConfig, accounts } from './config.js';
 import { enrich } from './pipeline/enrich.js';
@@ -41,9 +40,8 @@ export async function getStreams(request) {
   // Only TorBox has the file-aware cache needed to validate a partial list
   // without re-querying the same items when more releases arrive.
   const hasTorBox = accounts(cfg).some((a) => a.provider === 'torbox' && a.providerKey);
-  const hasNewznab = hasTorBox && (newznabEndpoints().length > 0 || (cfg.userNewznab?.length || 0) > 0);
   const quick = cfg.provider === 'torbox' && !cfg.extraProviders?.length &&
-    !cfg.addons?.length && !cfg.sortOrder?.length && !hasNewznab;
+    !cfg.addons?.length && !cfg.sortOrder?.length;
   let batch = await findTorrents(type, id, {
     user: { provider: cfg.provider, key: cfg.providerKey, addons: cfg.addons || [],
       usenetEnabled: hasTorBox,
@@ -193,7 +191,12 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
       }
       pick.set(u.nzbHash, tbIdx);
       cachedMap.set(u.nzbHash, cachedState);
-      if (usenetFilesMap.has(u.nzbHash)) filesMap.set(u.nzbHash, usenetFilesMap.get(u.nzbHash));
+      if (usenetFilesMap.has(u.nzbHash)) {
+        const files = usenetFilesMap.get(u.nzbHash);
+        filesMap.set(u.nzbHash, cfg.verifyTracks && cfg.disableUncached
+          ? files.map((f) => ({ ...f, tracks: knownTracks(tags[tbIdx], u.nzbHash, f.id) }))
+          : files);
+      }
       candidates.push(u);
     }
   }
@@ -203,7 +206,7 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
   const list = filterAndSort(candidates, cfg, cachedMap, { season, episode, filesMap, originCountry: meta?.country || '', runtimeMin, matchContent: f => fileMatchesContent(f, meta, type) });
   let good = false;
   if (preview) {
-    const cached = list.filter(t => t.cached === true && filesMap.get(t.infoHash)?.length);
+    const cached = list.filter(t => t.cached === true && (t.kind === 'usenet' || filesMap.get(t.infoHash)?.length));
     const preferred = cfg.preferredLang?.[0];
     // Leave room for better late matches. Treat 4K as sufficient when 8K
     // leads the default resolution list. Do not trade a preferred dub for speed.

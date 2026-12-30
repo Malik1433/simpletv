@@ -9,7 +9,7 @@ import { KIND_LABEL } from '../lang.js';
 
 export const TEMPLATE_FIELDS = [
   'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'subs', 'hindi', 'urdu',
-  'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack',
+  'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack', 'audioVerified', 'audioSource',
 ];
 
 const RES_LABEL = { '8k': '8K', '4k': '4K', '1440p': '1440p', '1080p': '1080p', '720p': '720p', '480p': '480p', '360p': '360p', unknown: 'SD' };
@@ -38,10 +38,12 @@ export function templateValues(t, ctx) {
     source: t.source || '',
     title: t.displayTitle || t.title || '',
     pack: t.isPack ? '📦' : '',
+    audioVerified: t.audioVerified ? 'Verified' : '',
+    audioSource: t.audioVerified ? 'verified' : (t.languages?.length || t.audioLabel ? 'label' : ''),
   };
 }
 
-const FIELD = /\{([a-z]+)\}/g;
+const FIELD = /\{([a-zA-Z]+)\}/g;
 
 export function renderTemplate(tpl, values) {
   const fill = (s) => s.replace(FIELD, (m, k) => (k in values ? values[k] : m));

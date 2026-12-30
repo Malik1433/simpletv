@@ -2,11 +2,11 @@
 import { fetchJson, hasCached } from '../http.js';
 import { HOUR, createHostGuard } from './util.js';
 
-const guard = createHostGuard('tpb', { maxConcurrent: 1, minGapMs: 180, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
+const guard = createHostGuard('tpb', { maxConcurrent: 1, minGapMs: 250, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
 
 async function search(query) {
   const url = `https://apibay.org/q.php?q=${encodeURIComponent(query)}&cat=200`;
-  const data = await guard.run(() => fetchJson(url, { ttl: HOUR, timeout: 3500 }), { bypass: hasCached(url) });
+  const data = await guard.run(() => fetchJson(url, { ttl: HOUR, timeout: 2500 }), { bypass: hasCached(url) });
   if (!Array.isArray(data)) return [];
   return data
     .filter((t) => t.info_hash && t.info_hash !== '0000000000000000000000000000000000000000')

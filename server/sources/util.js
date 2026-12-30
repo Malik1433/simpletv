@@ -66,10 +66,18 @@ export async function settle(label, run, sourceId = label) {
 }
 
 const guards = new Map();
-const TRANSIENT_STATUSES = new Set([429, 503, 520, 522, 524]);
+const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504, 520, 522, 524]);
+const TRANSIENT_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET']);
 
 function isTransientError(err) {
-  return TRANSIENT_STATUSES.has(err?.status) || err?.name === 'AbortError' || err?.name === 'TimeoutError';
+  const code = err?.code || err?.cause?.code;
+  return Boolean(
+    err?.transient === true ||
+    TRANSIENT_STATUSES.has(err?.status) ||
+    TRANSIENT_CODES.has(code) ||
+    err?.name === 'AbortError' ||
+    err?.name === 'TimeoutError',
+  );
 }
 
 function sleep(ms) {

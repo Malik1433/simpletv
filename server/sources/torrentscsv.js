@@ -1,13 +1,19 @@
 // Torrents-CSV search, by title.
-import { fetchJson } from '../http.js';
-import { HOUR } from './util.js';
+import { fetchJson, hasCached } from '../http.js';
+import { HOUR, createHostGuard } from './util.js';
+
+const guard = createHostGuard('torrentscsv', { maxConcurrent: 1, minGapMs: 300, baseCooldownMs: 90_000, maxCooldownMs: 600_000 });
 
 async function search(query) {
-  const data = await fetchJson(`https://torrents-csv.com/service/search?q=${encodeURIComponent(query)}&size=50`, {
-    ttl: HOUR,
-    timeout: 3500,
-    headers: { 'user-agent': 'Mozilla/5.0' },
-  });
+  const url = `https://torrents-csv.com/service/search?q=${encodeURIComponent(query)}&size=50`;
+  const data = await guard.run(
+    () => fetchJson(url, {
+      ttl: HOUR,
+      timeout: 2500,
+      headers: { 'user-agent': 'Mozilla/5.0' },
+    }),
+    { bypass: hasCached(url) },
+  );
   return (data?.torrents || [])
     .filter((t) => t.infohash)
     .map((t) => ({

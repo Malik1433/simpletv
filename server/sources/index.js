@@ -133,9 +133,14 @@ export function mergeUsenet(all, ctx) {
 async function runTasks(sources, ctx, progress) {
   const tasks = sources.flatMap((s) => s.tasks(ctx).map((t) => ({ ...t, sourceId: s.id })));
   progress.pending = tasks.length;
+  progress.pendingBySource = new Map();
+  for (const t of tasks) {
+    progress.pendingBySource.set(t.sourceId, (progress.pendingBySource.get(t.sourceId) || 0) + 1);
+  }
   return (await Promise.all(tasks.map(async (t) => {
     const rows = await settle(t.label, t.run, t.sourceId);
     progress.pending--;
+    progress.pendingBySource.set(t.sourceId, Math.max(0, (progress.pendingBySource.get(t.sourceId) || 1) - 1));
     if (Array.isArray(rows)) progress.rows.push(rows);
     return rows;
   }))).flat();
@@ -166,7 +171,7 @@ const inFlight = new Map(); // stremId -> live scrape promise (one per id at a t
  * background and refreshes the snapshot. Per-user sources (TorBox Search)
  * always run live and are never saved.
  */
-export async function findTorrents(type, id, { sources = SOURCES, user = null, db = null, budgetMs = 3000, freshMs = 20 * 60_000, force = false, requireMetadata = false, previewMs = 0 } = {}) {
+export async function findTorrents(type, id, { sources = SOURCES, user = null, db = null, budgetMs = 1500, freshMs = 20 * 60_000, force = false, requireMetadata = false, previewMs = 0 } = {}) {
   const started = Date.now();
   if (!validContentId(type, id)) return { meta: null, torrents: [] };
   const [imdbId] = id.split(':');
@@ -183,7 +188,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const publicSources = sources.filter((s) => !s.perUser);
   const userSources = sources.filter((s) => s.perUser);
   // Private rows belong only to this request. A shared job has public inputs only.
-  const privateRows = { rows: [], pending: 0 };
+  const privateRows = { rows: [], pending: 0, pendingBySource: new Map() };
   const userPromise = runTasks(userSources, ctx, privateRows);
   const record = db?.scrapes.get(id);
   const snapshot = db ? mergeResults(db.torrents.listForStremId(id, { maxAgeMs: 7 * 24 * 3600_000 }), ctx) : [];
@@ -191,7 +196,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const mode = fresh ? 'warm' : snapshot.length ? 'stale' : 'cold';
   inc('discovery.' + mode);
   let publicPromise;
-  let publicRows = { rows: [], pending: 0 };
+  let publicRows = { rows: [], pending: 0, pendingBySource: new Map() };
   if (fresh) {
     db.scrapes.hit(id);
     publicPromise = Promise.resolve(snapshot);
@@ -240,19 +245,32 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const complete = Promise.all([boundedPublic(), userPromise]).then(([pub, mine]) =>
     pub === TIMED_OUT ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine));
   if (!force && previewMs > 0) {
-    // A complete public snapshot can be validated while the optional account library is pending.
-    const libraryOnly = fresh && user?.provider === 'torbox' && !user.addons?.length &&
-      torboxSearchMode() === 'library-fallback' && userSources.every(s => s === torboxSearch || s === addons || (s === newznab && !s.tasks(ctx).length));
-    const delay = fresh ? Math.min(libraryOnly ? 75 : 250, previewMs) : previewMs;
-    const first = await within(complete, delay - (Date.now() - started));
+    const pendingOf = (srcId) => privateRows.pendingBySource?.get(srcId) || 0;
+    const canFastLibrary = fresh && user?.provider === 'torbox' && !user.addons?.length &&
+      torboxSearchMode() === 'library-fallback' &&
+      userSources.every(s => s === torboxSearch || s === addons || s === newznab);
+    let first;
+    if (fresh) {
+      const initialDelay = Math.min(canFastLibrary ? 75 : 250, previewMs);
+      first = await within(complete, initialDelay - (Date.now() - started));
+      // If library-fallback is active and Newznab is still fetching (cold Newznab cache),
+      // grant Newznab the normal 250ms warm window before returning an early preview.
+      if (first === TIMED_OUT && canFastLibrary && pendingOf('newznab') > 0) {
+        first = await within(complete, Math.min(250, previewMs) - (Date.now() - started));
+      }
+    } else {
+      first = await within(complete, previewMs - (Date.now() - started));
+    }
     if (first !== TIMED_OUT) return first;
     const early = combine([...snapshot, ...publicRows.rows.flat()], privateRows.rows.flat());
-    if (libraryOnly && early.torrents.length) return { ...early, complete, libraryOnly, waitForTail: () => complete };
+    const earlyCount = early.torrents.length + (early.usenet?.length || 0);
+    const libraryOnly = canFastLibrary && pendingOf('newznab') === 0 && pendingOf('addons') === 0;
+    if (libraryOnly && earlyCount) return { ...early, complete, libraryOnly: true, waitForTail: () => complete };
     const publicOnly = mode === 'cold' && privateRows.pending === 0 && publicRows.pending > 0;
-    if (early.torrents.length >= 3 || (publicOnly && early.torrents.length)) {
-      // Only relax the wait for one lagging public task. Keep waiting for
-      // private sources and let the shared job persist its complete result.
-      const lastPublic = !fresh && privateRows.pending === 0 && publicRows.pending === 1;
+    if (earlyCount >= 3 || (publicOnly && earlyCount > 0)) {
+      const onlyLibraryUserPending = user?.provider === 'torbox' && !user.addons?.length &&
+        torboxSearchMode() === 'library-fallback' && pendingOf('newznab') === 0 && pendingOf('addons') === 0;
+      const lastPublic = !fresh && (privateRows.pending === 0 || onlyLibraryUserPending) && publicRows.pending <= 1;
       const waitForTail = async () => {
         if (!lastPublic) return complete;
         const final = await within(complete, 1350 - (Date.now() - started));

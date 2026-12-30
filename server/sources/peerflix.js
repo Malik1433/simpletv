@@ -2,7 +2,7 @@
 import { fetchJson, hasCached } from '../http.js';
 import { HOUR, parseSizeText, createHostGuard, pickReleaseTitle } from './util.js';
 
-const guard = createHostGuard('peerflix', { maxConcurrent: 1, minGapMs: 150, baseCooldownMs: 60_000, maxCooldownMs: 300_000 });
+const guard = createHostGuard('peerflix', { maxConcurrent: 1, minGapMs: 250, baseCooldownMs: 90_000, maxCooldownMs: 300_000 });
 
 const FLAG_LANG = [
   ['🇪🇸', 'Spanish'], ['🇲🇽', 'Latino'], ['🇬🇧', 'English'], ['🇺🇸', 'English'],
@@ -40,7 +40,7 @@ async function search(type, id) {
     try {
       const data = await fetchJson(url, {
         ttl: HOUR,
-        timeout: 4000,
+        timeout: 2500,
         headers: { 'user-agent': 'Mozilla/5.0' },
       });
       return parsePeerflixStreams(data?.streams);

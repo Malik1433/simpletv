@@ -58,10 +58,14 @@ export function formatStream(t, ctx) {
   const langParts = [t.audioLabel || '', ...formattedLangs].filter(Boolean);
   const subsText = t.subtitles?.length ? `📝 Subs: ${t.subtitles.map(cap).join(', ')}` : '';
   const tags = t.tracks;
+  const audioTagEntries = tags ? [...tags.audio, ...(tags.unknown ? [tags.unknown + ' unknown'] : [])] : [];
   const trackLine = tags ? [
-    'Audio tags: ' + [...tags.audio, ...(tags.unknown ? [tags.unknown + ' unknown'] : [])].join(', '),
+    '✓ Verified · Audio tags: ' + (audioTagEntries.length ? audioTagEntries.join(', ') : 'none detected'),
     tags.subtitles.length ? 'Subtitles: ' + tags.subtitles.join(', ') : '',
-  ].filter(Boolean).join(' · ') : ctx.verifyTracks && langParts.length ? 'Release label · ' + langParts.join(' · ') : '';
+  ].filter(Boolean).join(' · ') : ctx.verifyTracks && (langParts.length || subsText) ? [
+    langParts.length ? 'Release label (unverified) · ' + langParts.join(' · ') : 'Release label (unverified)',
+    subsText,
+  ].filter(Boolean).join(' · ') : '';
   const langLine = trackLine || [
     langParts.length ? `🗣️ ${langParts.join(' · ')}` : '',
     subsText,

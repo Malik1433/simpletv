@@ -38,6 +38,10 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       ...(t.audioLabels || [])].filter(Boolean).join('\n');
     const resolution = parseResolution(metaText);
     const estRuntime = runtimeMin > 0 ? runtimeMin : (season ? 45 : 120);
+    const languages = tracks ? tracks.audio : parseLanguages(languageText);
+    const audioLabel = tracks ? null : parseAudioLabel(languageText);
+    const audioVerified = Boolean(tracks);
+    const audioSource = tracks ? 'container' : (languages.length || audioLabel ? 'filename' : 'none');
     out.push({
       ...t,
       displayTitle: cleanDisplayTitle(displayTitle),
@@ -48,9 +52,11 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       resolution: resolution === 'unknown' && t.listedResolution ? t.listedResolution : resolution,
       quality: parseQuality(metaText),
       tracks,
-      languages: tracks ? tracks.audio : parseLanguages(languageText),
+      audioVerified,
+      audioSource,
+      languages,
       subtitles: tracks ? tracks.subtitles : parseSubtitleLanguages(metaText),
-      audioLabel: tracks ? null : parseAudioLabel(languageText),
+      audioLabel,
       hindi: detectHindi(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),
       urdu: detectUrdu(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),
       german: detectGerman(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),

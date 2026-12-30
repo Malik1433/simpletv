@@ -1,7 +1,7 @@
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import { noteInvalidFile } from './unplayable.js';
-import { torboxSearchMode } from './sources/torbox-search.js';
+import { torboxSearchMode, torboxSearchHealth } from './sources/torbox-search.js';
 import { getNzbEntry } from './sources/newznab.js';
 import { hostGuardSnapshot } from './sources/util.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
@@ -150,13 +150,16 @@ function buildHealthSnapshot() {
     }
   }
   if (sources['torbox-search']) {
-    sources['torbox-search'].mode = torboxSearchMode();
+    const tbHealth = torboxSearchHealth();
+    sources['torbox-search'].mode = tbHealth.mode || torboxSearchMode();
+    sources['torbox-search'].dnsStrikes = tbHealth.dnsStrikes;
+    sources['torbox-search'].retryInSec = tbHealth.retryInSec;
     sources['torbox-search'].globalDnsFailures = snap.counters['torbox_search.global_dns_failures'] || 0;
     sources['torbox-search'].libraryOk = snap.counters['torbox_search.library_ok'] || 0;
   }
   for (const s of Object.values(sources)) {
     const rate = s.fail / Math.max(1, s.ok + s.fail);
-    s.status = rate > 0.8 ? 'down' : rate > 0.3 ? 'degraded' : 'ok';
+    s.status = rate > 0.7 ? 'down' : rate > 0.15 ? 'degraded' : 'ok';
   }
   for (const [id, state] of Object.entries(hostGuardSnapshot())) {
     sources[id] = { ...(sources[id] || { ok: 0, fail: 0, status: 'degraded' }), ...state };

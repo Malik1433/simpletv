@@ -5,14 +5,34 @@
 // TorBox /v1/api/usenet/checkcached expects).
 
 import crypto from 'node:crypto';
-import { HOUR, decodeXml as decode } from './util.js';
+import { HOUR, decodeXml as decode, createHostGuard } from './util.js';
 import { getIndexersRuntimeConfig } from '../billing.js';
 import { assertPublicUrl } from '../ssrf.js';
 
 const REGISTRY_TTL = 6 * HOUR;
 const REGISTRY_MAX = 10_000;
 const nzbRegistry = new Map(); // md5 -> { url, title, exp }
-const responseCache = new Map(); // queryUrl -> { value, exp }
+const responseCache = new Map(); // scope:queryUrl -> { value, exp }
+const inFlight = new Map(); // scope:queryUrl -> Promise<string>
+const hostGuards = new Map(); // hostname -> HostGuard
+
+function guardFor(host) {
+  const key = String(host || 'newznab').toLowerCase();
+  if (!hostGuards.has(key)) {
+    hostGuards.set(key, createHostGuard(`newznab:${key}`, {
+      maxConcurrent: 2,
+      minGapMs: 150,
+      baseCooldownMs: 60_000,
+      maxCooldownMs: 300_000,
+    }));
+  }
+  return hostGuards.get(key);
+}
+
+export function clearNewznabCache() {
+  responseCache.clear();
+  inFlight.clear();
+}
 
 export function registerNzb(url, title = '', preferredHash = '', byImdb = false) {
   const cleanUrl = String(url || '').trim();
@@ -162,26 +182,38 @@ async function query(endpoint, params, { trusted = true } = {}) {
   }
   const key = url.toString();
   if (!trusted) await assertPublicUrl(key);
-  const hit = responseCache.get(key);
+  const cacheKey = `${trusted ? 'T' : 'U'}:${key}`;
+  const hit = responseCache.get(cacheKey);
   if (hit && hit.exp > Date.now()) return hit.value;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 5000);
-  try {
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      ...(trusted ? {} : { redirect: 'manual' }),
-      headers: { accept: 'application/rss+xml, application/xml, text/xml' },
-    });
-    if (!trusted && res.status >= 300 && res.status < 400) throw new Error('Newznab redirects not allowed');
-    // Never include the URL (which carries apikey) in thrown error messages.
-    if (!res.ok) throw new Error(`Newznab HTTP ${res.status}`);
-    const text = await res.text();
-    if (responseCache.size >= 500) responseCache.delete(responseCache.keys().next().value);
-    responseCache.set(key, { value: text, exp: Date.now() + HOUR });
-    return text;
-  } finally {
-    clearTimeout(timer);
-  }
+  if (inFlight.has(cacheKey)) return inFlight.get(cacheKey);
+  const work = guardFor(url.hostname).run(async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        ...(trusted ? {} : { redirect: 'manual' }),
+        headers: { accept: 'application/rss+xml, application/xml, text/xml' },
+      });
+      if (!trusted && res.status >= 300 && res.status < 400) throw new Error('Newznab redirects not allowed');
+      // Never include the URL (which carries apikey) in thrown error messages.
+      if (!res.ok) {
+        const err = new Error(`Newznab HTTP ${res.status}`);
+        err.status = res.status;
+        const ra = Number(res.headers?.get?.('retry-after'));
+        if (Number.isFinite(ra) && ra > 0) err.retryAfterMs = ra * 1000;
+        throw err;
+      }
+      const text = await res.text();
+      if (responseCache.size >= 500) responseCache.delete(responseCache.keys().next().value);
+      responseCache.set(cacheKey, { value: text, exp: Date.now() + HOUR });
+      return text;
+    } finally {
+      clearTimeout(timer);
+    }
+  }).finally(() => inFlight.delete(cacheKey));
+  inFlight.set(cacheKey, work);
+  return work;
 }
 
 const hostLabel = (u) => {
