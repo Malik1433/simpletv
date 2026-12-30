@@ -45,9 +45,16 @@ test('overlapping previews share public work but isolate private results and per
   assert.equal(ids({torrents: db.torrents.listForStremId(id)}), '123');
 });
 
+const enableGlobal = (t) => {
+  const prev = process.env.TORBOX_SEARCH_MODE;
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  t.after(() => { if (prev === undefined) delete process.env.TORBOX_SEARCH_MODE; else process.env.TORBOX_SEARCH_MODE = prev; });
+};
+
 for (const scenario of ['ready', 'language', 'resolution', 'wrong-file', 'custom']) {
   test('warm TorBox preview respects ' + scenario, async t => {
     quiet(t);
+    enableGlobal(t);
     const id = 'tt710002' + ['ready','language','resolution','wrong-file','custom'].indexOf(scenario);
     const rows = ['1','2','3'].map(n => row(n, scenario === 'language' ? 'English' : 'German', scenario === 'resolution' ? '720p' : '2160p'));
     const late = row('4','German');
@@ -89,6 +96,7 @@ for (const scenario of ['ready', 'language', 'resolution', 'wrong-file', 'custom
 
 test('one late public result cannot block three verified files and is saved for the next request', async t => {
   quiet(t);
+  enableGlobal(t);
   const id = 'tt7100050';
   const rows = ['1','2','3'].map(n => row(n, 'English', '1080p'));
   const late = row('4','English');

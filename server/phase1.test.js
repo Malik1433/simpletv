@@ -68,6 +68,9 @@ test('mergeResults drops other-year movies from all sources', () => {
 
 test('torbox-search: only for TorBox users, sends the key as Bearer and episode params', async (t) => {
   quiet(t);
+  const prevMode = process.env.TORBOX_SEARCH_MODE;
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  t.after(() => { if (prevMode === undefined) delete process.env.TORBOX_SEARCH_MODE; else process.env.TORBOX_SEARCH_MODE = prevMode; });
   assert.equal(torboxSearch.tasks({ user: { provider: 'realdebrid', key: 'x' } }).length, 0);
   assert.equal(torboxSearch.tasks({ user: null }).length, 0);
   const mock = mockFetch([

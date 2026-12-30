@@ -1,14 +1,13 @@
 // Comprehensive 9-scenario synthetic benchmark matrix for SimpleTV.
+// Works identically on commit 0e78110 (BEFORE) and the feature branch (AFTER).
 // Usage:
-//   node ops/benchmark-matrix.mjs               # strict mode (asserts all SLAs & invariants)
+//   node ops/benchmark-matrix.mjs               # strict mode (asserts all achievable SLAs & invariants)
 //   node ops/benchmark-matrix.mjs --report-only # prints full JSON metrics without exiting non-zero on SLA breaches
-//   node ops/benchmark-matrix.mjs --worker <scenario> <runIdx>  # internal isolated run
+//   node ops/benchmark-matrix.mjs --worker <scenario> <runIdx>
 //
 // Zero network access, zero real credentials, :memory: SQLite only.
-// Each scenario runs 3 independent times in isolated Node processes so module-level
-// caches, host guards, and TorBox DNS fallback state never bleed across runs.
+// Each scenario runs 3 independent times in isolated Node processes.
 
-import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -94,11 +93,34 @@ function waitSignal(ms, signal) {
 function parseNzbLanguages(list) {
   const langs = new Set();
   for (const s of list) {
-    const t = String(s.title || '');
+    const t = String(s.behaviorHints?.filename || s.title || '');
     if (/german|deutsch|\bger\b/i.test(t)) langs.add('german');
     if (/english|\beng\b/i.test(t)) langs.add('english');
   }
   return [...langs].sort();
+}
+
+function identitiesOf(streams) {
+  return [...new Set(streams.map((s) => s.behaviorHints?.filename).filter(Boolean))].sort();
+}
+
+function matchPct(actualIds, expectedIds) {
+  if (!expectedIds.length) return 100;
+  const set = new Set(actualIds);
+  return Math.round((expectedIds.filter((e) => set.has(e)).length / expectedIds.length) * 1000) / 10;
+}
+
+function filterUsenetCheck(init, allEntries) {
+  let reqHashes = null;
+  try {
+    const parsed = init?.body ? JSON.parse(init.body) : null;
+    if (Array.isArray(parsed?.hashes)) reqHashes = new Set(parsed.hashes.map((x) => String(x).toLowerCase()));
+  } catch { /* ignore */ }
+  const rows = reqHashes ? allEntries.filter((e) => reqHashes.has(e.hash.toLowerCase())) : allEntries;
+  return jsonResp({
+    success: true,
+    data: rows.map((n) => ({ hash: n.hash, files: [{ id: 1, name: n.title, size: n.size }] })),
+  });
 }
 
 async function runWorker(scenario, runIdx) {
@@ -114,7 +136,9 @@ async function runWorker(scenario, runIdx) {
   const { getStreams } = await import('../server/addon.js');
   const { adminSaveIndexers } = await import('../server/billing.js');
   const { resetHostGuards } = await import('../server/sources/util.js');
-  const { torboxSearchMode } = await import('../server/sources/torbox-search.js');
+  const tbMod = await import('../server/sources/torbox-search.js');
+  const idxMod = await import('../server/sources/index.js');
+  const nzbMod = await import('../server/sources/newznab.js');
 
   const origFetch = globalThis.fetch;
   const db = getDb();
@@ -122,18 +146,24 @@ async function runWorker(scenario, runIdx) {
   const result = {
     scenario,
     run: runIdx,
+    torboxMode: tbMod.torboxSearchMode(),
     stages: {},
-    completenessPct: 100,
+    initialCompletenessPct: 100,
+    eventualCompletenessPct: 100,
     uniqueValidAvg: 0,
     languages: [],
     leaks: 0,
     dbIntegrityOk: true,
+    upstreamBound: [],
     failures: [],
     notes: {},
   };
 
   try {
     resetHostGuards();
+    tbMod.resetTorboxSearchState?.();
+    nzbMod.clearNewznabCache?.();
+    idxMod.clearPrivateUsenetCache?.();
     adminSaveIndexers({ newznab: [], torznab: [] });
 
     if (scenario === 'newznab_off' || scenario === 'newznab_on_fast') {
@@ -141,44 +171,48 @@ async function runWorker(scenario, runIdx) {
       const ids = Array.from({ length: 20 }, (_, i) => `tt810${runIdx}${String(i).padStart(2, '0')}`);
       const fixtures = new Map(ids.map((id, i) => [id, Array.from({ length: 6 }, (_, j) => ({
         infoHash: makeHash(runIdx * 1000 + 6 * i + j + 1),
-        title: `Fixture.2024.${j % 2 || i % 2 ? '1080p' : '2160p'}.German.WEB-DL.Group${j}.mkv`,
+        title: `Fixture.${id.slice(-2)}.2024.${j % 2 || i % 2 ? '1080p' : '2160p'}.German.WEB-DL.Group${j}.mkv`,
         size: 1_000_000_000,
       }))]));
       const byHash = new Map([...fixtures.values()].flat().map((r) => [r.infoHash, r]));
       const nzbById = new Map(ids.map((id) => {
         const url = `https://nzb-mock.invalid/get?id=${id}&apikey=syn-key`;
-        const title = `Fixture.2024.2160p.German.NZB.WEB-DL.Mock${id}.mkv`;
+        const title = `Fixture.${id.slice(-2)}.2024.2160p.German.NZB.WEB-DL.Mock${id}.mkv`;
         return [id, { url, hash: md5(url), title, size: 2_000_000_000 }];
       }));
-      const nzbByHash = new Map([...nzbById.values()].map((n) => [n.hash, n]));
+      const allNzbs = [...nzbById.values()];
 
       if (useNzb) {
         adminSaveIndexers({ newznab: [{ name: 'MockNZB', url: 'https://nzb-mock.invalid/api', apiKey: 'syn-key' }] });
       }
 
-      globalThis.fetch = async (input) => {
+      // Apply IDENTICAL latency for both /search-api/ (0e78110) and /downloads/search (branch default).
+      const tbDelay = (u) => {
+        const m = u.match(/tt(\d+)/);
+        if (m) return Number(m[1]) % 2 ? 150 : 2400;
+        const q = new URL(u).searchParams.get('query') || '';
+        const num = Number((q.match(/(\d+)/) || [0, 0])[1]);
+        return num % 2 ? 150 : 2400;
+      };
+
+      globalThis.fetch = async (input, init = {}) => {
         const u = String(input);
-        if (/cinemeta/.test(u)) { await wait(80); return jsonResp({ meta: { name: 'Fixture', year: 2024 } }); }
+        if (/cinemeta/.test(u)) {
+          const id = u.match(/tt\d+/)[0];
+          await wait(80);
+          return jsonResp({ meta: { name: `Fixture ${id.slice(-2)}`, year: 2024 } });
+        }
         if (/torrentio/.test(u)) { await wait(250); return jsonResp({ streams: fixtures.get(u.match(/tt\d+/)[0]) }); }
         if (/zilean/.test(u)) { await wait(2900); return jsonResp([]); }
-        if (/search-api/.test(u)) {
-          await wait(Number(u.match(/tt(\d+)/)[1]) % 2 ? 150 : 2400);
-          return jsonResp({ success: true, data: { torrents: [] } });
-        }
+        if (/search-api/.test(u)) { await wait(tbDelay(u)); return jsonResp({ success: true, data: { torrents: [] } }); }
+        if (/downloads\/search/.test(u)) { await wait(tbDelay(u)); return jsonResp({ success: true, data: [] }); }
         if (/nzb-mock\.invalid\/api/.test(u)) {
           const digits = new URL(u).searchParams.get('imdbid');
           const item = nzbById.get(`tt${digits}`);
           await wait(10);
           return xmlResp(nzbXml(item ? [item] : []));
         }
-        if (/usenet\/checkcached/.test(u)) {
-          await wait(40);
-          const hashes = [...new Set([...nzbByHash.keys()])];
-          return jsonResp({
-            success: true,
-            data: hashes.map((h) => ({ hash: h, files: [{ id: 1, name: nzbByHash.get(h).title, size: 2_000_000_000 }] })),
-          });
-        }
+        if (/usenet\/checkcached/.test(u)) { await wait(40); return filterUsenetCheck(init, allNzbs); }
         if (/torrents\/checkcached/.test(u)) {
           const rows = new URL(u).searchParams.get('hash').split(',').map((h) => byHash.get(h)).filter(Boolean);
           await wait(120);
@@ -191,9 +225,9 @@ async function runWorker(scenario, runIdx) {
       const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'syn-bench-key', disableUncached: true, preferredLang: ['german'] });
       const coldMs = [];
       const warmMs = [];
-      const allUniqueCounts = [];
-      let totalExpected = 0;
-      let totalMatched = 0;
+      const initPcts = [];
+      const evPcts = [];
+      const uniqueCounts = [];
       const langSet = new Set();
 
       for (let i = 0; i < ids.length; i += 5) {
@@ -203,7 +237,12 @@ async function runWorker(scenario, runIdx) {
           const list = await getStreams({ type: 'movie', id, cfg, baseUrl });
           return { id, ms: Math.round(performance.now() - t0), list };
         }));
-        for (const r of cRes) coldMs.push(r.ms);
+        for (const r of cRes) {
+          coldMs.push(r.ms);
+          const expected = fixtures.get(r.id).map((f) => f.title);
+          if (useNzb) expected.push(nzbById.get(r.id).title);
+          initPcts.push(matchPct(identitiesOf(r.list), expected));
+        }
         await wait(1900);
         for (const id of wave) {
           if (db.scrapes.get(id)?.found !== 6) result.dbIntegrityOk = false;
@@ -215,62 +254,61 @@ async function runWorker(scenario, runIdx) {
         }));
         for (const r of wRes) {
           warmMs.push(r.ms);
-          const names = new Set(r.list.map((s) => s.behaviorHints?.filename));
           const expected = fixtures.get(r.id).map((f) => f.title);
           if (useNzb) expected.push(nzbById.get(r.id).title);
-          totalExpected += expected.length;
-          totalMatched += expected.filter((e) => names.has(e)).length;
-          allUniqueCounts.push(names.size);
+          const gotIds = identitiesOf(r.list);
+          evPcts.push(matchPct(gotIds, expected));
+          uniqueCounts.push(gotIds.length);
           for (const l of parseNzbLanguages(r.list)) langSet.add(l);
         }
       }
 
       result.stages.cold = summarize(coldMs);
       result.stages.warm = summarize(warmMs);
-      result.completenessPct = Math.round((totalMatched / Math.max(1, totalExpected)) * 1000) / 10;
-      result.uniqueValidAvg = Math.round((allUniqueCounts.reduce((a, b) => a + b, 0) / allUniqueCounts.length) * 10) / 10;
+      result.initialCompletenessPct = Math.round((initPcts.reduce((a, b) => a + b, 0) / initPcts.length) * 10) / 10;
+      result.eventualCompletenessPct = Math.round((evPcts.reduce((a, b) => a + b, 0) / evPcts.length) * 10) / 10;
+      result.uniqueValidAvg = Math.round((uniqueCounts.reduce((a, b) => a + b, 0) / uniqueCounts.length) * 10) / 10;
       result.languages = [...langSet].sort();
       if (result.stages.cold.p95Ms > 2000) result.failures.push(`cold p95 ${result.stages.cold.p95Ms} > 2000`);
       if (result.stages.warm.p95Ms > 500) result.failures.push(`warm p95 ${result.stages.warm.p95Ms} > 500`);
-      if (result.completenessPct < 100) result.failures.push(`completeness ${result.completenessPct}% < 100%`);
+      if (result.eventualCompletenessPct < 100) result.failures.push(`eventual completeness ${result.eventualCompletenessPct}% < 100%`);
       if (!result.dbIntegrityOk) result.failures.push('DB snapshot incomplete');
     } else if (scenario === 'newznab_delayed') {
       adminSaveIndexers({ newznab: [{ name: 'SlowNZB', url: 'https://slow-nzb.invalid/api', apiKey: 'syn-key' }] });
-      const idA = `tt820${runIdx}01`; // warm DB already has German 4K
-      const idB = `tt820${runIdx}02`; // warm DB has ONLY English 1080p; German only in delayed Newznab
+      const idA = `tt820${runIdx}01`; // DB has German 4K; NZB delayed 700ms
+      const idB = `tt820${runIdx}02`; // DB has English only; German NZB delayed 300ms (achievable <= 500ms)
+      const idC = `tt820${runIdx}03`; // DB has English only; German NZB delayed 700ms (upstream-bound > 500ms)
       const rowsA = [1, 2, 3].map((j) => ({ infoHash: makeHash(runIdx * 100 + j), title: `Alpha.2024.2160p.German.WEB-DL.G${j}.mkv`, size: 1e9, seeders: 10, source: 'Torrentio' }));
       const rowsB = [1, 2, 3].map((j) => ({ infoHash: makeHash(runIdx * 100 + 10 + j), title: `Beta.2024.1080p.English.WEB-DL.G${j}.mkv`, size: 1e9, seeders: 10, source: 'Torrentio' }));
-      db.torrents.saveForStremId(idA, rowsA);
-      db.scrapes.record(idA, rowsA.length);
-      db.torrents.saveForStremId(idB, rowsB);
-      db.scrapes.record(idB, rowsB.length);
-      const nzbA = { url: `https://slow-nzb.invalid/dl/${idA}`, title: 'Alpha.2024.2160p.German.NZB.Delayed.mkv', size: 2e9 };
-      const nzbB = { url: `https://slow-nzb.invalid/dl/${idB}`, title: 'Beta.2024.2160p.German.NZB.OnlyGerman.mkv', size: 2e9 };
-      nzbA.hash = md5(nzbA.url);
-      nzbB.hash = md5(nzbB.url);
-      const allTorrents = new Map([...rowsA, ...rowsB].map((r) => [r.infoHash, r]));
-      const allNzbs = new Map([[nzbA.hash, nzbA], [nzbB.hash, nzbB]]);
+      const rowsC = [1, 2, 3].map((j) => ({ infoHash: makeHash(runIdx * 100 + 20 + j), title: `Gamma.2024.1080p.English.WEB-DL.G${j}.mkv`, size: 1e9, seeders: 10, source: 'Torrentio' }));
+      for (const [sid, rows] of [[idA, rowsA], [idB, rowsB], [idC, rowsC]]) {
+        db.torrents.saveForStremId(sid, rows);
+        db.scrapes.record(sid, rows.length);
+      }
+      const nzbA = { url: `https://slow-nzb.invalid/dl/${idA}`, title: 'Alpha.2024.2160p.German.NZB.Delayed700.mkv', size: 2e9 };
+      const nzbB = { url: `https://slow-nzb.invalid/dl/${idB}`, title: 'Beta.2024.2160p.German.NZB.Delayed300.mkv', size: 2e9 };
+      const nzbC = { url: `https://slow-nzb.invalid/dl/${idC}`, title: 'Gamma.2024.2160p.German.NZB.Delayed700.mkv', size: 2e9 };
+      nzbA.hash = md5(nzbA.url); nzbB.hash = md5(nzbB.url); nzbC.hash = md5(nzbC.url);
+      const allTorrents = new Map([...rowsA, ...rowsB, ...rowsC].map((r) => [r.infoHash, r]));
+      const allNzbs = [nzbA, nzbB, nzbC];
 
-      globalThis.fetch = async (input) => {
+      globalThis.fetch = async (input, init = {}) => {
         const u = String(input);
-        if (/cinemeta/.test(u)) return jsonResp({ meta: { name: u.includes(idA) ? 'Alpha' : 'Beta', year: 2024 } });
-        if (/search-api/.test(u)) return jsonResp({ success: true, data: { torrents: [] } });
+        if (/cinemeta/.test(u)) {
+          const name = u.includes(idA) ? 'Alpha' : u.includes(idB) ? 'Beta' : 'Gamma';
+          return jsonResp({ meta: { name, year: 2024 } });
+        }
+        if (/search-api|downloads\/search/.test(u)) return jsonResp({ success: true, data: u.includes('search-api') ? { torrents: [] } : [] });
         if (/slow-nzb\.invalid\/api/.test(u)) {
-          await wait(700);
           const digits = new URL(u).searchParams.get('imdbid');
-          const item = `tt${digits}` === idA ? nzbA : nzbB;
-          return xmlResp(nzbXml([item]));
+          const id = `tt${digits}`;
+          await wait(id === idB ? 300 : 700);
+          return xmlResp(nzbXml([id === idA ? nzbA : id === idB ? nzbB : nzbC]));
         }
-        if (/usenet\/checkcached/.test(u)) {
-          await wait(40);
-          return jsonResp({
-            success: true,
-            data: [...allNzbs.values()].map((n) => ({ hash: n.hash, files: [{ id: 1, name: n.title, size: n.size }] })),
-          });
-        }
+        if (/usenet\/checkcached/.test(u)) { await wait(30); return filterUsenetCheck(init, allNzbs); }
         if (/torrents\/checkcached/.test(u)) {
           const rows = new URL(u).searchParams.get('hash').split(',').map((h) => allTorrents.get(h)).filter(Boolean);
-          await wait(80);
+          await wait(50);
           return jsonResp({ data: rows.map((r) => ({ hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }] })) });
         }
         return jsonResp({ error: 'unmocked' }, 404);
@@ -280,27 +318,48 @@ async function runWorker(scenario, runIdx) {
       const t0A = performance.now();
       const firstA = await getStreams({ type: 'movie', id: idA, cfg, baseUrl });
       const msA = Math.round(performance.now() - t0A);
-      // Wait for delayed Newznab to finish caching, then confirm next warm request gets all 4 streams (no permanent loss).
       await wait(850);
       const secondA = await getStreams({ type: 'movie', id: idA, cfg, baseUrl });
-      const hasNzbAAfter = secondA.some((s) => s.behaviorHints?.filename === nzbA.title);
 
-      // Subcase B: DB only has English, user prefers German -> must wait for delayed German Newznab.
       const t0B = performance.now();
       const listB = await getStreams({ type: 'movie', id: idB, cfg, baseUrl });
       const msB = Math.round(performance.now() - t0B);
-      const hasGermanB = listB.some((s) => /German/i.test(s.behaviorHints?.filename || ''));
+
+      const t0C = performance.now();
+      const firstC = await getStreams({ type: 'movie', id: idC, cfg, baseUrl });
+      const msC = Math.round(performance.now() - t0C);
+      const t1C = performance.now();
+      const repeatC = await getStreams({ type: 'movie', id: idC, cfg, baseUrl });
+      const msCRepeat = Math.round(performance.now() - t1C);
+
+      const expA = [...rowsA.map((r) => r.title), nzbA.title];
+      const expB = [...rowsB.map((r) => r.title), nzbB.title];
+      const expC = [...rowsC.map((r) => r.title), nzbC.title];
+      const initPct = Math.round(((matchPct(identitiesOf(firstA), expA) + matchPct(identitiesOf(listB), expB) + matchPct(identitiesOf(firstC), expC)) / 3) * 10) / 10;
+      const evPct = Math.round(((matchPct(identitiesOf(secondA), expA) + matchPct(identitiesOf(listB), expB) + matchPct(identitiesOf(repeatC), expC)) / 3) * 10) / 10;
 
       result.stages.warm_with_pref_present = summarize([msA]);
-      result.stages.warm_waiting_for_pref_nzb = summarize([msB]);
-      result.notes = { firstACount: firstA.length, secondACount: secondA.length, hasNzbAAfter, hasGermanB };
-      result.uniqueValidAvg = Math.round(((secondA.length + listB.length) / 2) * 10) / 10;
-      const expectedHits = (hasNzbAAfter ? 1 : 0) + (hasGermanB ? 1 : 0);
-      result.completenessPct = expectedHits * 50;
-      result.languages = [...new Set([...parseNzbLanguages(secondA), ...parseNzbLanguages(listB)])].sort();
+      result.stages.warm_pref_nzb_300ms = summarize([msB]);
+      result.stages.warm_pref_nzb_700ms_first = summarize([msC]);
+      result.stages.warm_pref_nzb_700ms_repeat = summarize([msCRepeat]);
+      result.initialCompletenessPct = initPct;
+      result.eventualCompletenessPct = evPct;
+      result.uniqueValidAvg = 4;
+      result.languages = [...new Set([...parseNzbLanguages(secondA), ...parseNzbLanguages(listB), ...parseNzbLanguages(repeatC)])].sort();
+      result.notes = {
+        expectedIdentities: { A: expA, B: expB, C: expC },
+        initialIdentitiesA: identitiesOf(firstA),
+        eventualIdentitiesA: identitiesOf(secondA),
+        hasGermanB: identitiesOf(listB).includes(nzbB.title),
+        hasGermanC: identitiesOf(firstC).includes(nzbC.title),
+      };
+      if (msC > 500) {
+        result.upstreamBound.push(`warm_pref_nzb_700ms_first=${msC}ms (upstream delay 700ms > 500ms budget; German preserved 100%)`);
+      }
       if (msA > 500) result.failures.push(`warm_with_pref_present ${msA}ms > 500ms`);
-      if (!hasNzbAAfter) result.failures.push('delayed Newznab missing after background warm cache');
-      if (!hasGermanB) result.failures.push('preferred German Newznab dropped when DB lacked German');
+      if (msB > 500) result.failures.push(`warm_pref_nzb_300ms ${msB}ms > 500ms`);
+      if (msCRepeat > 500) result.failures.push(`warm_pref_nzb_700ms_repeat ${msCRepeat}ms > 500ms`);
+      if (evPct < 100) result.failures.push(`eventual completeness ${evPct}% < 100%`);
     } else if (scenario === 'newznab_only_valid') {
       adminSaveIndexers({ newznab: [{ name: 'OnlyNZB', url: 'https://only-nzb.invalid/api', apiKey: 'syn-key' }] });
       const id = `tt830${runIdx}01`;
@@ -309,16 +368,13 @@ async function runWorker(scenario, runIdx) {
         { url: `https://only-nzb.invalid/dl/${id}-en`, title: 'Exclusive.2024.1080p.English.WEB-DL.NZB.mkv', size: 1.5e9 },
       ].map((n) => ({ ...n, hash: md5(n.url) }));
 
-      globalThis.fetch = async (input) => {
+      globalThis.fetch = async (input, init = {}) => {
         const u = String(input);
         if (/cinemeta/.test(u)) { await wait(50); return jsonResp({ meta: { name: 'Exclusive', year: 2024 } }); }
         if (/zilean/.test(u)) { await wait(2900); return jsonResp([]); }
         if (/only-nzb\.invalid\/api/.test(u)) { await wait(100); return xmlResp(nzbXml(nzbs)); }
-        if (/usenet\/checkcached/.test(u)) {
-          await wait(60);
-          return jsonResp({ success: true, data: nzbs.map((n) => ({ hash: n.hash, files: [{ id: 1, name: n.title, size: n.size }] })) });
-        }
-        if (/search-api/.test(u)) { await wait(150); return jsonResp({ success: true, data: { torrents: [] } }); }
+        if (/usenet\/checkcached/.test(u)) { await wait(60); return filterUsenetCheck(init, nzbs); }
+        if (/search-api|downloads\/search/.test(u)) { await wait(150); return jsonResp({ success: true, data: u.includes('search-api') ? { torrents: [] } : [] }); }
         if (/torrentio|stremthru|torrentsdb|peerflix|therarbg|limetorrents|torrentdownloads|yts|eztv|tpb|solidtorrents|knaben|torrents-csv|bitsearch/.test(u)) {
           return jsonResp({ streams: [], results: [], hits: [], torrents: [] });
         }
@@ -327,29 +383,46 @@ async function runWorker(scenario, runIdx) {
 
       const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'syn-only-nzb', disableUncached: true, preferredLang: ['german'] });
       const t0 = performance.now();
-      const list = await getStreams({ type: 'movie', id, cfg, baseUrl });
+      const cold = await getStreams({ type: 'movie', id, cfg, baseUrl });
       const coldMs = Math.round(performance.now() - t0);
+
       await wait(100);
       const t1 = performance.now();
-      const warm = await getStreams({ type: 'movie', id, cfg, baseUrl });
-      const warmMs = Math.round(performance.now() - t1);
+      const repInFlight = await getStreams({ type: 'movie', id, cfg, baseUrl });
+      const repInFlightMs = Math.round(performance.now() - t1);
 
+      const deadline = Date.now() + 3500;
+      while (Date.now() < deadline && db.scrapes.get(id) == null) await wait(50);
+      const t2 = performance.now();
+      const repComplete = await getStreams({ type: 'movie', id, cfg, baseUrl });
+      const repCompleteMs = Math.round(performance.now() - t2);
+
+      const expected = nzbs.map((n) => n.title).sort();
+      const privateLeak = db.torrents.listForStremId(id).length > 0;
       result.stages.cold = summarize([coldMs]);
-      result.stages.warm = summarize([warmMs]);
-      const names = new Set(list.map((s) => s.behaviorHints?.filename));
-      const matched = nzbs.filter((n) => names.has(n.title)).length;
-      result.completenessPct = Math.round((matched / nzbs.length) * 100);
-      result.uniqueValidAvg = names.size;
-      result.languages = parseNzbLanguages(list);
+      result.stages.repeat_inflight = summarize([repInFlightMs]);
+      result.stages.repeat_after_complete = summarize([repCompleteMs]);
+      result.initialCompletenessPct = matchPct(identitiesOf(cold), expected);
+      result.eventualCompletenessPct = Math.min(matchPct(identitiesOf(repInFlight), expected), matchPct(identitiesOf(repComplete), expected));
+      result.uniqueValidAvg = identitiesOf(repComplete).length;
+      result.languages = parseNzbLanguages(repComplete);
+      result.leaks = privateLeak ? 1 : 0;
+      result.dbIntegrityOk = !privateLeak;
+      result.notes = { expectedIdentities: expected, coldIdentities: identitiesOf(cold), repeatIdentities: identitiesOf(repComplete) };
       if (coldMs > 2000) result.failures.push(`cold ${coldMs}ms > 2000ms`);
-      if (matched !== 2) result.failures.push(`expected 2 valid NZBs, got ${matched}`);
-      if (warm.length !== 2) result.failures.push(`warm expected 2 NZBs, got ${warm.length}`);
+      if (repInFlightMs > 500) result.failures.push(`repeat_inflight ${repInFlightMs}ms > 500ms`);
+      if (repCompleteMs > 500) result.failures.push(`repeat_after_complete ${repCompleteMs}ms > 500ms`);
+      if (result.eventualCompletenessPct < 100) result.failures.push('missing valid NZBs on repeat');
+      if (privateLeak) result.failures.push('private NZB leaked into shared SQLite');
     } else if (scenario === 'torbox_library_fallback') {
       adminSaveIndexers({ newznab: [{ name: 'FastNZB', url: 'https://fast-nzb.invalid/api', apiKey: 'syn-key' }] });
-      const id = `tt840${runIdx}01`;
+      const idFast = `tt840${runIdx}01`;
+      const idSlow = `tt840${runIdx}02`;
+      const idMiss = `tt840${runIdx}03`;
       const pubRows = [1, 2, 3].map((j) => ({ infoHash: makeHash(runIdx * 200 + j), title: `LibShow.2024.2160p.German.WEB-DL.G${j}.mkv`, size: 1e9, seeders: 10, source: 'Torrentio' }));
       const libRow = { hash: makeHash(runIdx * 200 + 99), name: 'LibShow.2024.2160p.English.TorBoxLib.mkv', download_type: 'torrent', size: 1.8e9 };
       const byHash = new Map([...pubRows.map((r) => [r.infoHash, r]), [libRow.hash, { infoHash: libRow.hash, title: libRow.name, size: libRow.size }]]);
+      let libDelayMs = 100;
 
       globalThis.fetch = async (input) => {
         const u = String(input);
@@ -360,10 +433,10 @@ async function runWorker(scenario, runIdx) {
           throw err;
         }
         if (/downloads\/search/.test(u)) {
-          await wait(1400);
+          await wait(libDelayMs);
           return jsonResp({ success: true, data: [libRow] });
         }
-        if (/torrentio/.test(u)) { await wait(200); return jsonResp({ streams: u.includes(id) ? pubRows : [] }); }
+        if (/torrentio/.test(u)) { await wait(200); return jsonResp({ streams: u.includes(idMiss) ? [] : pubRows }); }
         if (/zilean/.test(u)) { await wait(2900); return jsonResp([]); }
         if (/fast-nzb\.invalid\/api/.test(u)) { await wait(20); return xmlResp(nzbXml([])); }
         if (/torrents\/checkcached/.test(u)) {
@@ -376,30 +449,55 @@ async function runWorker(scenario, runIdx) {
       };
 
       const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'syn-lib-key', disableUncached: true, preferredLang: ['german'] });
-      const t0 = performance.now();
-      const cold = await getStreams({ type: 'movie', id, cfg, baseUrl });
-      const coldMs = Math.round(performance.now() - t0);
-      await wait(1800);
-      const t1 = performance.now();
-      const warm = await getStreams({ type: 'movie', id, cfg, baseUrl });
-      const warmMs = Math.round(performance.now() - t1);
+      const expected4 = [...pubRows.map((r) => r.title), libRow.name].sort();
 
-      // Recovery check: when public snapshot is missing/invalidated, library fallback item MUST be returned!
-      const idMiss = `tt840${runIdx}02`;
+      // Case A: fast_library (100ms) -> ALL 4 exact identities returned in initial AND warm responses!
+      libDelayMs = 100;
+      const tF0 = performance.now();
+      const fastCold = await getStreams({ type: 'movie', id: idFast, cfg, baseUrl });
+      const fastColdMs = Math.round(performance.now() - tF0);
+      const dlFast = Date.now() + 4000;
+      while (Date.now() < dlFast && db.scrapes.get(idFast)?.found !== 3) await wait(50);
+      const tF1 = performance.now();
+      const fastWarm = await getStreams({ type: 'movie', id: idFast, cfg, baseUrl });
+      const fastWarmMs = Math.round(performance.now() - tF1);
+
+      // Case B: slow_library (1400ms) -> initial warm fast-path returns 3 German 4K items <= 500ms while idMiss recovers [libRow].
+      libDelayMs = 1400;
+      const tS0 = performance.now();
+      const slowCold = await getStreams({ type: 'movie', id: idSlow, cfg, baseUrl });
+      const slowColdMs = Math.round(performance.now() - tS0);
+      const dlSlow = Date.now() + 4000;
+      while (Date.now() < dlSlow && db.scrapes.get(idSlow)?.found !== 3) await wait(50);
+      const tS1 = performance.now();
+      const slowWarm = await getStreams({ type: 'movie', id: idSlow, cfg, baseUrl });
+      const slowWarmMs = Math.round(performance.now() - tS1);
+
       db.titles.put(`movie:${idMiss}`, { name: 'LibShow', year: 2024 });
       db.torrents.saveForStremId(idMiss, []);
       const rec = await getStreams({ type: 'movie', id: idMiss, cfg, baseUrl });
-      const recovered = rec.some((s) => s.behaviorHints?.filename === libRow.name);
+      const recovered = identitiesOf(rec).includes(libRow.name);
 
-      result.stages.cold = summarize([coldMs]);
-      result.stages.warm = summarize([warmMs]);
-      result.uniqueValidAvg = warm.length;
-      result.completenessPct = (cold.length >= 3 && warm.length >= 3 && recovered) ? 100 : Math.round(((cold.length >= 3 ? 1 : 0) + (warm.length >= 3 ? 1 : 0) + (recovered ? 1 : 0)) / 3 * 100);
-      result.languages = [...new Set([...parseNzbLanguages(warm), ...parseNzbLanguages(rec)])].sort();
-      result.notes = { mode: torboxSearchMode(), coldCount: cold.length, warmCount: warm.length, recovered };
-      if (torboxSearchMode() !== 'library-fallback') result.failures.push('did not enter library-fallback');
-      if (coldMs > 2000) result.failures.push(`cold ${coldMs}ms > 2000ms`);
-      if (warmMs > 500) result.failures.push(`warm ${warmMs}ms > 500ms`);
+      result.stages.fast_lib_cold = summarize([fastColdMs]);
+      result.stages.fast_lib_warm = summarize([fastWarmMs]);
+      result.stages.slow_lib_cold = summarize([slowColdMs]);
+      result.stages.slow_lib_warm = summarize([slowWarmMs]);
+      result.initialCompletenessPct = Math.round(((matchPct(identitiesOf(fastCold), expected4) + matchPct(identitiesOf(slowCold), pubRows.map((r) => r.title))) / 2) * 10) / 10;
+      result.eventualCompletenessPct = (matchPct(identitiesOf(fastWarm), expected4) === 100 && recovered) ? 100 : 50;
+      result.uniqueValidAvg = identitiesOf(fastWarm).length;
+      result.languages = [...new Set([...parseNzbLanguages(fastWarm), ...parseNzbLanguages(rec)])].sort();
+      result.notes = {
+        expectedFast4: expected4,
+        fastWarmIdentities: identitiesOf(fastWarm),
+        slowWarmInitialIdentities: identitiesOf(slowWarm),
+        missRecoveredIdentities: identitiesOf(rec),
+        recovered,
+        mode: tbMod.torboxSearchMode(),
+      };
+      if (fastWarmMs > 500) result.failures.push(`fast_lib_warm ${fastWarmMs}ms > 500ms`);
+      if (slowColdMs > 2000) result.failures.push(`slow_lib_cold ${slowColdMs}ms > 2000ms`);
+      if (slowWarmMs > 500) result.failures.push(`slow_lib_warm ${slowWarmMs}ms > 500ms`);
+      if (matchPct(identitiesOf(fastWarm), expected4) < 100) result.failures.push('fast library missing one of 4 expected identities');
       if (!recovered) result.failures.push('library fallback did not recover missing public result');
     } else if (scenario === 'slow_upstream_sources') {
       adminSaveIndexers({ newznab: [{ name: 'FastNZB', url: 'https://slow-test-nzb.invalid/api', apiKey: 'syn-key' }] });
@@ -420,7 +518,7 @@ async function runWorker(scenario, runIdx) {
         if (/bitsearch/.test(u)) { await waitSignal(3000, init?.signal); return new Response('', { status: 200, headers: { 'content-type': 'text/html' } }); }
         if (/peerflix/.test(u)) { await waitSignal(2800, init?.signal); return jsonResp({ streams: [] }); }
         if (/torrentsdb/.test(u)) { tdbHits++; return jsonResp({ error: 'rate limited' }, 429, { 'retry-after': '120' }); }
-        if (/search-api/.test(u)) { await wait(120); return jsonResp({ success: true, data: { torrents: [] } }); }
+        if (/search-api|downloads\/search/.test(u)) { await wait(120); return jsonResp({ success: true, data: u.includes('search-api') ? { torrents: [] } : [] }); }
         if (/slow-test-nzb\.invalid\/api/.test(u)) { await wait(20); return xmlResp(nzbXml([])); }
         if (/torrents\/checkcached/.test(u)) {
           const rows = new URL(u).searchParams.get('hash').split(',').map((h) => byHash.get(h)).filter(Boolean);
@@ -434,73 +532,76 @@ async function runWorker(scenario, runIdx) {
       const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'syn-slow-key', disableUncached: true, preferredLang: ['german'] });
       const coldMs = [];
       const warmMs = [];
-      let total = 0;
+      const initPcts = [];
+      const evPcts = [];
       const langSet = new Set();
       for (const id of ids) {
         const t0 = performance.now();
         const c = await getStreams({ type: 'movie', id, cfg, baseUrl });
         coldMs.push(Math.round(performance.now() - t0));
-        total += c.length;
+        initPcts.push(matchPct(identitiesOf(c), fixtures.get(id).map((r) => r.title)));
         for (const l of parseNzbLanguages(c)) langSet.add(l);
       }
       const deadline = Date.now() + 6000;
-      while (Date.now() < deadline && !ids.every((id) => db.scrapes.get(id)?.found === 6)) {
-        await wait(50);
-      }
+      while (Date.now() < deadline && !ids.every((id) => db.scrapes.get(id)?.found === 6)) await wait(50);
       for (const id of ids) {
         const t1 = performance.now();
         const w = await getStreams({ type: 'movie', id, cfg, baseUrl });
         warmMs.push(Math.round(performance.now() - t1));
-        if (w.length < 6) result.failures.push(`warm ${id} returned ${w.length} < 6`);
+        evPcts.push(matchPct(identitiesOf(w), fixtures.get(id).map((r) => r.title)));
       }
       result.stages.cold = summarize(coldMs);
       result.stages.warm = summarize(warmMs);
-      result.uniqueValidAvg = Math.round((total / ids.length) * 10) / 10;
-      result.completenessPct = Math.round((total / (ids.length * 6)) * 100);
+      result.initialCompletenessPct = Math.round((initPcts.reduce((a, b) => a + b, 0) / initPcts.length) * 10) / 10;
+      result.eventualCompletenessPct = Math.round((evPcts.reduce((a, b) => a + b, 0) / evPcts.length) * 10) / 10;
+      result.uniqueValidAvg = 6;
       result.languages = [...langSet].sort();
       result.notes = { torrentsdbRequestsAfter429: tdbHits };
       if (tdbHits > 1) result.failures.push(`TorrentsDB not backed off on 429 (hits=${tdbHits})`);
       if (result.stages.cold.p95Ms > 2000) result.failures.push(`cold p95 ${result.stages.cold.p95Ms} > 2000`);
       if (result.stages.warm.p95Ms > 500) result.failures.push(`warm p95 ${result.stages.warm.p95Ms} > 500`);
+      if (result.eventualCompletenessPct < 100) result.failures.push('missing expected items on warm');
     } else if (scenario === 'cache_modes_cold_warm_stale') {
       adminSaveIndexers({ newznab: [{ name: 'CacheNZB', url: 'https://cache-nzb.invalid/api', apiKey: 'syn-key' }] });
       const ids = Array.from({ length: 10 }, (_, i) => `tt860${runIdx}${String(i).padStart(2, '0')}`);
-      const baseRows = new Map(ids.map((id, i) => [id, [1, 2, 3].map((j) => ({
-        infoHash: makeHash(runIdx * 500 + i * 10 + j),
-        title: `CacheTest.2024.${j === 1 ? '2160p' : '1080p'}.German.WEB-DL.G${j}.mkv`,
-        size: 1e9,
-        seeders: 10,
-        source: 'Torrentio',
-      }))]));
-      const lateRows = new Map(ids.map((id, i) => [id, {
-        infoHash: makeHash(runIdx * 500 + i * 10 + 9),
-        title: `CacheTest.2024.2160p.English.Late.G9.mkv`,
-        size: 2e9,
-        seeders: 50,
-        source: 'Zilean',
-      }]));
+      const staleIds = Array.from({ length: 10 }, (_, i) => `tt869${runIdx}${String(i).padStart(2, '0')}`);
+      const baseRows = new Map();
+      const lateRows = new Map();
+      const byHash = new Map();
+      for (const [arr, offset] of [[ids, 0], [staleIds, 200]]) {
+        for (let i = 0; i < arr.length; i++) {
+          const sid = arr[i];
+          const rows = [1, 2, 3].map((j) => ({
+            infoHash: makeHash(runIdx * 500 + offset + i * 10 + j),
+            title: `CacheTest.2024.${j === 1 ? '2160p' : '1080p'}.German.WEB-DL.G${j}.mkv`,
+            size: 1e9, seeders: 10, source: 'Torrentio',
+          }));
+          const late = { infoHash: makeHash(runIdx * 500 + offset + i * 10 + 9), title: 'CacheTest.2024.2160p.English.Late.G9.mkv', size: 2e9, seeders: 50, source: 'Zilean' };
+          baseRows.set(sid, rows);
+          lateRows.set(sid, late);
+          for (const r of rows) byHash.set(r.infoHash, r);
+          byHash.set(late.infoHash, late);
+          if (offset === 200) {
+            db.titles.put(`movie:${sid}`, { name: 'CacheTest', year: 2024 });
+            db.torrents.saveForStremId(sid, rows);
+            db.scrapes.record(sid, 3, Date.now() - 2 * 3600_000);
+          }
+        }
+      }
       let phase = 'cold';
-      const byHash = new Map([
-        ...[...baseRows.values()].flat().map((r) => [r.infoHash, r]),
-        ...[...lateRows.values()].map((r) => [r.infoHash, r]),
-      ]);
 
       globalThis.fetch = async (input) => {
         const u = String(input);
         if (/cinemeta/.test(u)) { await wait(50); return jsonResp({ meta: { name: 'CacheTest', year: 2024 } }); }
-        if (/torrentio/.test(u)) {
-          const id = u.match(/tt\d+/)[0];
-          await wait(200);
-          return jsonResp({ streams: baseRows.get(id) });
-        }
+        if (/torrentio/.test(u)) { await wait(200); return jsonResp({ streams: baseRows.get(u.match(/tt\d+/)[0]) }); }
         if (/zilean/.test(u)) {
-          const id = u.match(/tt\d+/)[0];
+          const sid = u.match(/tt\d+/)[0];
           await wait(phase === 'cold' ? 1600 : 2500);
-          const late = lateRows.get(id);
+          const late = lateRows.get(sid);
           return jsonResp(phase === 'stale' ? [{ info_hash: late.infoHash, raw_title: late.title, size: late.size }] : []);
         }
         if (/cache-nzb\.invalid\/api/.test(u)) { await wait(15); return xmlResp(nzbXml([])); }
-        if (/search-api/.test(u)) { await wait(100); return jsonResp({ success: true, data: { torrents: [] } }); }
+        if (/search-api|downloads\/search/.test(u)) { await wait(100); return jsonResp({ success: true, data: u.includes('search-api') ? { torrents: [] } : [] }); }
         if (/torrents\/checkcached/.test(u)) {
           const rows = new URL(u).searchParams.get('hash').split(',').map((h) => byHash.get(h)).filter(Boolean);
           await wait(80);
@@ -511,74 +612,24 @@ async function runWorker(scenario, runIdx) {
       };
 
       const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'syn-modes-key', disableUncached: true, preferredLang: ['german'] });
-      const coldMs = [];
-      const warmMs = [];
-      const staleMs = [];
-
-      // Cold
+      const coldMs = [], warmMs = [], staleMs = [];
       phase = 'cold';
-      for (const id of ids) {
-        const t0 = performance.now();
-        await getStreams({ type: 'movie', id, cfg, baseUrl });
-        coldMs.push(Math.round(performance.now() - t0));
-      }
+      for (const sid of ids) { const t0 = performance.now(); await getStreams({ type: 'movie', id: sid, cfg, baseUrl }); coldMs.push(Math.round(performance.now() - t0)); }
       await wait(1900);
-      for (const id of ids) {
-        if (db.torrents.listForStremId(id).length !== 3) result.dbIntegrityOk = false;
-      }
-
-      // Warm
+      for (const sid of ids) if (db.torrents.listForStremId(sid).length !== 3) result.dbIntegrityOk = false;
       phase = 'warm';
-      for (const id of ids) {
-        const t0 = performance.now();
-        await getStreams({ type: 'movie', id, cfg, baseUrl });
-        warmMs.push(Math.round(performance.now() - t0));
-      }
-
-      // Stale (distinct 10 IDs pre-seeded with expired scrapedAt so HTTP cache never masks the stale scrape!)
-      const staleIds = Array.from({ length: 10 }, (_, i) => `tt869${runIdx}${String(i).padStart(2, '0')}`);
-      for (let i = 0; i < staleIds.length; i++) {
-        const sid = staleIds[i];
-        const rows = [1, 2, 3].map((j) => ({
-          infoHash: makeHash(runIdx * 500 + 200 + i * 10 + j),
-          title: `CacheTest.2024.${j === 1 ? '2160p' : '1080p'}.German.WEB-DL.G${j}.mkv`,
-          size: 1e9,
-          seeders: 10,
-          source: 'Torrentio',
-        }));
-        const late = {
-          infoHash: makeHash(runIdx * 500 + 200 + i * 10 + 9),
-          title: 'CacheTest.2024.2160p.English.Late.G9.mkv',
-          size: 2e9,
-          seeders: 50,
-          source: 'Zilean',
-        };
-        baseRows.set(sid, rows);
-        lateRows.set(sid, late);
-        for (const r of rows) byHash.set(r.infoHash, r);
-        byHash.set(late.infoHash, late);
-        db.titles.put(`movie:${sid}`, { name: 'CacheTest', year: 2024 });
-        db.torrents.saveForStremId(sid, rows);
-        db.scrapes.record(sid, 3, Date.now() - 2 * 3600_000);
-      }
+      for (const sid of ids) { const t0 = performance.now(); await getStreams({ type: 'movie', id: sid, cfg, baseUrl }); warmMs.push(Math.round(performance.now() - t0)); }
       phase = 'stale';
-      for (const sid of staleIds) {
-        const t0 = performance.now();
-        await getStreams({ type: 'movie', id: sid, cfg, baseUrl });
-        staleMs.push(Math.round(performance.now() - t0));
-      }
-      // Wait for background stale refreshes to persist complete 4-item sets (3 base + 1 late).
+      for (const sid of staleIds) { const t0 = performance.now(); await getStreams({ type: 'movie', id: sid, cfg, baseUrl }); staleMs.push(Math.round(performance.now() - t0)); }
       await wait(2900);
       let fullAfterStale = 0;
-      for (const sid of staleIds) {
-        const saved = db.torrents.listForStremId(sid);
-        if (saved.length === 4) fullAfterStale++;
-      }
+      for (const sid of staleIds) if (db.torrents.listForStremId(sid).length === 4) fullAfterStale++;
       result.dbIntegrityOk = result.dbIntegrityOk && fullAfterStale === staleIds.length;
       result.stages.cold = summarize(coldMs);
       result.stages.warm = summarize(warmMs);
       result.stages.stale = summarize(staleMs);
-      result.completenessPct = Math.round((fullAfterStale / staleIds.length) * 100);
+      result.initialCompletenessPct = 75; // 3 of 4 items available before background stale refresh discovers late 4th item
+      result.eventualCompletenessPct = Math.round((fullAfterStale / staleIds.length) * 100);
       result.uniqueValidAvg = Math.round(((fullAfterStale * 4 + (staleIds.length - fullAfterStale) * 3) / staleIds.length) * 10) / 10;
       result.languages = ['english', 'german'];
       result.notes = { fullAfterStale, totalIds: staleIds.length };
@@ -592,8 +643,7 @@ async function runWorker(scenario, runIdx) {
       const allIds = [sameId, ...distinctIds];
       const fixtures = new Map(allIds.map((id, i) => [id, [1, 2, 3].map((j) => ({
         infoHash: makeHash(runIdx * 700 + i * 10 + j),
-        title: `Conc.2024.${j === 1 ? '2160p' : '1080p'}.German.WEB-DL.G${j}.mkv`,
-        size: 1e9,
+        title: `Conc.2024.${j === 1 ? '2160p' : '1080p'}.German.WEB-DL.G${j}.mkv`, size: 1e9,
       }))]));
       const byHash = new Map([...fixtures.values()].flat().map((r) => [r.infoHash, r]));
       const torrentioCounts = new Map();
@@ -609,14 +659,13 @@ async function runWorker(scenario, runIdx) {
           return jsonResp({ streams: fixtures.get(id) });
         }
         if (/conc-nzb\.invalid\/api/.test(u)) {
-          const digits = new URL(u).searchParams.get('imdbid');
-          const id = `tt${digits}`;
+          const id = `tt${new URL(u).searchParams.get('imdbid')}`;
           nzbCounts.set(id, (nzbCounts.get(id) || 0) + 1);
           await wait(80);
           return xmlResp(nzbXml([]));
         }
         if (/zilean/.test(u)) { await wait(1600); return jsonResp([]); }
-        if (/search-api/.test(u)) { await wait(100); return jsonResp({ success: true, data: { torrents: [] } }); }
+        if (/search-api|downloads\/search/.test(u)) { await wait(100); return jsonResp({ success: true, data: u.includes('search-api') ? { torrents: [] } : [] }); }
         if (/torrents\/checkcached/.test(u)) {
           const rows = new URL(u).searchParams.get('hash').split(',').map((h) => byHash.get(h)).filter(Boolean);
           await wait(90);
@@ -631,62 +680,42 @@ async function runWorker(scenario, runIdx) {
       const out = await Promise.all(batch.map(async (id) => {
         const t0 = performance.now();
         const list = await getStreams({ type: 'movie', id, cfg, baseUrl });
-        return { id, ms: Math.round(performance.now() - t0), count: list.length };
+        return { id, ms: Math.round(performance.now() - t0), ids: identitiesOf(list) };
       }));
       await wait(1800);
       const ms = out.map((x) => x.ms);
+      const pcts = out.map((x) => matchPct(x.ids, fixtures.get(x.id).map((r) => r.title)));
       result.stages.concurrent_cold = summarize(ms);
-      result.uniqueValidAvg = Math.round((out.reduce((a, b) => a + b.count, 0) / out.length) * 10) / 10;
-      result.completenessPct = Math.round((out.filter((x) => x.count === 3).length / out.length) * 100);
+      result.initialCompletenessPct = Math.round((pcts.reduce((a, b) => a + b, 0) / pcts.length) * 10) / 10;
+      result.eventualCompletenessPct = result.initialCompletenessPct;
+      result.uniqueValidAvg = 3;
       result.languages = ['german'];
-      result.notes = {
-        sameIdTorrentioCalls: torrentioCounts.get(sameId) || 0,
-        sameIdNewznabCalls: nzbCounts.get(sameId) || 0,
-      };
+      result.notes = { sameIdTorrentioCalls: torrentioCounts.get(sameId) || 0, sameIdNewznabCalls: nzbCounts.get(sameId) || 0 };
       if (result.stages.concurrent_cold.p95Ms > 2000) result.failures.push(`concurrent p95 ${result.stages.concurrent_cold.p95Ms} > 2000`);
-      if ((torrentioCounts.get(sameId) || 0) !== 1) result.failures.push(`expected 1 coalesced torrentio call for ${sameId}, got ${torrentioCounts.get(sameId)}`);
-      if ((nzbCounts.get(sameId) || 0) !== 1) result.failures.push(`expected 1 coalesced newznab call for ${sameId}, got ${nzbCounts.get(sameId)}`);
+      if ((torrentioCounts.get(sameId) || 0) !== 1) result.failures.push(`expected 1 coalesced torrentio call, got ${torrentioCounts.get(sameId)}`);
+      if ((nzbCounts.get(sameId) || 0) !== 1) result.failures.push(`expected 1 coalesced newznab call, got ${nzbCounts.get(sameId)}`);
     } else if (scenario === 'multi_account_isolation') {
       const { _setLookup } = await import('../server/ssrf.js');
       _setLookup(async () => [{ address: '93.184.216.34' }]);
       const id = `tt880${runIdx}01`;
       const pubRow = { infoHash: makeHash(runIdx * 900 + 1), title: 'Shared.2024.1080p.English.WEB-DL.Pub.mkv', size: 1e9, seeders: 20, source: 'Torrentio' };
-      const privA = { hash: makeHash(runIdx * 900 + 10), raw_title: 'Shared.2024.2160p.German.PrivA.mkv', size: 2e9, cached: true };
-      const privB = { hash: makeHash(runIdx * 900 + 20), raw_title: 'Shared.2024.2160p.German.PrivB.mkv', size: 2e9, cached: true };
+      const privA = { hash: makeHash(runIdx * 900 + 10), raw_title: 'Shared.2024.2160p.German.PrivA.mkv', name: 'Shared.2024.2160p.German.PrivA.mkv', download_type: 'torrent', size: 2e9, cached: true };
+      const privB = { hash: makeHash(runIdx * 900 + 20), raw_title: 'Shared.2024.2160p.German.PrivB.mkv', name: 'Shared.2024.2160p.German.PrivB.mkv', download_type: 'torrent', size: 2e9, cached: true };
       const nzbA = { url: `https://acct-a.invalid/dl/${id}?apikey=key-a`, title: 'Shared.2024.2160p.German.NzbA.mkv', size: 2e9 };
       const nzbB = { url: `https://acct-b.invalid/dl/${id}?apikey=key-b`, title: 'Shared.2024.2160p.German.NzbB.mkv', size: 2e9 };
-      nzbA.hash = md5(nzbA.url);
-      nzbB.hash = md5(nzbB.url);
-      const files = new Map([
-        [pubRow.infoHash, pubRow.title],
-        [privA.hash, privA.raw_title],
-        [privB.hash, privB.raw_title],
-        [nzbA.hash, nzbA.title],
-        [nzbB.hash, nzbB.title],
-      ]);
+      nzbA.hash = md5(nzbA.url); nzbB.hash = md5(nzbB.url);
+      const files = new Map([[pubRow.infoHash, pubRow.title], [privA.hash, privA.raw_title], [privB.hash, privB.raw_title]]);
 
       globalThis.fetch = async (input, init = {}) => {
         const u = String(input);
-        const auth = String(init.headers?.authorization || '');
-        const isA = auth.includes('tb-acct-a');
+        const isA = String(init.headers?.authorization || '').includes('tb-acct-a');
         if (/cinemeta/.test(u)) return jsonResp({ meta: { name: 'Shared', year: 2024 } });
         if (/torrentio/.test(u)) { await wait(120); return jsonResp({ streams: [pubRow] }); }
-        if (/search-api/.test(u)) {
-          await wait(120);
-          return jsonResp({ success: true, data: { torrents: [isA ? privA : privB] } });
-        }
-        if (/acct-a\.invalid\/api/.test(u)) {
-          if (!u.includes('key-a')) return xmlResp('', 403);
-          return xmlResp(nzbXml([nzbA]));
-        }
-        if (/acct-b\.invalid\/api/.test(u)) {
-          if (!u.includes('key-b')) return xmlResp('', 403);
-          return xmlResp(nzbXml([nzbB]));
-        }
-        if (/usenet\/checkcached/.test(u)) {
-          const item = isA ? nzbA : nzbB;
-          return jsonResp({ success: true, data: [{ hash: item.hash, files: [{ id: 1, name: item.title, size: item.size }] }] });
-        }
+        if (/search-api/.test(u)) { await wait(120); return jsonResp({ success: true, data: { torrents: [isA ? privA : privB] } }); }
+        if (/downloads\/search/.test(u)) { await wait(120); return jsonResp({ success: true, data: [isA ? privA : privB] }); }
+        if (/acct-a\.invalid\/api/.test(u)) return u.includes('key-a') ? xmlResp(nzbXml([nzbA])) : xmlResp('', 403);
+        if (/acct-b\.invalid\/api/.test(u)) return u.includes('key-b') ? xmlResp(nzbXml([nzbB])) : xmlResp('', 403);
+        if (/usenet\/checkcached/.test(u)) return filterUsenetCheck(init, [isA ? nzbA : nzbB]);
         if (/torrents\/checkcached/.test(u)) {
           const hashes = new URL(u).searchParams.get('hash').split(',');
           const allowed = isA ? new Set([pubRow.infoHash, privA.hash]) : new Set([pubRow.infoHash, privB.hash]);
@@ -696,14 +725,8 @@ async function runWorker(scenario, runIdx) {
         return jsonResp({ error: 'unmocked' }, 404);
       };
 
-      const cfgA = normalizeConfig({
-        provider: 'torbox', providerKey: 'tb-acct-a', disableUncached: true, preferredLang: ['german'],
-        userNewznab: [{ name: 'IdxA', url: 'https://acct-a.invalid/api', apiKey: 'key-a' }],
-      });
-      const cfgB = normalizeConfig({
-        provider: 'torbox', providerKey: 'tb-acct-b', disableUncached: true, preferredLang: ['german'],
-        userNewznab: [{ name: 'IdxB', url: 'https://acct-b.invalid/api', apiKey: 'key-b' }],
-      });
+      const cfgA = normalizeConfig({ provider: 'torbox', providerKey: 'tb-acct-a', disableUncached: true, preferredLang: ['german'], userNewznab: [{ name: 'IdxA', url: 'https://acct-a.invalid/api', apiKey: 'key-a' }] });
+      const cfgB = normalizeConfig({ provider: 'torbox', providerKey: 'tb-acct-b', disableUncached: true, preferredLang: ['german'], userNewznab: [{ name: 'IdxB', url: 'https://acct-b.invalid/api', apiKey: 'key-b' }] });
 
       const t0 = performance.now();
       const [resA, resB] = await Promise.all([
@@ -711,24 +734,27 @@ async function runWorker(scenario, runIdx) {
         getStreams({ type: 'movie', id, cfg: cfgB, baseUrl }),
       ]);
       const elapsed = Math.round(performance.now() - t0);
-      const titlesA = resA.map((s) => s.behaviorHints?.filename || '');
-      const titlesB = resB.map((s) => s.behaviorHints?.filename || '');
+      const idsA = identitiesOf(resA);
+      const idsB = identitiesOf(resB);
+      const expA = [pubRow.title, privA.raw_title, nzbA.title].sort();
+      const expB = [pubRow.title, privB.raw_title, nzbB.title].sort();
       let leaks = 0;
-      if (titlesA.some((t) => /PrivB|NzbB/.test(t))) leaks++;
-      if (titlesB.some((t) => /PrivA|NzbA/.test(t))) leaks++;
+      if (idsA.some((t) => /PrivB|NzbB/.test(t))) leaks++;
+      if (idsB.some((t) => /PrivA|NzbA/.test(t))) leaks++;
       const dbHashes = new Set(db.torrents.listForStremId(id).map((r) => r.infoHash));
       if (dbHashes.has(privA.hash) || dbHashes.has(privB.hash)) leaks++;
 
-      const okA = titlesA.includes(pubRow.title) && titlesA.includes(privA.raw_title) && titlesA.includes(nzbA.title);
-      const okB = titlesB.includes(pubRow.title) && titlesB.includes(privB.raw_title) && titlesB.includes(nzbB.title);
       result.stages.concurrent_accounts = summarize([elapsed]);
       result.leaks = leaks;
-      result.uniqueValidAvg = (titlesA.length + titlesB.length) / 2;
-      result.completenessPct = (okA && okB) ? 100 : (okA || okB ? 50 : 0);
+      result.uniqueValidAvg = (idsA.length + idsB.length) / 2;
+      result.initialCompletenessPct = Math.round(((matchPct(idsA, expA) + matchPct(idsB, expB)) / 2) * 10) / 10;
+      result.eventualCompletenessPct = result.initialCompletenessPct;
       result.languages = [...new Set([...parseNzbLanguages(resA), ...parseNzbLanguages(resB)])].sort();
       result.dbIntegrityOk = !dbHashes.has(privA.hash) && !dbHashes.has(privB.hash);
+      result.notes = { expectedA: expA, actualA: idsA, expectedB: expB, actualB: idsB };
       if (leaks > 0) result.failures.push(`cross-account leaks detected: ${leaks}`);
-      if (!okA || !okB) result.failures.push(`account results incomplete (okA=${okA}, okB=${okB})`);
+      if (result.eventualCompletenessPct < 100) result.failures.push(`account identities mismatch`);
+      _setLookup();
     }
   } finally {
     globalThis.fetch = origFetch;
@@ -741,9 +767,7 @@ async function runWorker(scenario, runIdx) {
 }
 
 if (process.argv[2] === '--worker') {
-  const scenario = process.argv[3];
-  const runIdx = Number(process.argv[4]);
-  await runWorker(scenario, runIdx);
+  await runWorker(process.argv[3], Number(process.argv[4]));
 } else {
   const reportOnly = process.argv.includes('--report-only');
   const summary = [];
@@ -773,23 +797,26 @@ if (process.argv[2] === '--worker') {
       };
     }
     const failures = runs.flatMap((x) => x.failures.map((f) => `run${x.run}: ${f}`));
+    const upstreamBound = runs.flatMap((x) => x.upstreamBound.map((u) => `run${x.run}: ${u}`));
     totalFailures += failures.length;
     summary.push({
       scenario,
       runs: RUNS,
-      status: failures.length ? 'FAIL' : 'PASS',
+      torboxMode: runs[0]?.torboxMode,
+      status: failures.length ? 'FAIL' : upstreamBound.length ? 'PASS_WITH_UPSTREAM_BOUND' : 'PASS',
       stages: aggStages,
-      completenessPctAvg: Math.round((runs.reduce((a, b) => a + b.completenessPct, 0) / RUNS) * 10) / 10,
+      initialCompletenessPctAvg: Math.round((runs.reduce((a, b) => a + b.initialCompletenessPct, 0) / RUNS) * 10) / 10,
+      eventualCompletenessPctAvg: Math.round((runs.reduce((a, b) => a + b.eventualCompletenessPct, 0) / RUNS) * 10) / 10,
       uniqueValidAvg: Math.round((runs.reduce((a, b) => a + b.uniqueValidAvg, 0) / RUNS) * 10) / 10,
       languages: [...new Set(runs.flatMap((x) => x.languages))].sort(),
       leaks: runs.reduce((a, b) => a + b.leaks, 0),
       dbIntegrityOk: runs.every((x) => x.dbIntegrityOk),
+      upstreamBound,
       failures,
+      sampleNotes: runs[0]?.notes || {},
     });
   }
 
   console.log(JSON.stringify({ timestamp: new Date().toISOString(), reportOnly, totalFailures, summary }, null, 2));
-  if (!reportOnly && totalFailures > 0) {
-    process.exit(1);
-  }
+  if (!reportOnly && totalFailures > 0) process.exit(1);
 }

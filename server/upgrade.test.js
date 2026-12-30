@@ -19,7 +19,14 @@ const task = (key, episode = 1) => search.tasks({
 const ok = { success: true, data: { torrents: [] } };
 const run = key => settle('torbox-search', task(key));
 
+const enableGlobal = (t) => {
+  const prev = process.env.TORBOX_SEARCH_MODE;
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  t.after(() => { if (prev === undefined) delete process.env.TORBOX_SEARCH_MODE; else process.env.TORBOX_SEARCH_MODE = prev; });
+};
+
 test('TorBox search shares identical concurrent calls only and retains no completed results', async t => {
+  enableGlobal(t);
   const mock = mockFetch([[/search-api/, () => ok]]);
   t.after(() => mock.restore());
   await Promise.all([task('A')(), task('A')(), task('B')(), task('A', 2)()]);
@@ -30,6 +37,7 @@ test('TorBox search shares identical concurrent calls only and retains no comple
 
 test('TorBox throttling is scoped to one account and expires without a restart', async t => {
   quiet(t);
+  enableGlobal(t);
   resetMetrics();
   let now = 100000;
   t.mock.method(Date, 'now', () => now);
@@ -50,6 +58,7 @@ test('TorBox throttling is scoped to one account and expires without a restart',
 
 test('TorBox timeout and 503 trigger backoff and diagnostics contain no request data', async t => {
   quiet(t);
+  enableGlobal(t);
   resetMetrics();
   const mock = mockFetch([[/search-api/, () => {
     if (mock.calls.length === 1) throw new DOMException('secret', 'AbortError');
@@ -67,6 +76,7 @@ test('TorBox timeout and 503 trigger backoff and diagnostics contain no request 
 });
 
 test('TorBox rejects malformed and error responses without exposing provider text', async t => {
+  enableGlobal(t);
   const mock = mockFetch([[/search-api/, () => mock.calls.length === 1 ? { success: false, detail: 'secret' } : {raw:'secret'}]]);
   t.after(() => mock.restore());
   await assert.rejects(task('bad')(), { message: 'TorBox Search provider_error' });
@@ -99,7 +109,9 @@ test('Best quality preset prioritizes remux then video and audio tags while clas
 });
 
 test('DNS outage uses scoped TorBox library results, then rechecks global search', async t => {
-  const {torboxSearchMode} = await import('./sources/torbox-search.js');
+  enableGlobal(t);
+  const {torboxSearchMode, resetTorboxSearchState} = await import('./sources/torbox-search.js');
+  resetTorboxSearchState();
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const mock = mockFetch([

@@ -9,8 +9,16 @@ import { KIND_LABEL } from '../lang.js';
 
 export const TEMPLATE_FIELDS = [
   'provider', 'cached', 'res', 'quality', 'size', 'bitrate', 'seeders', 'langs', 'languages', 'subs', 'hindi', 'urdu',
-  'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack', 'audioVerified', 'audioSource',
+  'codec', 'audio', 'channels', 'hdr', 'group', 'source', 'title', 'pack', 'audioVerified', 'audioSource', 'audioState',
 ];
+
+const AUDIO_STATE_LABEL = {
+  verified_container: 'Verified container',
+  partial_container: 'Partial container',
+  unknown_container: 'Unknown audio',
+  filename_inferred: 'Filename inferred',
+  subtitle_only: 'Subtitle only',
+};
 
 const RES_LABEL = { '8k': '8K', '4k': '4K', '1440p': '1440p', '1080p': '1080p', '720p': '720p', '480p': '480p', '360p': '360p', unknown: 'SD' };
 
@@ -39,7 +47,8 @@ export function templateValues(t, ctx) {
     title: t.displayTitle || t.title || '',
     pack: t.isPack ? '📦' : '',
     audioVerified: t.audioVerified ? 'Verified' : '',
-    audioSource: t.audioVerified ? 'verified' : (t.languages?.length || t.audioLabel ? 'label' : ''),
+    audioSource: t.audioSource || (t.audioVerified ? 'container' : (t.languages?.length || t.audioLabel ? 'filename' : 'none')),
+    audioState: AUDIO_STATE_LABEL[t.audioState] || '',
   };
 }
 

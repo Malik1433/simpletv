@@ -59,7 +59,7 @@ export async function getStreams(request) {
   };
   if (batch.complete) {
     const previewAt = Date.now();
-    const preview = await prepareStreams(batch, request, true, batch.libraryOnly || batch.publicOnly);
+    const preview = await prepareStreams(batch, request, true, batch.libraryOnly || batch.publicOnly || batch.privateUsenetWarm);
     let early = preview?.good ? preview.streams : null;
     if (preview && !preview.good) {
       const final = await batch.waitForTail();

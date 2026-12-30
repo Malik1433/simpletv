@@ -39,9 +39,26 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
     const resolution = parseResolution(metaText);
     const estRuntime = runtimeMin > 0 ? runtimeMin : (season ? 45 : 120);
     const languages = tracks ? tracks.audio : parseLanguages(languageText);
+    const subtitles = tracks ? tracks.subtitles : parseSubtitleLanguages(metaText);
     const audioLabel = tracks ? null : parseAudioLabel(languageText);
-    const audioVerified = Boolean(tracks);
-    const audioSource = tracks ? 'container' : (languages.length || audioLabel ? 'filename' : 'none');
+    let audioState = 'none';
+    if (tracks) {
+      if (tracks.audio.length > 0 && !(tracks.unknown > 0)) audioState = 'verified_container';
+      else if (tracks.audio.length > 0 && tracks.unknown > 0) audioState = 'partial_container';
+      else audioState = 'unknown_container';
+    } else if (languages.length > 0 || audioLabel) {
+      audioState = 'filename_inferred';
+    } else if (subtitles.length > 0) {
+      audioState = 'subtitle_only';
+    }
+    const audioVerified = audioState === 'verified_container';
+    const audioSource = tracks
+      ? 'container'
+      : audioState === 'filename_inferred'
+        ? 'filename'
+        : audioState === 'subtitle_only'
+          ? 'subtitle_only'
+          : 'none';
     out.push({
       ...t,
       displayTitle: cleanDisplayTitle(displayTitle),
@@ -52,10 +69,11 @@ export function enrich(torrents, { cachedMap = new Map(), season, episode, files
       resolution: resolution === 'unknown' && t.listedResolution ? t.listedResolution : resolution,
       quality: parseQuality(metaText),
       tracks,
+      audioState,
       audioVerified,
       audioSource,
       languages,
-      subtitles: tracks ? tracks.subtitles : parseSubtitleLanguages(metaText),
+      subtitles,
       audioLabel,
       hindi: detectHindi(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),
       urdu: detectUrdu(tracks ? tracks.audio.join(' ') : languageText, { originCountry }),

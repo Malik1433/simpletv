@@ -207,7 +207,14 @@ test('getStreams + /usenet route rank German Newznab #1 for TorBox, gate non-Tor
 });
 
 test('torbox-search global mode fetches /usenet/imdb_id when usenetEnabled, registers under u.hash, and survives 403', async (t) => {
-  const { default: torboxSearch } = await import('./sources/torbox-search.js');
+  const prevMode = process.env.TORBOX_SEARCH_MODE;
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  const { default: torboxSearch, resetTorboxSearchState } = await import('./sources/torbox-search.js');
+  resetTorboxSearchState();
+  t.after(() => {
+    resetTorboxSearchState();
+    if (prevMode === undefined) delete process.env.TORBOX_SEARCH_MODE; else process.env.TORBOX_SEARCH_MODE = prevMode;
+  });
   const nzbHash = 'a1b2c3d4e5f60718293a4b5c6d7e8f90';
   const nzbUrl = 'https://search-nzb.example/item.nzb?token=secret';
   let usenetStatus = 200;
@@ -263,7 +270,14 @@ test('torbox-search global mode fetches /usenet/imdb_id when usenetEnabled, regi
 });
 
 test('torbox-search library-fallback returns both torrent and Usenet library items when usenetEnabled', async (t) => {
-  const { default: torboxSearch, torboxSearchMode } = await import('./sources/torbox-search.js');
+  const prevMode = process.env.TORBOX_SEARCH_MODE;
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  const { default: torboxSearch, torboxSearchMode, resetTorboxSearchState } = await import('./sources/torbox-search.js');
+  resetTorboxSearchState();
+  t.after(() => {
+    resetTorboxSearchState();
+    if (prevMode === undefined) delete process.env.TORBOX_SEARCH_MODE; else process.env.TORBOX_SEARCH_MODE = prevMode;
+  });
   const nzbHash = '0f1e2d3c4b5a69788796a5b4c3d2e1f0';
   const mock = mockFetch([
     [/search-api\.torbox\.app/, () => {

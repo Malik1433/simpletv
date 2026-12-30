@@ -8,7 +8,7 @@ import { normalizeConfig } from './config.js';
 import { getStreams } from './addon.js';
 import { getDb, openDb } from './db.js';
 import { adminSaveIndexers } from './billing.js';
-import { findTorrents } from './sources/index.js';
+import { findTorrents, clearPrivateUsenetCache } from './sources/index.js';
 import { clearNewznabCache } from './sources/newznab.js';
 import torboxSearch, {
   torboxSearchMode,
@@ -209,15 +209,19 @@ test('Newznab-only valid results return all NZBs within cold budget and never sa
   assert.equal(db.torrents.listForStremId('tt9910011').length, 4, 'complete background job must persist all 4 items');
 });
 
-test('TorBox DNS uses exponential backoff (15m->30m->60m), resets on recovery, honors env override, and sanitizes query', async (t) => {
+test('TorBox defaults to official library API (0 search-api calls), and opt-in global mode backs off exponentially (15m->30m->60m)', async (t) => {
+  delete process.env.TORBOX_SEARCH_MODE;
+  delete process.env.TORBOX_SEARCH_API_BASE;
   resetTorboxSearchState();
   t.after(() => {
     delete process.env.TORBOX_SEARCH_MODE;
+    delete process.env.TORBOX_SEARCH_API_BASE;
     resetTorboxSearchState();
   });
 
   assert.equal(sanitizeLibraryQuery('Dexter: Resurrection'), 'Dexter Resurrection');
   assert.equal(sanitizeLibraryQuery('A | B — C A D E F G H I J K'), 'A B C D E F G H I J');
+  assert.equal(torboxSearchMode(), 'library');
 
   let now = 1_000_000;
   t.mock.method(Date, 'now', () => now);
@@ -234,6 +238,16 @@ test('TorBox DNS uses exponential backoff (15m->30m->60m), resets on recovery, h
   const run = (key) => torboxSearch.tasks({
     type: 'movie', name: 'Dexter: Resurrection', imdbId: 'tt9910020', user: { provider: 'torbox', key },
   })[0].run();
+
+  // Default mode: official personal-library endpoint ONLY, zero automatic calls to search-api.
+  await run('default-lib-key');
+  assert.equal(mock.urls(/search-api/).length, 0);
+  assert.equal(mock.urls(/downloads\/search/).length, 1);
+  assert.equal(new URL(mock.urls(/downloads\/search/)[0]).searchParams.get('query'), 'Dexter Resurrection');
+
+  // Explicit global opt-in: exponential DNS backoff + recovery reset.
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  assert.equal(torboxSearchMode(), 'global');
 
   await run('dns-key-1');
   assert.equal(torboxSearchHealth().dnsStrikes, 1);
@@ -255,17 +269,6 @@ test('TorBox DNS uses exponential backoff (15m->30m->60m), resets on recovery, h
   await run('dns-key-4');
   assert.equal(torboxSearchHealth().dnsStrikes, 0);
   assert.equal(torboxSearchMode(), 'global');
-
-  // Verify sanitized query passed to downloads/search.
-  const qs = new URL(mock.urls(/downloads\/search/)[0]).searchParams;
-  assert.equal(qs.get('query'), 'Dexter Resurrection');
-
-  // Explicit env opt-out skips search-api probe completely.
-  process.env.TORBOX_SEARCH_MODE = 'library';
-  const before = mock.urls(/search-api/).length;
-  assert.equal(torboxSearchMode(), 'library-fallback');
-  await run('dns-key-5');
-  assert.equal(mock.urls(/search-api/).length, before);
 });
 
 test('HostGuard backs off on 500/502/504/ECONNRESET, Knaben backs off on 405, and /health flags >15% as degraded', async (t) => {
@@ -302,29 +305,72 @@ test('HostGuard backs off on 500/502/504/ECONNRESET, Knaben backs off on 405, an
   assert.equal(h.sources['p1-degraded-probe'].status, 'degraded');
 });
 
-test('enrich/format/template strictly distinguish verified container audio from unverified filename labels', () => {
-  const verifiedTracks = { audio: ['german'], subtitles: ['english'], count: 1, unknown: 0 };
-  const [verified, inferred] = enrich([
-    { infoHash: hash('1'), title: 'Film.2025.English.Only.1080p.mkv', size: 1e9 },
-    { infoHash: hash('2'), title: 'Film.2025.German.1080p.mkv', size: 1e9 },
-  ], { filesMap: new Map([[hash('1'), [{ id: 0, name: 'Film.2025.English.Only.1080p.mkv', tracks: verifiedTracks }]]]) });
+test('enrich/format/template enforce all 5 distinct audio states and never verify unknown/inferred/subtitle-only tracks', () => {
+  const rows = enrich([
+    { infoHash: hash('1'), title: 'Film.2025.German.Hindi.1080p.mkv', size: 1e9 },
+    { infoHash: hash('2'), title: 'Film.2025.German.Hindi.English.MULTI.1080p.mkv', size: 1e9 },
+    { infoHash: hash('3'), title: 'Film.2025.German.Hindi.1080p.mkv', size: 1e9 },
+    { infoHash: hash('4'), title: 'Film.2025.Hindi.German.1080p.mkv', size: 1e9 },
+    { infoHash: hash('5'), title: 'Film.2025.English.Subs.German.Subs.1080p.mkv', size: 1e9 },
+    { infoHash: hash('6'), title: 'Film.2025.1080p.WEB-DL.mkv', size: 1e9 },
+  ], {
+    filesMap: new Map([
+      [hash('1'), [{ id: 0, name: 'Film.2025.German.Hindi.1080p.mkv', tracks: { audio: ['english'], subtitles: ['german'], count: 1, unknown: 0 } }]],
+      [hash('2'), [{ id: 0, name: 'Film.2025.German.Hindi.English.MULTI.1080p.mkv', tracks: { audio: ['german'], subtitles: ['hindi'], count: 2, unknown: 1 } }]],
+      [hash('3'), [{ id: 0, name: 'Film.2025.German.Hindi.1080p.mkv', tracks: { audio: [], subtitles: [], count: 1, unknown: 1 } }]],
+    ]),
+  });
 
+  const [verified, partial, unknown, inferred, subsOnly, none] = rows;
+  assert.equal(verified.audioState, 'verified_container');
   assert.equal(verified.audioVerified, true);
-  assert.equal(verified.audioSource, 'container');
-  assert.deepEqual(verified.languages, ['german']);
-  assert.equal(inferred.audioVerified, false);
-  assert.equal(inferred.audioSource, 'filename');
+  assert.deepEqual(verified.languages, ['english']);
+  assert.deepEqual(verified.subtitles, ['german']);
 
-  const sVerified = formatStream(verified, { baseUrl: 'https://x', encodedConfig: 'c', providerShort: 'TB', verifyTracks: true });
-  const sInferred = formatStream(inferred, { baseUrl: 'https://x', encodedConfig: 'c', providerShort: 'TB', verifyTracks: true });
-  const sDefault = formatStream(inferred, { baseUrl: 'https://x', encodedConfig: 'c', providerShort: 'TB', verifyTracks: false });
-  assert.match(sVerified.title, /✓ Verified · Audio tags: german · Subtitles: english/);
-  assert.match(sInferred.title, /Release label \(unverified\) · .*German/);
+  assert.equal(partial.audioState, 'partial_container');
+  assert.equal(partial.audioVerified, false);
+  assert.deepEqual(partial.languages, ['german']);
+
+  assert.equal(unknown.audioState, 'unknown_container');
+  assert.equal(unknown.audioVerified, false);
+  assert.deepEqual(unknown.languages, []);
+
+  assert.equal(inferred.audioState, 'filename_inferred');
+  assert.equal(inferred.audioVerified, false);
+
+  assert.equal(subsOnly.audioState, 'subtitle_only');
+  assert.equal(subsOnly.audioVerified, false);
+  assert.deepEqual(subsOnly.languages, []);
+  assert.ok(subsOnly.subtitles.includes('german'));
+
+  assert.equal(none.audioState, 'none');
+  assert.equal(none.audioVerified, false);
+
+  const ctxV = { baseUrl: 'https://x', encodedConfig: 'c', providerShort: 'TB', verifyTracks: true };
+  const sVerified = formatStream(verified, ctxV);
+  const sPartial = formatStream(partial, ctxV);
+  const sUnknown = formatStream(unknown, ctxV);
+  const sInferred = formatStream(inferred, ctxV);
+  const sSubsOnly = formatStream(subsOnly, ctxV);
+  const sDefault = formatStream(inferred, { ...ctxV, verifyTracks: false });
+
+  assert.match(sVerified.title, /✓ Verified container audio · Audio tags: english · Subtitles: german/);
+  assert.match(sPartial.title, /Partial container audio · Audio tags: german, 1 unknown · Subtitles: hindi/);
+  assert.doesNotMatch(sPartial.title, /✓ Verified/);
+  assert.match(sUnknown.title, /Unknown audio language · Audio tags: 1 unknown/);
+  assert.doesNotMatch(sUnknown.title, /✓ Verified/);
+  assert.doesNotMatch(sUnknown.title.split('\n').at(-1), /german|hindi/i);
+  assert.match(sInferred.title, /Filename-inferred \(unverified\)/);
   assert.doesNotMatch(sInferred.title, /✓ Verified/);
+  assert.match(sSubsOnly.title, /Subtitle-only \(audio unverified\)/);
+  assert.doesNotMatch(sSubsOnly.title, /✓ Verified|🗣️/);
   assert.doesNotMatch(sDefault.title, /✓ Verified/);
 
-  assert.equal(renderTemplate('{audioVerified}|{audioSource}', templateValues(verified, { providerShort: 'TB' })), 'Verified|verified');
-  assert.equal(renderTemplate('[{audioVerified}]{audioSource}', templateValues(inferred, { providerShort: 'TB' })), 'label');
+  assert.equal(renderTemplate('{audioState}|{audioVerified}|{audioSource}', templateValues(verified, ctxV)), 'Verified container|Verified|container');
+  assert.equal(renderTemplate('{audioState}|[{audioVerified}]{audioSource}', templateValues(partial, ctxV)), 'Partial container|container');
+  assert.equal(renderTemplate('{audioState}|[{audioVerified}]{audioSource}', templateValues(unknown, ctxV)), 'Unknown audio|container');
+  assert.equal(renderTemplate('{audioState}|[{audioVerified}]{audioSource}', templateValues(inferred, ctxV)), 'Filename inferred|filename');
+  assert.equal(renderTemplate('{audioState}|[{audioVerified}]{audioSource}', templateValues(subsOnly, ctxV)), 'Subtitle only|subtitle_only');
 });
 
 test('multi-account isolation covers userNewznab, TorBox library, and verified track cache with zero leakage', async (t) => {
@@ -474,7 +520,165 @@ test('authorized synthetic MKV & MP4 media verify /playback 302 startup, byte-ra
     assert.equal(enriched.audioVerified, true);
     assert.deepEqual(enriched.languages, expectedAudio);
     const streamObj = formatStream(enriched, { baseUrl: addonBase, encodedConfig: token, providerShort: 'TB', verifyTracks: true });
-    assert.match(streamObj.title, /✓ Verified · Audio tags:/);
+    assert.match(streamObj.title, /✓ Verified container audio · Audio tags:/);
     assert.ok(streamObj.title.includes(expectedAudio.join(', ')));
   }
 });
+
+test('Newznab-only repeat requests stay <= 500ms, expire cleanly, refresh in background, and isolate accounts from SQLite', async (t) => {
+  quiet(t);
+  clearNewznabCache();
+  clearPrivateUsenetCache();
+  resetTorboxSearchState();
+  adminSaveIndexers({ newznab: [{ name: 'NzbOnlyFast', url: 'https://nzb-only-fast.invalid/api', apiKey: 'k' }] });
+  t.after(() => {
+    clearNewznabCache();
+    clearPrivateUsenetCache();
+    adminSaveIndexers({ newznab: [], torznab: [] });
+  });
+
+  const db = getDb();
+  const id = 'tt9910200';
+  const n1 = { url: 'https://nzb-only-fast.invalid/dl/de.nzb', title: 'OnlyFast.2025.2160p.German.NZB.mkv', size: 3e9 };
+  const n2 = { url: 'https://nzb-only-fast.invalid/dl/en.nzb', title: 'OnlyFast.2025.1080p.English.NZB.mkv', size: 1.5e9 };
+  let publicCalls = 0;
+  let pubLater = false;
+  const latePub = { infoHash: hash('f'), title: 'OnlyFast.2025.2160p.German.LatePub.mkv', size: 2e9 };
+
+  globalThis.fetch = async (input, init = {}) => {
+    const u = String(input);
+    if (/cinemeta/.test(u)) return new Response(JSON.stringify({ meta: { name: 'OnlyFast', year: 2025 } }), { headers: { 'content-type': 'application/json' } });
+    if (/zilean/.test(u)) {
+      publicCalls++;
+      await wait(1200);
+      return new Response(JSON.stringify(pubLater ? [{ info_hash: latePub.infoHash, raw_title: latePub.title, size: latePub.size }] : []), { headers: { 'content-type': 'application/json' } });
+    }
+    if (/nzb-only-fast\.invalid\/api/.test(u)) {
+      await wait(40);
+      return new Response(nzbXml([n1, n2]), { headers: { 'content-type': 'application/xml' } });
+    }
+    if (/downloads\/search/.test(u)) return new Response(JSON.stringify({ success: true, data: [] }), { headers: { 'content-type': 'application/json' } });
+    if (/usenet\/checkcached/.test(u)) {
+      const body = init.body ? JSON.parse(init.body) : { hashes: [] };
+      const all = [n1, n2].map((n) => ({ hash: md5(n.url), files: [{ id: 1, name: n.title, size: n.size }] }));
+      return new Response(JSON.stringify({
+        success: true,
+        data: all.filter((item) => body.hashes.includes(item.hash)),
+      }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (/torrents\/checkcached/.test(u)) {
+      return new Response(JSON.stringify({
+        data: u.includes(latePub.infoHash) ? [{ hash: latePub.infoHash, files: [{ id: 1, name: latePub.title, size: latePub.size }] }] : [],
+      }), { headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  t.after(() => { globalThis.fetch = NATIVE_FETCH; });
+
+  const cfgA = normalizeConfig({ provider: 'torbox', providerKey: 'nzb-repeat-a', disableUncached: true, preferredLang: ['german'] });
+  const cfgB = normalizeConfig({ provider: 'torbox', providerKey: 'nzb-repeat-b', disableUncached: true, preferredLang: ['german'] });
+
+  // 1. Cold request discovers both NZBs within 2000ms and never stores private NZBs in public SQLite.
+  const t0 = performance.now();
+  const cold = await getStreams({ type: 'movie', id, cfg: cfgA, baseUrl: 'https://test.invalid' });
+  assert.ok(performance.now() - t0 <= 2000);
+  assert.deepEqual(cold.map((s) => s.behaviorHints?.filename).sort(), [n1.title, n2.title].sort());
+  assert.equal(db.torrents.listForStremId(id).length, 0);
+
+  // 2. Wait until background public scrape finishes with found=0, then repeat MUST stay <= 500ms.
+  await wait(1400);
+  assert.equal(db.scrapes.get(id)?.found, 0);
+  const callsBeforeWarm = publicCalls;
+  const t1 = performance.now();
+  const warm = await getStreams({ type: 'movie', id, cfg: cfgA, baseUrl: 'https://test.invalid' });
+  const warmMs = performance.now() - t1;
+  assert.ok(warmMs <= 500, `Newznab-only repeat warmMs ${warmMs} > 500ms`);
+  assert.deepEqual(warm.map((s) => s.behaviorHints?.filename).sort(), [n1.title, n2.title].sort());
+  assert.equal(publicCalls, callsBeforeWarm, 'fresh public-empty window must avoid re-scraping all public sources');
+
+  // 3. Another account must NOT inherit cfgA's privateUsenetCache.
+  const tB0 = performance.now();
+  const outB = await getStreams({ type: 'movie', id, cfg: cfgB, baseUrl: 'https://test.invalid' });
+  assert.equal(outB.length, 2);
+  assert.equal(db.torrents.listForStremId(id).length, 0);
+  assert.ok(performance.now() - tB0 <= 2000);
+
+  // 4. Expire public-empty snapshot past 5 minutes -> repeat stays <= 500ms while background refresh finds & saves latePub!
+  const idExp = 'tt9910201';
+  let pubCalls = 0;
+  let pubReturnsLate = false;
+  const pubSrc = {
+    id: 'pub-exp-test',
+    tasks: () => [{
+      label: 'pub-exp',
+      run: async () => {
+        pubCalls++;
+        if (pubReturnsLate) await wait(600);
+        return pubReturnsLate ? [{ infoHash: latePub.infoHash, title: latePub.title, size: latePub.size, seeders: 10, source: 'PubTest' }] : [];
+      },
+    }],
+  };
+  const { default: newznabSrc } = await import('./sources/newznab.js');
+  const userExp = { provider: 'torbox', key: 'nzb-repeat-a', usenetEnabled: true };
+  // Prime privateUsenetCache and public found=0.
+  const firstExp = await findTorrents('movie', idExp, { db, sources: [pubSrc, newznabSrc], user: userExp, previewMs: 1100 });
+  assert.equal(firstExp.usenet?.length, 2);
+  assert.equal(db.torrents.listForStremId(idExp).length, 0);
+  // Expire public-empty window (6 min > 5 min), keep privateUsenetCache warm (< 10 min).
+  pubReturnsLate = true;
+  db.scrapes.record(idExp, 0, Date.now() - 6 * 60_000);
+  const callsBeforeExp = pubCalls;
+  const t2 = performance.now();
+  const duringRefresh = await findTorrents('movie', idExp, { db, sources: [pubSrc, newznabSrc], user: userExp, previewMs: 1100 });
+  assert.ok(performance.now() - t2 <= 500, 'repeat during background refresh must stay <= 500ms');
+  assert.equal(duringRefresh.usenet?.length, 2);
+  assert.ok(pubCalls > callsBeforeExp, 'expired public-empty window must trigger background refresh');
+  await duringRefresh.complete;
+  assert.equal(db.torrents.listForStremId(idExp).length, 1);
+  assert.equal(db.torrents.listForStremId(idExp)[0].infoHash, latePub.infoHash);
+});
+
+test('300ms delayed preferred German Newznab returns <= 500ms without dropping German stream', async (t) => {
+  quiet(t);
+  clearNewznabCache();
+  clearPrivateUsenetCache();
+  resetTorboxSearchState();
+  adminSaveIndexers({ newznab: [{ name: 'Pref300', url: 'https://pref-300.invalid/api', apiKey: 'k' }] });
+  t.after(() => {
+    clearNewznabCache();
+    clearPrivateUsenetCache();
+    adminSaveIndexers({ newznab: [], torznab: [] });
+  });
+
+  const db = getDb();
+  const id = 'tt9910300';
+  const enRows = [1, 2, 3].map((i) => ({ infoHash: hash(String(i)), title: `PrefShow.2025.1080p.English.G${i}.mkv`, size: 1e9, seeders: 10 }));
+  db.torrents.saveForStremId(id, enRows);
+  db.scrapes.record(id, enRows.length);
+  const nzbDe = { url: 'https://pref-300.invalid/dl/de.nzb', title: 'PrefShow.2025.2160p.German.NZB.mkv', size: 2e9 };
+
+  globalThis.fetch = async (input) => {
+    const u = String(input);
+    if (/cinemeta/.test(u)) return new Response(JSON.stringify({ meta: { name: 'PrefShow', year: 2025 } }), { headers: { 'content-type': 'application/json' } });
+    if (/pref-300\.invalid\/api/.test(u)) { await wait(300); return new Response(nzbXml([nzbDe]), { headers: { 'content-type': 'application/xml' } }); }
+    if (/downloads\/search/.test(u)) { await wait(20); return new Response(JSON.stringify({ success: true, data: [] }), { headers: { 'content-type': 'application/json' } }); }
+    if (/usenet\/checkcached/.test(u)) {
+      await wait(20);
+      return new Response(JSON.stringify({ success: true, data: [{ hash: md5(nzbDe.url), files: [{ id: 1, name: nzbDe.title, size: nzbDe.size }] }] }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (/torrents\/checkcached/.test(u)) {
+      await wait(20);
+      return new Response(JSON.stringify({ data: enRows.map((r) => ({ hash: r.infoHash, files: [{ id: 1, name: r.title, size: r.size }] })) }), { headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  t.after(() => { globalThis.fetch = NATIVE_FETCH; });
+
+  const cfg = normalizeConfig({ provider: 'torbox', providerKey: 'pref-300-key', disableUncached: true, preferredLang: ['german'] });
+  const t0 = performance.now();
+  const res = await getStreams({ type: 'movie', id, cfg, baseUrl: 'https://test.invalid' });
+  const ms = performance.now() - t0;
+  assert.ok(ms <= 500, `300ms delayed preferred German NZB took ${Math.round(ms)}ms (> 500ms)`);
+  assert.ok(res.some((s) => s.behaviorHints?.filename === nzbDe.title));
+});
+

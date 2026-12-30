@@ -52,6 +52,14 @@ test('wrong file expires and cannot hide another account or episode', () => {
 });
 
 test('verified warm file can precede slow library but missing file waits for recovery', async t => {
+  const prevMode = process.env.TORBOX_SEARCH_MODE;
+  process.env.TORBOX_SEARCH_MODE = 'global';
+  const { resetTorboxSearchState } = await import('./sources/torbox-search.js');
+  resetTorboxSearchState();
+  t.after(() => {
+    resetTorboxSearchState();
+    if (prevMode === undefined) delete process.env.TORBOX_SEARCH_MODE; else process.env.TORBOX_SEARCH_MODE = prevMode;
+  });
   const db=getDb();
   const id='tt81222';
   const cfg=normalizeConfig({provider:'torbox',providerKey:'index-test',disableUncached:true});
