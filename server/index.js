@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { noteInvalidFile } from './unplayable.js';
 import { torboxSearchMode, torboxSearchHealth } from './sources/torbox-search.js';
 import { getNzbEntry } from './sources/newznab.js';
-import { hostGuardSnapshot } from './sources/util.js';
+import { hostGuardSnapshot, hostGuardStates } from './sources/util.js';
 import { episodeAvailable, fileMatchesContent, validContentId } from './content-match.js';
 import { getMeta } from './sources/meta.js';
 import { accountTag } from './account-tag.js';
@@ -20,7 +20,7 @@ import { getProvider, NotReadyError, PROVIDER_SHORT } from './debrid.js';
 import { getDb, getDbSafe } from './db.js';
 import { startRefresher } from './refresher.js';
 import { log } from './log.js';
-import { inc, observe, snapshot } from './metrics.js';
+import { inc, observe, snapshot, sourceTimestamps } from './metrics.js';
 import { ipLimit, getClientIp } from './ratelimit.js';
 import { maskKey } from './secure-config.js';
 import { wrapProxyUrl } from './proxy.js';
@@ -157,12 +157,39 @@ function buildHealthSnapshot() {
     sources['torbox-search'].globalDnsFailures = snap.counters['torbox_search.global_dns_failures'] || 0;
     sources['torbox-search'].libraryOk = snap.counters['torbox_search.library_ok'] || 0;
   }
-  for (const s of Object.values(sources)) {
-    const rate = s.fail / Math.max(1, s.ok + s.fail);
-    s.status = rate > 0.7 ? 'down' : rate > 0.15 ? 'degraded' : 'ok';
+  const MIN_HEALTH_SAMPLES = 5;
+  const srcTs = sourceTimestamps();
+  const guardAll = hostGuardStates();
+  const activeGuards = hostGuardSnapshot();
+  for (const [id, guard] of Object.entries(guardAll)) {
+    if (!sources[id] && (guard.cooldownSec > 0 || guard.lastFailureAt || guard.lastSuccessAt)) {
+      sources[id] = { ok: 0, fail: 0 };
+    }
   }
-  for (const [id, state] of Object.entries(hostGuardSnapshot())) {
-    sources[id] = { ...(sources[id] || { ok: 0, fail: 0, status: 'degraded' }), ...state };
+  for (const [id, s] of Object.entries(sources)) {
+    const samples = (s.ok || 0) + (s.fail || 0);
+    const guard = guardAll[id] || { cooldownSec: 0, strikes: 0, lastSuccessAt: null, lastFailureAt: null };
+    const ts = srcTs[id] || { lastSuccessAt: null, lastFailureAt: null };
+    const lastOk = Math.max(ts.lastSuccessAt || 0, guard.lastSuccessAt || 0) || null;
+    const lastFail = Math.max(ts.lastFailureAt || 0, guard.lastFailureAt || 0) || null;
+    const insufficientData = samples < MIN_HEALTH_SAMPLES;
+    s.samples = samples;
+    s.lastSuccessAt = lastOk ? new Date(lastOk).toISOString() : null;
+    s.lastFailureAt = lastFail ? new Date(lastFail).toISOString() : null;
+    s.cooldown = { active: guard.cooldownSec > 0, remainingSec: guard.cooldownSec, strikes: guard.strikes };
+    s.insufficientData = insufficientData;
+    if (guard.cooldownSec > 0) {
+      s.status = 'cooldown';
+    } else if (insufficientData) {
+      s.status = (s.fail || 0) > 0 ? 'insufficient_data' : 'ok';
+    } else {
+      const rate = (s.fail || 0) / samples;
+      s.status = rate > 0.7 ? 'down' : rate > 0.15 ? 'degraded' : 'ok';
+    }
+    if (activeGuards[id]) {
+      s.cooldownSec = activeGuards[id].cooldownSec;
+      s.strikes = activeGuards[id].strikes;
+    }
   }
   return {
     ok: true,
@@ -620,6 +647,23 @@ app.get('/:config/stream/:type/:id.json', openCors, ipLimit({ name: 'stream', ca
   }
 });
 
+function startResolveMetrics(kind) {
+  const started = Date.now();
+  let recorded = false;
+  inc('resolve.requests');
+  inc(`resolve.${kind}.requests`);
+  return {
+    record(cacheHit) {
+      if (recorded) return;
+      recorded = true;
+      const ms = Date.now() - started;
+      observe('resolve', ms);
+      observe(`resolve.${kind}`, ms);
+      observe(cacheHit ? 'resolve.cache_hit' : 'resolve.cache_miss', ms);
+    },
+  };
+}
+
 async function resolveHandler(req, res, cachedOnly) {
   const resolved = usable(req.params.config);
   const { hash, season, episode } = req.params;
@@ -649,20 +693,26 @@ async function resolveHandler(req, res, cachedOnly) {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', wrapProxyUrl(url, cfg)).end();
   };
-  const started = Date.now();
-  inc('resolve.requests');
+  const rm = startResolveMetrics('torrent');
   const hit = resolveCache.get(cacheKey);
   if (hit && hit.exp > Date.now()) {
     inc('resolve.cache_hit');
     inc('resolve.ok');
-    observe('resolve', Date.now() - started);
+    inc('resolve.torrent.ok');
+    rm.record(true);
     return sendRedirect(hit.url);
   }
 
   try {
     let matchContent;
     if (contentId) {
-      const meta = await getMeta(type, contentId.split(':')[0], getDbSafe());
+      const metaStart = Date.now();
+      let meta;
+      try {
+        meta = await getMeta(type, contentId.split(':')[0], getDbSafe());
+      } finally {
+        observe('resolve.stage.metadata', Date.now() - metaStart);
+      }
       if (!meta?.name) return res.status(503).set('cache-control','private, no-store').send('Content metadata temporarily unavailable');
       if (!episodeAvailable(meta, contentId)) {
         inc('match.unavailable_episode');
@@ -692,6 +742,7 @@ async function resolveHandler(req, res, cachedOnly) {
     }
     const url = await p;
     inc('resolve.ok');
+    inc('resolve.torrent.ok');
     sendRedirect(url);
   } catch (err) {
     if (err.code === 'NO_VIDEO' && contentId) {
@@ -718,7 +769,7 @@ async function resolveHandler(req, res, cachedOnly) {
         : 'Debrid provider error — please try again';
     res.status(status).type('text').send(msg);
   } finally {
-    observe('resolve', Date.now() - started);
+    rm.record(false);
   }
 }
 const resolveLimit = ipLimit({ name: 'resolve', capacity: 30, perMs: 60_000 });
@@ -758,17 +809,25 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
     res.set('cache-control', 'private, max-age=300');
     res.status(302).set('location', wrapProxyUrl(url, cfg)).end();
   };
-  inc('resolve.requests');
+  const rm = startResolveMetrics('usenet');
   const hit = resolveCache.get(cacheKey);
   if (hit && hit.exp > Date.now()) {
     inc('resolve.cache_hit');
     inc('resolve.ok');
+    inc('resolve.usenet.ok');
+    rm.record(true);
     return sendRedirect(hit.url);
   }
   try {
     let matchContent;
     if (contentId) {
-      const meta = await getMeta(type, contentId.split(':')[0], getDbSafe());
+      const metaStart = Date.now();
+      let meta;
+      try {
+        meta = await getMeta(type, contentId.split(':')[0], getDbSafe());
+      } finally {
+        observe('resolve.stage.metadata', Date.now() - metaStart);
+      }
       if (!meta?.name) return res.status(503).set('cache-control', 'private, no-store').send('Content metadata temporarily unavailable');
       if (!episodeAvailable(meta, contentId)) {
         inc('match.unavailable_episode');
@@ -792,6 +851,7 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
     }
     const url = await p;
     inc('resolve.ok');
+    inc('resolve.usenet.ok');
     sendRedirect(url);
   } catch (err) {
     if (err.code === 'NO_VIDEO') {
@@ -818,6 +878,8 @@ async function usenetResolveHandler(req, res, cachedOnly = false) {
           ? (err.message || 'Usenet link expired — refresh streams in Stremio')
           : 'Usenet resolve error — please try again';
     res.status(status).set('cache-control', 'private, no-store').type('text').send(msg);
+  } finally {
+    rm.record(false);
   }
 }
 const usenetLink = (req, res) => usenetResolveHandler(req, res, false);

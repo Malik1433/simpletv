@@ -358,6 +358,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
   const fresh = freshPublic || ((hasWarmPrivateUsenet || hasWarmPrivateLibrary || hasWarmPrivateAddonItems) && publicEmptyFresh);
   const mode = fresh ? 'warm' : snapshot.length ? 'stale' : 'cold';
   inc('discovery.' + mode);
+  let joinedInFlight = false;
   let publicPromise;
   let publicRows = { rows: [], pending: 0, pendingBySource: new Map() };
   if (freshPublic) {
@@ -370,7 +371,9 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     publicPromise = runTasks(publicSources, { ...ctx, user: null }, publicRows);
   } else {
     let job = inFlight.get(id);
-    if (!job) {
+    if (job) {
+      joinedInFlight = true;
+    } else {
       const publicCtx = { ...ctx, user: null };
       const complete = runTasks(publicSources, publicCtx, publicRows)
         .then(all => {
@@ -390,6 +393,17 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     publicRows = job.publicRows;
     publicPromise = snapshot.length && !force ? within(job.complete, budgetMs) : job.complete;
   }
+  if (!fresh) {
+    if (joinedInFlight) {
+      inc('discovery.inflight');
+      if (mode === 'cold') inc('discovery.cold_inflight');
+      else if (mode === 'stale') inc('discovery.stale_inflight');
+    } else if (mode === 'cold') {
+      inc('discovery.cold_fresh');
+    } else if (mode === 'stale') {
+      inc('discovery.stale_refresh');
+    }
+  }
   const combine = (pub, mine, usePrivateFallback = false) => {
     const usenet = mergeUsenet([
       ...mine.filter((t) => t.kind === 'usenet'),
@@ -399,7 +413,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     return {
       ...(user?.includeAioInstant ? { direct: mineTorrents.filter(t => t.directUrl && t.source === 'AIOStreams') } : {}),
       ...(usenet.length ? { usenet } : {}),
-      meta, mode, torrents: mergeResults([...(pub === TIMED_OUT || !pub.length ? snapshot : pub), ...mineTorrents], ctx),
+      meta, mode, joinedInFlight, torrents: mergeResults([...(pub === TIMED_OUT || !pub.length ? snapshot : pub), ...mineTorrents], ctx),
     };
   };
   // The shared public job still owns persistence. A deadline must never
@@ -436,6 +450,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
       }
     }
     const timedOut = pub === TIMED_OUT || libTimedOut;
+    const partialReason = pub === TIMED_OUT ? 'public_deadline' : libTimedOut ? 'library_deadline' : null;
     const mine = [...otherMine, ...libMine, ...cachedLibRows, ...cachedAddonRows];
     const waitForLibrary = libTimedOut && mode === 'cold' && libBudget < 1850
       ? async (maxTotalMs = 1850) => {
@@ -445,11 +460,13 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
           if (val === TIMED_OUT) return null;
           const mergedMine = [...otherMine, ...val, ...cachedLibRows, ...cachedAddonRows];
           return pub === TIMED_OUT
-            ? { ...combine([...snapshot, ...publicRows.rows.flat()], mergedMine), partial: true }
+            ? { ...combine([...snapshot, ...publicRows.rows.flat()], mergedMine), partial: true, partialReason: 'public_deadline' }
             : combine(pub, mergedMine);
         }
       : null;
-    const out = timedOut ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine);
+    const out = timedOut
+      ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true, partialReason }
+      : combine(pub, mine);
     return waitForLibrary ? { ...out, waitForLibrary } : out;
   });
   const waitWarmWithBoundedLib = async () => {
@@ -469,8 +486,11 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
       }
     }
     const timedOut = pub === TIMED_OUT || libTimedOut;
+    const partialReason = pub === TIMED_OUT ? 'public_deadline' : libTimedOut ? 'library_deadline' : null;
     const mine = [...otherMine, ...libMine, ...cachedLibRows, ...cachedAddonRows];
-    return timedOut ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine);
+    return timedOut
+      ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true, partialReason }
+      : combine(pub, mine);
   };
   if (!force && previewMs > 0) {
     const pendingOf = (srcId) => (otherRows.pendingBySource?.get(srcId) || 0) + (libRows.pendingBySource?.get(srcId) || 0);

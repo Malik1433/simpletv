@@ -94,6 +94,7 @@ export function createHostGuard(
   let active = 0;
   const queue = [];
   let lastSuccessAt = 0;
+  let lastFailureAt = 0;
   let cooldownUntil = 0;
   let strikes = 0;
 
@@ -129,6 +130,7 @@ export function createHostGuard(
         return result;
       } catch (err) {
         if (isTransientError(err)) {
+          lastFailureAt = now();
           strikes = Math.min(strikes + 1, 6);
           const backoff = Math.min(maxCooldownMs, baseCooldownMs * (2 ** (strikes - 1)));
           const waitMs = Math.min(maxCooldownMs * 2, Math.max(backoff, Number(err?.retryAfterMs) || 0));
@@ -147,10 +149,19 @@ export function createHostGuard(
         strikes,
       };
     },
+    details() {
+      return {
+        cooldownSec: Math.max(0, Math.ceil((cooldownUntil - now()) / 1000)),
+        strikes,
+        lastSuccessAt: lastSuccessAt || null,
+        lastFailureAt: lastFailureAt || null,
+      };
+    },
     reset() {
       cooldownUntil = 0;
       strikes = 0;
       lastSuccessAt = 0;
+      lastFailureAt = 0;
     },
   };
 
@@ -163,6 +174,14 @@ export function hostGuardSnapshot() {
   for (const [id, g] of guards) {
     const s = g.state();
     if (s.cooldownSec > 0) out[id] = s;
+  }
+  return out;
+}
+
+export function hostGuardStates() {
+  const out = {};
+  for (const [id, g] of guards) {
+    out[id] = g.details();
   }
   return out;
 }

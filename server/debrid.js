@@ -8,6 +8,7 @@ import { fetchJson } from './http.js';
 import { pickFile } from './parse.js';
 import { createLimiter, createBreaker, RateLimitError } from './ratelimit.js';
 import { usenetAltHashes } from './sources/newznab.js';
+import { inc, observe } from './metrics.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const magnet = (h) => `magnet:?xt=urn:btih:${h}`;
@@ -310,8 +311,13 @@ const torbox = (key) => {
       if (cachedT && cachedT.exp > Date.now()) {
         t = cachedT.torrent;
       } else {
-        const rows = await tbGetMyList(base, headers, tag, false);
-        t = rows.find((x) => String(x.hash).toLowerCase() === hash) || null;
+        const listStart = Date.now();
+        try {
+          const rows = await tbGetMyList(base, headers, tag, false);
+          t = rows.find((x) => String(x.hash).toLowerCase() === hash) || null;
+        } finally {
+          observe('resolve.stage.torbox_mylist', Date.now() - listStart);
+        }
       }
       const state = tbCheckCache.get(ck);
       const cachedOnly = !!ep.disableUncached || (state?.cached === true && state.exp > Date.now());
@@ -321,28 +327,45 @@ const torbox = (key) => {
         const fd = new FormData();
         fd.append('magnet', magnet(hash));
         fd.append('add_only_if_cached', String(cachedOnly));
-        const created = await tbFetch(tag, base + '/torrents/createtorrent', {
-          method: 'POST', headers, body: fd, timeout: 6000,
-        }, { add: !cachedOnly });
+        const prepStart = Date.now();
+        let created;
+        try {
+          created = await tbFetch(tag, base + '/torrents/createtorrent', {
+            method: 'POST', headers, body: fd, timeout: 6000,
+          }, { add: !cachedOnly });
+        } finally {
+          observe('resolve.stage.torbox_prepare', Date.now() - prepStart);
+        }
         id = created?.data?.torrent_id;
         if (!id) throw new Error('TorBox could not prepare this file');
       }
       // The list can lag behind a cached add. Ask for the exact item, including
       // its files, and retry only the read. Never queue another torrent on retry.
       if (!ready(t) && id) {
-        for (const delay of (cachedOnly ? [0,250,650,1100] : [0])) {
-          if (delay) await sleep(delay);
-          try {
-            const item = (await tbFetch(tag, base + '/torrents/myitem?id=' + encodeURIComponent(id) +
-              '&bypass_cache=true&files=true', { headers, timeout: 3500 }))?.data;
-            if (item && (String(item.id)!==String(id) || (item.hash && String(item.hash).toLowerCase()!==hash))) {
-              throw new NoVideoError('TorBox item identity mismatch');
+        const pollStart = Date.now();
+        let pollWaitMs = 0;
+        try {
+          for (const delay of (cachedOnly ? [0,250,650,1100] : [0])) {
+            if (delay) {
+              pollWaitMs += delay;
+              await sleep(delay);
             }
-            t = item;
-            if (ready(t)) break;
-          } catch (err) {
-            if (err.status !== 404) throw err;
+            inc('resolve.poll_attempts');
+            try {
+              const item = (await tbFetch(tag, base + '/torrents/myitem?id=' + encodeURIComponent(id) +
+                '&bypass_cache=true&files=true', { headers, timeout: 3500 }))?.data;
+              if (item && (String(item.id)!==String(id) || (item.hash && String(item.hash).toLowerCase()!==hash))) {
+                throw new NoVideoError('TorBox item identity mismatch');
+              }
+              t = item;
+              if (ready(t)) break;
+            } catch (err) {
+              if (err.status !== 404) throw err;
+            }
           }
+        } finally {
+          observe('resolve.stage.torbox_poll', Date.now() - pollStart);
+          observe('resolve.stage.torbox_poll_wait', pollWaitMs);
         }
         tbListCache.delete(tag);
         if (ready(t)) setBounded(tbTorrentCache, ck, { exp: Date.now()+TB_ID_TTL, torrent:t }, 5000);
@@ -356,19 +379,25 @@ const torbox = (key) => {
       if (!file) throw new NoVideoError();
       const ipParam = ep.clientIp && isIp(ep.clientIp) ? `&user_ip=${encodeURIComponent(ep.clientIp)}` : '';
       const dlUrl = `${base}/torrents/requestdl?token=${encodeURIComponent(key)}&torrent_id=${t.id}&file_id=${file.id}${ipParam}`;
+      const dlStart = Date.now();
       let dl;
       try {
-        dl = await tbFetch(tag, dlUrl, { headers, timeout: 6000 });
-      } catch (err) {
-        // One retry for a timeout or a TorBox 5xx; anything else is a real answer.
-        const transient = err.name === 'AbortError' || (err.status >= 500 && err.status < 600);
-        if (!transient) throw err;
-        await sleep(400);
-        dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
+        try {
+          dl = await tbFetch(tag, dlUrl, { headers, timeout: 6000 });
+        } catch (err) {
+          // One retry for a timeout or a TorBox 5xx; anything else is a real answer.
+          const transient = err.name === 'AbortError' || (err.status >= 500 && err.status < 600);
+          if (!transient) throw err;
+          await sleep(400);
+          dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
+        }
+      } finally {
+        observe('resolve.stage.torbox_requestdl', Date.now() - dlStart);
       }
       if (!dl?.data) throw new Error(dl?.detail || 'TorBox download link unavailable');
       if (ep.verifyTracks && ep.disableUncached && ep.matchContent) {
-        void inspectTracks(tag, hash, file.id, dl.data);
+        const trackUrl = dl.data;
+        queueMicrotask(() => { void inspectTracks(tag, hash, file.id, trackUrl).catch(() => {}); });
       }
       return dl.data;
     },
@@ -499,27 +528,32 @@ const torbox = (key) => {
       if (cachedItem && cachedItem.exp > Date.now()) {
         item = cachedItem.item;
       } else {
+        const listStart = Date.now();
         let rows;
-        const listHit = tbUsenetListCache.get(tag);
-        if (listHit && listHit.exp > Date.now()) {
-          rows = listHit.data;
-        } else if (tbUsenetListInFlight.has(tag)) {
-          rows = await tbUsenetListInFlight.get(tag);
-        } else {
-          const p = tbFetch(tag, `${base}/usenet/mylist?bypass_cache=false`, { headers, timeout: 6000 })
-            .then((res) => {
-              const list = Array.isArray(res?.data) ? res.data : [];
-              setBounded(tbUsenetListCache, tag, { exp: Date.now() + TB_LIST_TTL, data: list }, 50);
-              for (const x of list) {
-                if (x?.hash && ready(x)) {
-                  setBounded(tbUsenetItemCache, `${tag}:${String(x.hash).toLowerCase()}`, { exp: Date.now() + TB_ID_TTL, item: x }, 5000);
+        try {
+          const listHit = tbUsenetListCache.get(tag);
+          if (listHit && listHit.exp > Date.now()) {
+            rows = listHit.data;
+          } else if (tbUsenetListInFlight.has(tag)) {
+            rows = await tbUsenetListInFlight.get(tag);
+          } else {
+            const p = tbFetch(tag, `${base}/usenet/mylist?bypass_cache=false`, { headers, timeout: 6000 })
+              .then((res) => {
+                const list = Array.isArray(res?.data) ? res.data : [];
+                setBounded(tbUsenetListCache, tag, { exp: Date.now() + TB_LIST_TTL, data: list }, 50);
+                for (const x of list) {
+                  if (x?.hash && ready(x)) {
+                    setBounded(tbUsenetItemCache, `${tag}:${String(x.hash).toLowerCase()}`, { exp: Date.now() + TB_ID_TTL, item: x }, 5000);
+                  }
                 }
-              }
-              return list;
-            })
-            .finally(() => tbUsenetListInFlight.delete(tag));
-          tbUsenetListInFlight.set(tag, p);
-          rows = await p;
+                return list;
+              })
+              .finally(() => tbUsenetListInFlight.delete(tag));
+            tbUsenetListInFlight.set(tag, p);
+            rows = await p;
+          }
+        } finally {
+          observe('resolve.stage.torbox_mylist', Date.now() - listStart);
         }
         item = rows.find((x) => {
           const xh = String(x.hash || '').toLowerCase();
@@ -541,24 +575,29 @@ const torbox = (key) => {
         fd.append('post_processing', '-1');
         fd.append('add_only_if_cached', String(cachedOnly));
         fd.append('details', 'true');
+        const prepStart = Date.now();
         let created;
         try {
-          created = await tbFetch(tag, `${base}/usenet/createusenetdownload`, {
-            method: 'POST', headers, body: fd, timeout: 8000,
-          }, { add: !cachedOnly });
-        } catch (err) {
-          const code = String(err?.data?.error || '');
-          const detail = String(err?.data?.detail || '');
-          if (code === 'PLAN_RESTRICTED_FEATURE' || /pro\b|usenet.*plan|plan.*usenet/i.test(detail)) {
-            const pe = new Error('TorBox Pro plan required for Usenet streams');
-            pe.status = 403;
-            throw pe;
+          try {
+            created = await tbFetch(tag, `${base}/usenet/createusenetdownload`, {
+              method: 'POST', headers, body: fd, timeout: 8000,
+            }, { add: !cachedOnly });
+          } catch (err) {
+            const code = String(err?.data?.error || '');
+            const detail = String(err?.data?.detail || '');
+            if (code === 'PLAN_RESTRICTED_FEATURE' || /pro\b|usenet.*plan|plan.*usenet/i.test(detail)) {
+              const pe = new Error('TorBox Pro plan required for Usenet streams');
+              pe.status = 403;
+              throw pe;
+            }
+            if (code === 'DOWNLOAD_NOT_CACHED' || (err?.status === 404 && /not found in cache|not_cached/i.test(`${detail} ${code}`))) {
+              tbUsenetCheckCache.delete(ck);
+              throw new NotReadyError('TorBox Usenet cache expired for this link. Refresh streams or pick another link.');
+            }
+            throw err;
           }
-          if (code === 'DOWNLOAD_NOT_CACHED' || (err?.status === 404 && /not found in cache|not_cached/i.test(`${detail} ${code}`))) {
-            tbUsenetCheckCache.delete(ck);
-            throw new NotReadyError('TorBox Usenet cache expired for this link. Refresh streams or pick another link.');
-          }
-          throw err;
+        } finally {
+          observe('resolve.stage.torbox_prepare', Date.now() - prepStart);
         }
         if (created?.success === false) {
           const code = String(created?.error || '');
@@ -583,30 +622,41 @@ const torbox = (key) => {
         if (!id) throw new Error('TorBox could not prepare this Usenet file');
       }
       if (!ready(item) && id) {
-        for (const delay of [0, 350, 850, 1500]) {
-          if (delay) await sleep(delay);
-          try {
-            const next = (await tbFetch(tag, `${base}/usenet/myitem?id=${encodeURIComponent(id)}&bypass_cache=true&files=true`, { headers, timeout: 3500 }))?.data;
-            if (next) {
-              item = next;
-              if (ready(item)) break;
+        const pollStart = Date.now();
+        let pollWaitMs = 0;
+        try {
+          for (const delay of [0, 350, 850, 1500]) {
+            if (delay) {
+              pollWaitMs += delay;
+              await sleep(delay);
             }
-          } catch (err) {
-            if (err.status === 404) {
-              try {
-                const fallback = await tbFetch(tag, `${base}/usenet/mylist?id=${encodeURIComponent(id)}&bypass_cache=true`, { headers, timeout: 3500 });
-                const found = Array.isArray(fallback?.data) ? fallback.data.find((x) => String(x?.id) === String(id)) : fallback?.data;
-                if (found) {
-                  item = found;
-                  if (ready(item)) break;
-                }
-              } catch (fbErr) {
-                if (fbErr.status !== 404) throw fbErr;
+            inc('resolve.poll_attempts');
+            try {
+              const next = (await tbFetch(tag, `${base}/usenet/myitem?id=${encodeURIComponent(id)}&bypass_cache=true&files=true`, { headers, timeout: 3500 }))?.data;
+              if (next) {
+                item = next;
+                if (ready(item)) break;
               }
-            } else {
-              throw err;
+            } catch (err) {
+              if (err.status === 404) {
+                try {
+                  const fallback = await tbFetch(tag, `${base}/usenet/mylist?id=${encodeURIComponent(id)}&bypass_cache=true`, { headers, timeout: 3500 });
+                  const found = Array.isArray(fallback?.data) ? fallback.data.find((x) => String(x?.id) === String(id)) : fallback?.data;
+                  if (found) {
+                    item = found;
+                    if (ready(item)) break;
+                  }
+                } catch (fbErr) {
+                  if (fbErr.status !== 404) throw fbErr;
+                }
+              } else {
+                throw err;
+              }
             }
           }
+        } finally {
+          observe('resolve.stage.torbox_poll', Date.now() - pollStart);
+          observe('resolve.stage.torbox_poll_wait', pollWaitMs);
         }
         tbUsenetListCache.delete(tag);
         if (ready(item)) setBounded(tbUsenetItemCache, ck, { exp: Date.now() + TB_ID_TTL, item }, 5000);
@@ -620,18 +670,24 @@ const torbox = (key) => {
       if (!file) throw new NoVideoError();
       const ipParam = ep.clientIp && isIp(ep.clientIp) ? `&user_ip=${encodeURIComponent(ep.clientIp)}` : '';
       const dlUrl = `${base}/usenet/requestdl?token=${encodeURIComponent(key)}&usenet_id=${item.id}&file_id=${file.id}${ipParam}`;
+      const dlStart = Date.now();
       let dl;
       try {
-        dl = await tbFetch(tag, dlUrl, { headers, timeout: 6000 });
-      } catch (err) {
-        const transient = err.name === 'AbortError' || (err.status >= 500 && err.status < 600);
-        if (!transient) throw err;
-        await sleep(400);
-        dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
+        try {
+          dl = await tbFetch(tag, dlUrl, { headers, timeout: 6000 });
+        } catch (err) {
+          const transient = err.name === 'AbortError' || (err.status >= 500 && err.status < 600);
+          if (!transient) throw err;
+          await sleep(400);
+          dl = await tbFetch(tag, dlUrl, { headers, timeout: 8000 });
+        }
+      } finally {
+        observe('resolve.stage.torbox_requestdl', Date.now() - dlStart);
       }
       if (!dl?.data) throw new Error(dl?.detail || 'TorBox Usenet download link unavailable');
       if (ep.verifyTracks && ep.disableUncached && cachedOnly) {
-        void inspectTracks(tag, h, file.id, dl.data);
+        const trackUrl = dl.data;
+        queueMicrotask(() => { void inspectTracks(tag, h, file.id, trackUrl).catch(() => {}); });
       }
       return dl.data;
     },

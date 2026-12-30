@@ -51,12 +51,30 @@ export async function getStreams(request) {
       includeAioInstant: cfg.includeAioInstant && request.configToken?.startsWith('c_') },
     db: useDb ? getDbSafe() : null, requireMetadata: true, previewMs: quick ? 1100 : 0,
   });
-  const finish = streams => {
-    if (batch.partial) {
-      onPartial?.();
-      inc(streams.length ? 'stream.partial_links' : 'stream.partial_empty');
+  const finish = (streams, { isEarly = false } = {}) => {
+    if (isEarly || batch.partial) {
+      const reason = !streams.length
+        ? 'partial_empty'
+        : isEarly
+          ? 'early_preview'
+          : batch.partialReason === 'public_deadline'
+            ? 'public_deadline'
+            : 'library_deadline';
+      inc('stream.partial');
+      inc('stream.partial_reason.' + reason);
+      onPartial?.(reason);
+      if (batch.partial) {
+        inc(streams.length ? 'stream.partial_links' : 'stream.partial_empty');
+      }
     }
-    observe('stream.' + (batch.mode || 'unavailable'), Date.now() - start);
+    const elapsed = Date.now() - start;
+    observe('stream.' + (batch.mode || 'unavailable'), elapsed);
+    if (batch.mode === 'cold') {
+      observe(batch.joinedInFlight ? 'stream.cold_inflight' : 'stream.cold_fresh', elapsed);
+    }
+    if (batch.joinedInFlight) {
+      observe('stream.inflight', elapsed);
+    }
     return streams;
   };
   if (batch.complete) {
@@ -75,8 +93,7 @@ export async function getStreams(request) {
     if (early) {
       inc('stream.early');
       observe('discovery', previewAt - start);
-      onPartial?.();
-      return finish(early);
+      return finish(early, { isEarly: true });
     }
     inc('stream.waited_for_more');
     if (batch.complete) batch = await batch.complete;

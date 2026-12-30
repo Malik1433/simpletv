@@ -387,11 +387,14 @@ export function Admin({ toast }) {
                   const tone = status === 'ok' ? 'badge-ok' : '';
                   const style = status === 'down'
                     ? { borderColor: 'var(--danger, #e5484d)', color: 'var(--danger, #e5484d)' }
-                    : status === 'degraded'
+                    : status === 'degraded' || status === 'cooldown'
                       ? { borderColor: '#d97706', color: '#d97706' }
-                      : undefined;
+                      : status === 'insufficient_data'
+                        ? { borderColor: 'var(--border, #6b7280)', color: 'var(--muted, #9ca3af)' }
+                        : undefined;
+                  const extra = info.cooldown?.active ? ` · cooldown ${info.cooldown.remainingSec}s` : '';
                   return (
-                    <span key={name} className={`badge ${tone}`} style={style} title={`${status}: ${info.ok || 0} ok / ${info.fail || 0} fail`}>
+                    <span key={name} className={`badge ${tone}`} style={style} title={`${status}: ${info.ok || 0} ok / ${info.fail || 0} fail${extra}`}>
                       {name}: {info.ok || 0}/{info.fail || 0}
                     </span>
                   );
