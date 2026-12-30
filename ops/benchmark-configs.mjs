@@ -558,7 +558,8 @@ async function runWorker(configName, runIdx) {
     if (stages.cold.p95Ms > 2000) failures.push(`cold p95 ${stages.cold.p95Ms}ms > 2000ms`);
     if (stages.warm.p95Ms > 500) failures.push(`warm p95 ${stages.warm.p95Ms}ms > 500ms`);
     if (spec.addonDelayMs > 0 && stages.warm_first_uncached_addon.p95Ms > 500) {
-      upstreamBound.push(`warm_first_uncached_addon p95=${stages.warm_first_uncached_addon.p95Ms}ms (addon delay ${spec.addonDelayMs}ms > 500ms; warm_combined_incl_upstream p95=${stages.warm_combined_incl_upstream.p95Ms}ms, warm repeat p95=${stages.warm.p95Ms}ms; #1 ADDON preserved)`);
+      const combTag = stages.warm_combined_incl_upstream.p95Ms > 500 ? ' [COMBINED_WARM_SLA_FAIL_UPSTREAM_BOUND]' : '';
+      upstreamBound.push(`warm_first_uncached_addon p95=${stages.warm_first_uncached_addon.p95Ms}ms (addon delay ${spec.addonDelayMs}ms > 500ms; warm_combined_incl_upstream p95=${stages.warm_combined_incl_upstream.p95Ms}ms${combTag}, warm repeat p95=${stages.warm.p95Ms}ms; #1 ADDON preserved)`);
     }
     if (leaks > 0) failures.push(`cross-account or SQLite leaks detected: ${leaks}`);
 
@@ -663,6 +664,14 @@ if (process.argv[2] === '--worker') {
       expectedOrderKeys: runs[0].expectedOrderKeys,
       sampleOrderedKeys: runs[0].sampleOrderedKeys,
       stages: agg,
+      ...(agg.warm_combined_incl_upstream ? {
+        combinedWarmSla: {
+          targetMs: 500,
+          actualAvgP95Ms: agg.warm_combined_incl_upstream.avgP95,
+          actualWorstP95Ms: agg.warm_combined_incl_upstream.worstP95,
+          status: agg.warm_combined_incl_upstream.worstP95 <= 500 ? 'PASS' : 'FAIL_UPSTREAM_BOUND',
+        },
+      } : {}),
       initialCompletenessPctAvg: avg(runs.map((x) => x.initialCompletenessPct)),
       warmCompletenessPctAvg: avg(runs.map((x) => x.warmCompletenessPct)),
       eventualCompletenessPctAvg: avg(runs.map((x) => x.eventualCompletenessPct)),

@@ -421,10 +421,11 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     const needsExtraColdBudget = !hasBaseCandidates || missingPreferred || Boolean(user?.hasCustomSort);
     let libMine;
     let libTimedOut = false;
-    if (mode !== 'cold' || !db || force || !previewMs || user?.provider !== 'torbox' || !isLibraryMode || hasWarmPrivateLibrary) {
+    let libBudget = 0;
+    if (!db || force || !previewMs || user?.provider !== 'torbox' || !isLibraryMode || hasWarmPrivateLibrary) {
       libMine = await libraryPromise;
     } else {
-      const libBudget = needsExtraColdBudget ? 1820 : 1450;
+      libBudget = mode === 'cold' ? (needsExtraColdBudget ? 1820 : 1450) : 1850;
       const val = await within(libraryPromise, Math.max(0, libBudget - (Date.now() - started)));
       if (val === TIMED_OUT) {
         inc('discovery.library_deadline');
@@ -436,7 +437,20 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
     }
     const timedOut = pub === TIMED_OUT || libTimedOut;
     const mine = [...otherMine, ...libMine, ...cachedLibRows, ...cachedAddonRows];
-    return timedOut ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine);
+    const waitForLibrary = libTimedOut && mode === 'cold' && libBudget < 1850
+      ? async (maxTotalMs = 1850) => {
+          const rem = Math.max(0, maxTotalMs - (Date.now() - started));
+          if (rem <= 0) return null;
+          const val = await within(libraryPromise, rem);
+          if (val === TIMED_OUT) return null;
+          const mergedMine = [...otherMine, ...val, ...cachedLibRows, ...cachedAddonRows];
+          return pub === TIMED_OUT
+            ? { ...combine([...snapshot, ...publicRows.rows.flat()], mergedMine), partial: true }
+            : combine(pub, mergedMine);
+        }
+      : null;
+    const out = timedOut ? { ...combine([...snapshot, ...publicRows.rows.flat()], mine), partial: true } : combine(pub, mine);
+    return waitForLibrary ? { ...out, waitForLibrary } : out;
   });
   const waitWarmWithBoundedLib = async () => {
     const [pub, otherMine] = await Promise.all([boundedPublic(), otherUserPromise]);
@@ -497,7 +511,7 @@ export async function findTorrents(type, id, { sources = SOURCES, user = null, d
       };
     }
     const publicOnly = mode === 'cold' && privatePending() === 0 && publicRows.pending > 0;
-    if (earlyCount >= 3 || (publicOnly && earlyCount > 0)) {
+    if (earlyCount >= 3 || ((fresh || publicOnly) && earlyCount > 0)) {
       const onlyLibraryUserPending = user?.provider === 'torbox' &&
         isLibraryMode && pendingOf('newznab') === 0 && pendingOf('addons') === 0;
       const publicTailOnly = !fresh && (privatePending() === 0 || onlyLibraryUserPending) && publicRows.pending > 0;

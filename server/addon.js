@@ -7,7 +7,7 @@ import { accountTag } from './account-tag.js';
 import { invalidFile } from './unplayable.js';
 import { findTorrents } from './sources/index.js';
 import { getProvider, checkStremThruCache, PROVIDER_SHORT } from './debrid.js';
-import { encodeConfig, accounts } from './config.js';
+import { encodeConfig, accounts, QUALITIES } from './config.js';
 import { enrich } from './pipeline/enrich.js';
 import { applyFilters } from './pipeline/filter.js';
 import { dedupe } from './pipeline/dedupe.js';
@@ -82,39 +82,51 @@ export async function getStreams(request) {
     if (batch.complete) batch = await batch.complete;
   }
   observe('discovery', Date.now() - start);
-  return finish(await prepareStreams(batch, request, false));
+  const preferred = cfg.preferredLang?.[0];
+  const langLeads = Boolean(cfg.langFirst || cfg.sortOrder?.[0] === 'language');
+  let prepared = await prepareStreams(batch, request, false);
+  if (batch.waitForLibrary && (!prepared.streams.length || (langLeads && preferred && !prepared.hasPreferred))) {
+    const extended = await batch.waitForLibrary(1850);
+    if (extended) {
+      batch = extended;
+      prepared = await prepareStreams(batch, request, false);
+    }
+  }
+  return finish(prepared.streams);
 }
 
-function previewSatisfiesCriteria(cached, cfg) {
+const HDR_ORDER = ['DV', 'HDR10+', 'HDR'];
+const AUDIO_ORDER = ['Atmos', 'DTS:X', 'TrueHD', 'DTS-HD MA', 'FLAC', 'DTS-HD', 'DD+', 'DTS', 'DD'];
+
+function previewSatisfiesCriteria(cached, cfg, isEpisode = false) {
   const preferred = cfg.preferredLang?.[0];
   const top = cfg.resolutions[0];
   const order = cfg.sortOrder || [];
   const topRes = (t) => t.resolution === top || (top === '8k' && t.resolution === '4k');
-  const hasRemux = (t) => t.quality === 'BluRay REMUX';
-  const hasTopAudio = (t) => t.audio?.some((x) => x === 'Atmos' || x === 'DTS:X' || x === 'TrueHD' || x === 'DTS-HD MA');
   const langOk = (t) => !preferred || t.languages.includes(preferred);
   if (!order.length) return cached.some((t) => topRes(t) && langOk(t));
-  const [lead, second] = order;
-  if (lead === 'language') return !preferred || cached.some((t) => t.languages.includes(preferred) && topRes(t));
-  if (lead === 'resolution') {
-    if (second === 'quality') {
-      return cached.some((t) =>
-        topRes(t) &&
-        hasRemux(t) &&
-        langOk(t) &&
-        (!order.includes('hdr') || t.tags?.includes('DV')) &&
-        (!order.includes('audio') || hasTopAudio(t)));
-    }
-    return cached.some((t) => topRes(t) && langOk(t));
-  }
-  if (lead === 'quality') return cached.some((t) => hasRemux(t) && langOk(t));
-  if (lead === 'hdr') return cached.some((t) => t.tags?.includes('DV') && langOk(t));
-  if (lead === 'audio') return cached.some((t) => hasTopAudio(t) && langOk(t));
-  return false;
+  if (order.includes('size') || order.includes('seeders')) return false;
+  const excludedQ = cfg.excludedQualities || [];
+  const excludeTags = cfg.excludeTags || [];
+  const excludeAudio = cfg.excludeAudio || [];
+  const topQuality = QUALITIES.find((q) => !excludedQ.includes(q));
+  const topHdr = HDR_ORDER.find((g) => !excludeTags.includes(g));
+  const topAudio = AUDIO_ORDER.find((a) => !excludeAudio.includes(a));
+  const satisfiesKey = (t, key) => {
+    if (key === 'resolution') return topRes(t);
+    if (key === 'quality') return !topQuality || t.quality === topQuality;
+    if (key === 'hdr') return !topHdr || Boolean(t.tags?.includes(topHdr));
+    if (key === 'audio') return !topAudio || Boolean(t.audio?.includes(topAudio));
+    if (key === 'language') return langOk(t);
+    if (key === 'episode') return !isEpisode || !t.isPack;
+    if (key === 'cached') return t.cached === true;
+    return false;
+  };
+  return cached.some((t) => langOk(t) && order.every((k) => satisfiesKey(t, k)));
 }
 
-async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { type, id, cfg, baseUrl, configToken, useDb = true }, preview, allowVerified = false) {
-  if (!torrents.length && !direct.length && !usenet.length) return [];
+async function prepareStreams({ torrents, meta, direct = [], usenet = [], mode }, { type, id, cfg, baseUrl, configToken, useDb = true }, preview, allowVerified = false) {
+  if (!torrents.length && !direct.length && !usenet.length) return preview ? null : { streams: [], hasPreferred: false };
 
   // Check every debrid account in parallel. Each torrent plays from the first
   // account (in the user's order) that has it cached, else from the primary.
@@ -244,13 +256,18 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
     const preferred = cfg.preferredLang?.[0];
     const hasCustomSort = Boolean(cfg.sortOrder?.length);
     const langLeads = Boolean(cfg.langFirst || cfg.sortOrder?.[0] === 'language');
+    const isEpisode = Boolean(season && episode);
     // Leave room for better late matches matching active sortOrder / language preferences.
-    good = previewSatisfiesCriteria(cached, cfg);
-    if (allowVerified && !hasCustomSort && cached.length && (cached.length === list.length || (!cfg.disableUncached && cached.length >= 3)) &&
+    good = previewSatisfiesCriteria(cached, cfg, isEpisode);
+    if (!cached.length) return null;
+    if (allowVerified && !hasCustomSort && (cached.length === list.length || (!cfg.disableUncached && cached.length >= 3)) &&
         (!langLeads || !preferred || cached.some((t) => t.languages.includes(preferred)))) {
       good = true;
       inc('stream.verified_index');
-    } else if (cached.length < 3) return null;
+    } else if (cached.length < 3) {
+      if (mode !== 'warm' && !allowVerified) return null;
+      good = false;
+    }
     // Keep an explicit language-first choice, even when the last source is slow.
     if (!good && langLeads && preferred && !cached.some((t) => t.languages.includes(preferred))) return null;
   }
@@ -270,5 +287,7 @@ async function prepareStreams({ torrents, meta, direct = [], usenet = [] }, { ty
     const s = formatStream(t, { ...ctx, providerShort: PROVIDER_SHORT[accts[idx].provider] });
     return { ...s, url: `${s.url}&p=${idx}` };
   });
-  return preview ? { streams, good } : streams;
+  const preferred = cfg.preferredLang?.[0];
+  const hasPreferred = Boolean(preferred && list.some((t) => t.languages.includes(preferred)));
+  return preview ? { streams, good } : { streams, hasPreferred };
 }
